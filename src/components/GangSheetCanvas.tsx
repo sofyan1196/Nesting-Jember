@@ -611,7 +611,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         area += it.widthCm * it.heightCm;
         maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + roll.marginCm);
       }
-      const denom = roll.widthCm * Math.max(10, maxBottom);
+      const denom = roll.widthCm * Math.max(0.5, maxBottom);
       const efficiency = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       return {
         sheetIndex: idx,

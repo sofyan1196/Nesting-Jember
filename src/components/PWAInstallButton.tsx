@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC = () => {
       {showWindowsTip && !deferredPrompt && (
         <p className="text-[11px] leading-relaxed text-slate-400 px-1">
           Di Chrome/Edge Windows, klik ikon instalasi di bilah alamat kanan atas untuk
-          menjalankan NestPrint Studio sebagai jendela aplikasi Windows mandiri.
+          menjalankan SofNest Studio sebagai jendela aplikasi Windows mandiri.
         </p>
       )}
     </div>

@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "NestPrint Studio — DTF Auto-Nesting",
-  "short_name": "NestPrint",
-  "description": "Software pre-press sablon DTF untuk susun otomatis per meter, contract Spot White (W1), dan export TIFF siap RIP.",
+  "name": "SofNest Studio — DTF Auto-Nesting & Pre-Press",
+  "short_name": "SofNest",
+  "description": "Aplikasi desktop untuk persiapan produksi DTF: automatic nesting, inspeksi Spot White, optimasi film PET, dan ekspor TIFF siap RIP.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

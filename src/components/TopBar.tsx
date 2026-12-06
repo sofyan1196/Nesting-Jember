@@ -1,12 +1,15 @@
 import React from 'react';
-import { FolderKanban } from 'lucide-react';
+import { FolderKanban, Info } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
+import { BRANDING } from '../config/branding';
+import { BrandLogo } from './BrandLogo';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   onOpenProjects: () => void;
   onOpenExport: () => void;
+  onOpenAbout: () => void;
   hasPlacedItems: boolean;
   activeProjectName?: string;
 }
@@ -16,6 +19,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onTabChange,
   onOpenProjects,
   onOpenExport,
+  onOpenAbout,
   hasPlacedItems,
   activeProjectName,
 }) => {
@@ -27,10 +31,21 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="h-[52px] shrink-0 bg-[#232529] border-b border-[#34373D] px-5 flex items-center justify-between gap-6">
-      {/* Zone 1: Brand wordmark only */}
-      <span className="font-display text-[15px] font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-        NestPrint Studio
-      </span>
+      {/* Zone 1: Brand monogram, wordmark & version */}
+      <div
+        className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+        title={`${BRANDING.name} — ${BRANDING.tagline} (v${BRANDING.version})`}
+      >
+        <BrandLogo size="sm" />
+        <div className="flex items-baseline gap-2">
+          <span className="font-display text-[15px] font-semibold tracking-tight text-slate-100">
+            {BRANDING.name}
+          </span>
+          <span className="font-mono-num text-[11px] text-slate-400 hidden sm:inline">
+            v{BRANDING.version}
+          </span>
+        </div>
+      </div>
 
       {/* Zone 2: Single-line workspace links */}
       <nav className="flex items-center gap-6 h-full" aria-label="Navigasi Workspace">
@@ -57,8 +72,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: Project Archive + Primary Export CTA */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* Zone 3: About + Project Archive + Primary Export CTA */}
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          title={`Tentang ${BRANDING.name} (v${BRANDING.version})`}
+          aria-label={`Tentang ${BRANDING.name}`}
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-300 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+        >
+          <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="hidden lg:inline">Tentang</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenProjects}

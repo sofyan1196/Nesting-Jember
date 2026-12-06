@@ -128,7 +128,7 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
   const chokePxAtExport = resolveChokePx(spotConfig, exportDpi);
   const chokeMmEffective = resolveChokeMm(spotConfig, exportDpi);
   const chokeUnit = spotConfig.chokeUnit ?? 'mm';
-  const spotPolarity = spotConfig.spotPolarity ?? 'positive_alpha';
+  const spotPolarity = spotConfig.spotPolarity ?? 'photoshop_inverted';
   const spotDisplayColor = spotConfig.spotDisplayColor ?? 'cmyk_100';
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
 
@@ -136,6 +136,7 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
     spotConfig.spotChannelName === 'Spot_white' &&
     chokeUnit === 'px' &&
     (spotConfig.chokePx ?? 2) === 2 &&
+    spotPolarity === 'photoshop_inverted' &&
     spotDisplayColor === 'cmyk_100';
 
   const handleApplyPhotoshopPreset = () => {
@@ -147,11 +148,11 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
       alphaThreshold: 128,
       whiteDensityPercent: 100,
       mode: 'all_opaque',
-      spotPolarity: 'positive_alpha',
+      spotPolarity: 'photoshop_inverted',
       spotDisplayColor: 'cmyk_100',
     });
     if (onUpdateExportFormat) {
-      onUpdateExportFormat('tiff_cmyk_w1');
+      onUpdateExportFormat('tiff_rgb_w1');
     }
   };
 
@@ -503,15 +504,15 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
               }
               className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
             >
-              <option value="positive_alpha">
-                Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
-              </option>
               <option value="photoshop_inverted">
-                Invert Photoshop (0 = Tinta, 255 = Kosong)
+                Standar Photoshop &amp; RIP DTF (0 = Tinta Putih, 255 = Kosong · Anti-Ngblok)
+              </option>
+              <option value="positive_alpha">
+                Alpha Positif (255 = Tinta Putih, 0 = Kosong)
               </option>
             </select>
             <p className="text-[11px] text-slate-400 mt-1">
-              Gunakan <strong>Standar RIP</strong> agar background kosong (0) tidak ikut tercetak putih ngblok. Pilih <strong>Invert Photoshop</strong> hanya jika RIP/PS membutuhkan channel putih terbalik.
+              Gunakan <strong>Standar Photoshop &amp; RIP DTF</strong> (sesuai Action PS <em>Invert</em> &amp; file referensi TIFF): area kosong bernilai 255 sehingga tidak tercetak putih ngblok. Pilih <strong>Alpha Positif</strong> hanya jika RIP Anda memakai 255 = tinta putih.
             </p>
           </label>
 

@@ -74,7 +74,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
         area += it.widthCm * it.heightCm;
         maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + roll.marginCm);
       }
-      const denom = roll.widthCm * Math.max(10, maxBottom);
+      const denom = roll.widthCm * Math.max(0.5, maxBottom);
       const eff = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       rows.push({
         sheetIndex: s,
@@ -338,7 +338,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                   Polaritas Channel Spot ({safeSpotName})
                 </span>
                 <select
-                  value={spotConfig.spotPolarity ?? 'positive_alpha'}
+                  value={spotConfig.spotPolarity ?? 'photoshop_inverted'}
                   onChange={(e) =>
                     onUpdateSpot({
                       spotPolarity: e.target.value as SpotChannelPolarity,
@@ -346,11 +346,11 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                   }
                   className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
                 >
-                  <option value="positive_alpha">
-                    Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
-                  </option>
                   <option value="photoshop_inverted">
-                    Invert Photoshop (0 = Tinta, 255 = Kosong)
+                    Standar Photoshop &amp; RIP DTF (0 = Tinta Putih, 255 = Kosong · Anti-Ngblok)
+                  </option>
+                  <option value="positive_alpha">
+                    Alpha Positif (255 = Tinta Putih, 0 = Kosong)
                   </option>
                 </select>
               </label>

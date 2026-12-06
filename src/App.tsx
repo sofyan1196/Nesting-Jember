@@ -8,6 +8,9 @@ import { ExportCostView } from './components/ExportCostView';
 import { ExportModal } from './components/ExportModal';
 import { ImportPickerModal } from './components/ImportPickerModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
+import { AboutModal } from './components/AboutModal';
+import { SplashScreen } from './components/SplashScreen';
+import { BRANDING } from './config/branding';
 import type {
   DesignAsset,
   ExportSettings,
@@ -40,6 +43,7 @@ import {
   loadSavedHotFolderHandle,
   pickAndSaveHotFolder,
   saveProjectFileViaDesktop,
+  subscribeDesktopOpenAbout,
   type HotFolderDirectoryHandle,
 } from './utils/hotFolderBridge';
 import {
@@ -76,6 +80,7 @@ const DEFAULT_ROLL: RollConfig = {
   widthCm: 57,
   lengthCm: 100,
   autoExtendLength: false,
+  fitToObjects: false,
   marginCm: 1.0,
   gapCm: 0.5,
   allowRotation: true,
@@ -92,12 +97,12 @@ const DEFAULT_SPOT: SpotWhiteConfig = {
   whiteDensityPercent: 100,
   ripPreset: 'photoshop_action',
   spotChannelName: 'Spot_white',
-  spotPolarity: 'positive_alpha',
+  spotPolarity: 'photoshop_inverted',
   spotDisplayColor: 'cmyk_100',
 };
 
 const DEFAULT_EXPORT: ExportSettings = {
-  format: 'tiff_cmyk_w1',
+  format: 'tiff_rgb_w1',
   dpi: 300,
   mirrorHorizontal: false,
   includeCutMarks: false,
@@ -107,24 +112,39 @@ const DEFAULT_EXPORT: ExportSettings = {
   repeatCount: 1,
 };
 
-const MIGRATION_KEY_POLARITY = 'nestprint_polarity_v2_migrated';
+const MIGRATION_KEY_POLARITY = 'nestprint_polarity_v3_migrated';
 
-function loadSavedPrefs(): { roll: RollConfig; spot: SpotWhiteConfig } {
+function loadSavedPrefs(): {
+  roll: RollConfig;
+  spot: SpotWhiteConfig;
+  exportSettings: ExportSettings;
+} {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PREFS);
-    if (!raw) return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
+    if (!raw) {
+      return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT, exportSettings: DEFAULT_EXPORT };
+    }
     const parsed = JSON.parse(raw);
     const mergedSpot: SpotWhiteConfig = { ...DEFAULT_SPOT, ...(parsed.spot || {}) };
+    const mergedExport: ExportSettings = {
+      ...DEFAULT_EXPORT,
+      ...(parsed.exportSettings || {}),
+      repeatCount: 1,
+    };
     if (!localStorage.getItem(MIGRATION_KEY_POLARITY)) {
-      mergedSpot.spotPolarity = 'positive_alpha';
+      mergedSpot.spotPolarity = 'photoshop_inverted';
+      if (!parsed.exportSettings?.format) {
+        mergedExport.format = 'tiff_rgb_w1';
+      }
       localStorage.setItem(MIGRATION_KEY_POLARITY, '1');
     }
     return {
       roll: { ...DEFAULT_ROLL, ...(parsed.roll || {}) },
       spot: mergedSpot,
+      exportSettings: mergedExport,
     };
   } catch {
-    return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
+    return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT, exportSettings: DEFAULT_EXPORT };
   }
 }
 
@@ -139,7 +159,7 @@ export default function App() {
 
   const [roll, setRoll] = useState<RollConfig>(saved.roll);
   const [spotConfig, setSpotConfig] = useState<SpotWhiteConfig>(saved.spot);
-  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT);
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(saved.exportSettings);
 
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
@@ -163,6 +183,8 @@ export default function App() {
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
 
   const [isProjectModalOpen, setIsProjectModalOpen] = useState<boolean>(false);
+  const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
+  const [showSplash, setShowSplash] = useState<boolean>(true);
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -194,6 +216,14 @@ export default function App() {
     setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 3800);
+  }, []);
+
+  useEffect(() => {
+    document.title = `${BRANDING.windowTitle} (v${BRANDING.version})`;
+    const unsubscribe = subscribeDesktopOpenAbout(() => {
+      setIsAboutModalOpen(true);
+    });
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -255,14 +285,17 @@ export default function App() {
     activeSheetIndex,
   ]);
 
-  // Persist operator defaults (57x100cm, FlexiPRINT Titan preset, choke, film price)
+  // Persist operator defaults (57x100cm, RIP preset, choke, film price, export format/mirror)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify({ roll, spot: spotConfig }));
+      localStorage.setItem(
+        STORAGE_KEY_PREFS,
+        JSON.stringify({ roll, spot: spotConfig, exportSettings })
+      );
     } catch {
       // Ignore storage quota errors
     }
-  }, [roll, spotConfig]);
+  }, [roll, spotConfig, exportSettings]);
 
   const cloneSnapshot = useCallback((snap: HistorySnapshot): HistorySnapshot => {
     return {
@@ -331,7 +364,7 @@ export default function App() {
           }
           if (patch.alphaThreshold === undefined) next.alphaThreshold = 128;
           if (patch.whiteDensityPercent === undefined) next.whiteDensityPercent = 100;
-          if (patch.spotPolarity === undefined) next.spotPolarity = 'positive_alpha';
+          if (patch.spotPolarity === undefined) next.spotPolarity = 'photoshop_inverted';
           if (patch.spotDisplayColor === undefined) next.spotDisplayColor = 'cmyk_100';
           if (patch.mode === undefined) next.mode = 'all_opaque';
         } else if (patch.ripPreset && patch.spotChannelName === undefined) {
@@ -466,7 +499,24 @@ export default function App() {
 
   const handleUpdateRoll = useCallback(
     (patch: Partial<RollConfig>) => {
-      const nextRoll = { ...roll, ...patch };
+      const nextRoll: RollConfig = { ...roll, ...patch };
+      if (patch.fitToObjects === true) {
+        nextRoll.autoExtendLength = false;
+      } else if (patch.autoExtendLength === true) {
+        nextRoll.fitToObjects = false;
+      }
+
+      const lengthOnlyChange =
+        patch.lengthCm !== undefined &&
+        patch.lengthCm !== roll.lengthCm &&
+        patch.widthCm === undefined &&
+        patch.marginCm === undefined &&
+        patch.gapCm === undefined &&
+        patch.allowRotation === undefined &&
+        patch.packingMode === undefined &&
+        !nextRoll.autoExtendLength &&
+        !nextRoll.fitToObjects;
+
       const geometryChanged =
         (patch.widthCm !== undefined && patch.widthCm !== roll.widthCm) ||
         (patch.lengthCm !== undefined && patch.lengthCm !== roll.lengthCm) ||
@@ -475,14 +525,29 @@ export default function App() {
         (patch.allowRotation !== undefined && patch.allowRotation !== roll.allowRotation) ||
         (patch.packingMode !== undefined && patch.packingMode !== roll.packingMode) ||
         (patch.autoExtendLength !== undefined &&
-          patch.autoExtendLength !== roll.autoExtendLength);
+          patch.autoExtendLength !== roll.autoExtendLength) ||
+        (patch.fitToObjects !== undefined && patch.fitToObjects !== roll.fitToObjects);
 
       if (geometryChanged && assets.length > 0) {
         pushHistory();
       }
       setRoll(nextRoll);
 
-      if (geometryChanged) {
+      if (lengthOnlyChange) {
+        const res = reconcileIncrementalNesting(
+          assets,
+          placedItems,
+          lockedSheetIndices,
+          nextRoll
+        );
+        setPlacedItems(res.placedItems);
+        setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
+        setUnplacedCount(res.unplacedCount);
+        setActiveSheetIndex((prev) => {
+          const maxSheet = res.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex), 0);
+          return Math.min(prev, maxSheet);
+        });
+      } else if (geometryChanged) {
         executeAutoNest(assets, nextRoll, placedItems, lockedSheetIndices);
         if (
           lockedSheetIndices.length > 0 &&
@@ -724,17 +789,38 @@ export default function App() {
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
 
+  const syncFittedSheetLength = useCallback(
+    (nextItems: PlacedItem[]) => {
+      if (!roll.fitToObjects && !roll.autoExtendLength) return;
+      const lockedSet = new Set(lockedSheetIndices);
+      let maxB = 0;
+      for (const it of nextItems) {
+        if (!lockedSet.has(it.sheetIndex)) {
+          maxB = Math.max(maxB, it.yCm + it.heightCm + roll.marginCm);
+        }
+      }
+      if (roll.fitToObjects) {
+        setEffectiveSheetLengthCm(
+          maxB > 0 ? Math.max(0.5, Math.ceil(maxB * 10) / 10) : roll.lengthCm
+        );
+      } else if (roll.autoExtendLength) {
+        setEffectiveSheetLengthCm(Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB))));
+      }
+    },
+    [roll.fitToObjects, roll.autoExtendLength, roll.marginCm, roll.lengthCm, lockedSheetIndices]
+  );
+
   const handleMoveItem = useCallback(
     (itemId: string, xCm: number, yCm: number) => {
-      setPlacedItems((prev) =>
-        prev.map((it) => {
-          if (it.id !== itemId) return it;
-          if (lockedSheetIndices.includes(it.sheetIndex)) return it;
-          return { ...it, xCm, yCm };
-        })
-      );
+      const next = placedItems.map((it) => {
+        if (it.id !== itemId) return it;
+        if (lockedSheetIndices.includes(it.sheetIndex)) return it;
+        return { ...it, xCm, yCm };
+      });
+      setPlacedItems(next);
+      syncFittedSheetLength(next);
     },
-    [lockedSheetIndices]
+    [placedItems, lockedSheetIndices, syncFittedSheetLength]
   );
 
   const handleRotateItem = useCallback(
@@ -746,24 +832,24 @@ export default function App() {
         return;
       }
       pushHistory();
-      setPlacedItems((prev) =>
-        prev.map((it) => {
-          if (it.id !== itemId) return it;
-          const nextDeg = (((it.rotationDeg || 0) + 90) % 360) as RotationDeg;
-          const nextW = it.heightCm;
-          const nextH = it.widthCm;
-          const clampedX = Math.min(it.xCm, Math.max(0, roll.widthCm - nextW));
-          const clampedY = Math.min(it.yCm, Math.max(0, effectiveSheetLengthCm - nextH));
-          return {
-            ...it,
-            widthCm: nextW,
-            heightCm: nextH,
-            xCm: Number(clampedX.toFixed(2)),
-            yCm: Number(clampedY.toFixed(2)),
-            rotationDeg: nextDeg,
-          };
-        })
-      );
+      const next = placedItems.map((it) => {
+        if (it.id !== itemId) return it;
+        const nextDeg = (((it.rotationDeg || 0) + 90) % 360) as RotationDeg;
+        const nextW = it.heightCm;
+        const nextH = it.widthCm;
+        const clampedX = Math.min(it.xCm, Math.max(0, roll.widthCm - nextW));
+        const clampedY = Math.min(it.yCm, Math.max(0, effectiveSheetLengthCm - nextH));
+        return {
+          ...it,
+          widthCm: nextW,
+          heightCm: nextH,
+          xCm: Number(clampedX.toFixed(2)),
+          yCm: Number(clampedY.toFixed(2)),
+          rotationDeg: nextDeg,
+        };
+      });
+      setPlacedItems(next);
+      syncFittedSheetLength(next);
     },
     [
       placedItems,
@@ -772,6 +858,7 @@ export default function App() {
       effectiveSheetLengthCm,
       handleLockedEditAttempt,
       pushHistory,
+      syncFittedSheetLength,
     ]
   );
 
@@ -798,8 +885,10 @@ export default function App() {
         xCm: Number(offsetX.toFixed(2)),
         yCm: Number(offsetY.toFixed(2)),
       };
-      setPlacedItems((prev) => [...prev, clone]);
+      const next = [...placedItems, clone];
+      setPlacedItems(next);
       setSelectedItemId(clone.id);
+      syncFittedSheetLength(next);
     },
     [
       placedItems,
@@ -808,6 +897,7 @@ export default function App() {
       effectiveSheetLengthCm,
       handleLockedEditAttempt,
       pushHistory,
+      syncFittedSheetLength,
     ]
   );
 
@@ -820,10 +910,12 @@ export default function App() {
         return;
       }
       pushHistory();
-      setPlacedItems((prev) => prev.filter((it) => it.id !== itemId));
+      const next = placedItems.filter((it) => it.id !== itemId);
+      setPlacedItems(next);
       setSelectedItemId((prev) => (prev === itemId ? null : prev));
+      syncFittedSheetLength(next);
     },
-    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory, syncFittedSheetLength]
   );
 
   const handleMoveItemToSheet = useCallback(
@@ -893,6 +985,7 @@ export default function App() {
     if (added > 0) {
       pushHistory();
       setPlacedItems(filled);
+      syncFittedSheetLength(filled);
       showToast(
         `Isi Sisa Ruang menambahkan ${added} desain ke celah film Panel ${activeSheetIndex + 1}.`
       );
@@ -1220,6 +1313,7 @@ export default function App() {
         onTabChange={setActiveTab}
         onOpenProjects={() => setIsProjectModalOpen(true)}
         onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
+        onOpenAbout={() => setIsAboutModalOpen(true)}
         hasPlacedItems={placedItems.length > 0}
         activeProjectName={activeProjectName}
       />
@@ -1396,6 +1490,18 @@ export default function App() {
         onImportProjectFile={handleImportProjectFile}
         onDeleteProject={handleDeleteSavedProject}
       />
+
+      <AboutModal
+        isOpen={isAboutModalOpen}
+        onClose={() => setIsAboutModalOpen(false)}
+      />
+
+      {showSplash && (
+        <SplashScreen
+          isAppReady={isWorkspaceHydrated}
+          onFinished={() => setShowSplash(false)}
+        />
+      )}
 
       {toastMsg && (
         <div

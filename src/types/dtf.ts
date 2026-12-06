@@ -63,6 +63,7 @@ export interface RollConfig {
   widthCm: number;
   lengthCm: number;
   autoExtendLength: boolean;
+  fitToObjects?: boolean;
   marginCm: number;
   gapCm: number;
   allowRotation: boolean;
@@ -97,6 +98,7 @@ export interface ExportSettings {
 export interface SheetMetrics {
   sheetCount: number;
   activeSheetHeightCm: number;
+  activeUsedLengthCm?: number;
   totalUsedRollLengthCm: number;
   totalDesignAreaCm2: number;
   totalFilmAreaCm2: number;

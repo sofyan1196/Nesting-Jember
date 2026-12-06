@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type {
   RipPresetId,
   RollConfig,
@@ -40,6 +40,32 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const chokeMm = resolveChokeMm(spotConfig, exportDpi);
   const chokeUnit = spotConfig.chokeUnit ?? 'mm';
 
+  const displayedLengthCm = roll.fitToObjects
+    ? metrics.activeSheetHeightCm
+    : roll.lengthCm;
+  const [lengthDraft, setLengthDraft] = useState<string>(String(displayedLengthCm));
+
+  useEffect(() => {
+    setLengthDraft(String(displayedLengthCm));
+  }, [displayedLengthCm]);
+
+  const fittedObjectLengthCm = metrics.activeUsedLengthCm ?? 0;
+
+  const commitLengthInput = (raw: string) => {
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.max(0.5, Math.min(500, Number(parsed.toFixed(1))));
+      setLengthDraft(String(clamped));
+      onUpdateRoll({
+        presetName: 'custom',
+        fitToObjects: false,
+        lengthCm: clamped,
+      });
+    } else {
+      setLengthDraft(String(displayedLengthCm));
+    }
+  };
+
   const handlePresetChange = (presetId: string) => {
     const found = ROLL_PRESETS.find((p) => p.id === presetId);
     if (!found) return;
@@ -50,6 +76,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
         presetName: found.id,
         widthCm: found.widthCm,
         lengthCm: found.lengthCm,
+        fitToObjects: false,
       });
     }
   };
@@ -127,23 +154,57 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
             />
           </label>
-          <label className="block">
-            <span className="block text-[11px] text-slate-400 mb-1">Panjang / Lembar (cm)</span>
+          <div className="block">
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="text-[11px] text-slate-400">Panjang / Lembar (cm)</span>
+              <button
+                type="button"
+                disabled={fittedObjectLengthCm <= 0}
+                onClick={() => {
+                  if (fittedObjectLengthCm <= 0) return;
+                  const target = Math.max(0.5, fittedObjectLengthCm);
+                  setLengthDraft(String(target));
+                  onUpdateRoll({
+                    presetName: 'custom',
+                    fitToObjects: false,
+                    autoExtendLength: false,
+                    lengthCm: target,
+                  });
+                }}
+                title="Sesuaikan panjang lembar agar pas dengan tinggi objek saat ini (tanpa batas minimal 20 cm)"
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/35 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                Pas Objek
+              </button>
+            </div>
             <input
               type="number"
-              min="20"
+              min="0.5"
               max="500"
-              step="5"
-              value={roll.lengthCm}
-              onChange={(e) =>
-                onUpdateRoll({
-                  presetName: 'custom',
-                  lengthCm: Math.max(20, Math.min(500, parseFloat(e.target.value) || 100)),
-                })
-              }
-              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+              step="0.5"
+              disabled={Boolean(roll.fitToObjects)}
+              value={lengthDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setLengthDraft(raw);
+                const parsed = parseFloat(raw);
+                if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 500) {
+                  onUpdateRoll({
+                    presetName: 'custom',
+                    fitToObjects: false,
+                    lengthCm: Number(parsed.toFixed(1)),
+                  });
+                }
+              }}
+              onBlur={() => commitLengthInput(lengthDraft)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitLengthInput(lengthDraft);
+                }
+              }}
+              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500 disabled:opacity-60"
             />
-          </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -211,11 +272,31 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
           </label>
 
           <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
+            <span>Panjang Otomatis Pas Objek (Tanpa Minimal)</span>
+            <input
+              type="checkbox"
+              checked={Boolean(roll.fitToObjects)}
+              onChange={(e) =>
+                onUpdateRoll({
+                  fitToObjects: e.target.checked,
+                  ...(e.target.checked ? { autoExtendLength: false } : {}),
+                })
+              }
+              className="accent-sky-500 w-3.5 h-3.5"
+            />
+          </label>
+
+          <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
             <span>Perpanjang Meter Otomatis</span>
             <input
               type="checkbox"
               checked={roll.autoExtendLength}
-              onChange={(e) => onUpdateRoll({ autoExtendLength: e.target.checked })}
+              onChange={(e) =>
+                onUpdateRoll({
+                  autoExtendLength: e.target.checked,
+                  ...(e.target.checked ? { fitToObjects: false } : {}),
+                })
+              }
               className="accent-sky-500 w-3.5 h-3.5"
             />
           </label>

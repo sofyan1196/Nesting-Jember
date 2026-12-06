@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#1A1B1E" />
-  <rect x="32" y="32" width="448" height="448" rx="72" fill="#232529" stroke="#34373D" stroke-width="8" />
-  <rect x="88" y="96" width="196" height="196" rx="16" fill="#0EA5E9" />
-  <rect x="308" y="96" width="116" height="92" rx="14" fill="#EC4899" />
-  <rect x="308" y="212" width="116" height="204" rx="14" fill="#F1F5F9" />
-  <rect x="88" y="316" width="196" height="100" rx="14" fill="#2D3139" stroke="#0EA5E9" stroke-width="6" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#141518" />
+  <rect x="24" y="24" width="464" height="464" rx="76" fill="#1A1B1E" stroke="#34373D" stroke-width="10" />
+  <path d="M96 52H416C440.301 52 460 71.6995 460 96V128" stroke="#0EA5E9" stroke-width="12" stroke-linecap="round" stroke-opacity="0.7" />
+  <path d="M416 460H96C71.6995 460 52 440.301 52 416V384" stroke="#0EA5E9" stroke-width="12" stroke-linecap="round" stroke-opacity="0.35" />
+  <path d="M228 180H156C136.118 180 120 196.118 120 216C120 235.882 136.118 252 156 252H196C215.882 252 232 268.118 232 288C232 307.882 215.882 324 196 324H120" stroke="#F1F5F9" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M284 324V180L392 324V180" stroke="#38BDF8" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="392" cy="116" r="14" fill="#0EA5E9" />
 </svg>

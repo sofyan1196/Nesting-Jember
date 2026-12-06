@@ -270,11 +270,11 @@ export function splitCanvasIntoIslands(
 
 /**
  * Generates an Adobe Illustrator ExtendScript (.jsx) that converts objects placed
- * OUTSIDE the artboard (pasteboard) into dedicated Artboards so NestPrint Studio
+ * OUTSIDE the artboard (pasteboard) into dedicated Artboards so SofNest Studio
  * can read every single design directly from the saved .AI / .PDF file.
  */
 export function generateIllustratorPasteboardJsx(): string {
-  return `// NestPrint Studio — Pemindah Objek Luar Artboard ke Artboard Otomatis
+  return `// SofNest Studio — Pemindah Objek Luar Artboard ke Artboard Otomatis
 // Cara pakai di Adobe Illustrator: File > Scripts > Other Script... pilih file .jsx ini.
 #target illustrator
 
@@ -349,7 +349,7 @@ export function generateIllustratorPasteboardJsx(): string {
     added++;
   }
 
-  alert("Selesai! " + added + " objek di luar artboard berhasil dibuatkan Artboard baru.\\n\\nSekarang klik File > Save (pastikan 'Create PDF Compatible File' dicentang), lalu buka kembali file .AI tersebut di NestPrint Studio.");
+  alert("Selesai! " + added + " objek di luar artboard berhasil dibuatkan Artboard baru.\\n\\nSekarang klik File > Save (pastikan 'Create PDF Compatible File' dicentang), lalu buka kembali file .AI tersebut di SofNest Studio.");
 })();
 `;
 }

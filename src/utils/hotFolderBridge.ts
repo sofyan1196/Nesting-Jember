@@ -44,6 +44,7 @@ interface NestPrintDesktopBridge {
     defaultFilename: string,
     content: string
   ) => Promise<{ canceled: boolean; filePath: string | null; name: string | null }>;
+  onOpenAbout?: (callback: () => void) => () => void;
 }
 
 interface PickerWindow {
@@ -68,6 +69,14 @@ function getDesktopBridge(): NestPrintDesktopBridge | null {
 
 export function isElectronDesktop(): boolean {
   return getDesktopBridge() !== null;
+}
+
+export function subscribeDesktopOpenAbout(callback: () => void): () => void {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.onOpenAbout !== 'function') {
+    return () => {};
+  }
+  return desktop.onOpenAbout(callback);
 }
 
 export async function saveProjectFileViaDesktop(

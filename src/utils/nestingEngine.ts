@@ -620,8 +620,8 @@ export function runAutoNesting(
 
   const margin = Math.max(0, roll.marginCm);
   const gap = Math.max(0, roll.gapCm);
-  const usableW = Math.max(1, roll.widthCm - margin * 2);
-  const maxFixedUsableH = Math.max(1, roll.lengthCm - margin * 2);
+  const usableW = Math.max(0.5, roll.widthCm - margin * 2);
+  const maxFixedUsableH = Math.max(0.25, roll.lengthCm - margin * 2);
 
   interface QueueItem {
     asset: DesignAsset;
@@ -665,7 +665,9 @@ export function runAutoNesting(
       variantCache.set(asset.id, getAssetContourVariants(asset, roll.allowRotation));
     }
 
-    if (roll.autoExtendLength) {
+    const isDynamicLength = Boolean(roll.fitToObjects || roll.autoExtendLength);
+
+    if (isDynamicLength) {
       const targetSheet = getNextUnlockedSheetIndex(0, lockedSet);
       const maxRollH = 500;
       const bin = new ContourBin(usableW, maxRollH, gap);
@@ -697,7 +699,9 @@ export function runAutoNesting(
         });
       }
 
-      const effectiveLength = Math.max(roll.lengthCm, Math.ceil(maxBottomCm));
+      const effectiveLength = roll.fitToObjects
+        ? Math.max(0.5, Math.ceil(maxBottomCm * 10) / 10)
+        : Math.max(roll.lengthCm, Math.ceil(maxBottomCm));
       return {
         placedItems,
         unplacedCount,
@@ -783,7 +787,7 @@ export function runAutoNesting(
   const maxUsableW = usableW + gap;
   const maxBoxFixedH = maxFixedUsableH + gap;
 
-  if (roll.autoExtendLength) {
+  if (roll.fitToObjects || roll.autoExtendLength) {
     const targetSheet = getNextUnlockedSheetIndex(0, lockedSet);
     const maxRollH = 500;
     const bin = new MaxRectsBin(maxUsableW, maxRollH);
@@ -822,7 +826,9 @@ export function runAutoNesting(
       });
     }
 
-    const effectiveLength = Math.max(roll.lengthCm, Math.ceil(maxBottomCm));
+    const effectiveLength = roll.fitToObjects
+      ? Math.max(0.5, Math.ceil(maxBottomCm * 10) / 10)
+      : Math.max(roll.lengthCm, Math.ceil(maxBottomCm));
     return {
       placedItems,
       unplacedCount,
@@ -924,7 +930,8 @@ export function reconcileIncrementalNesting(
   const assetMap = new Map(assets.map((a) => [a.id, a]));
 
   const lockedItems = existingPlaced.filter((it) => lockedSet.has(it.sheetIndex));
-  const sheetHeightLimit = roll.autoExtendLength ? 500 : roll.lengthCm;
+  const isDynamicLength = Boolean(roll.fitToObjects || roll.autoExtendLength);
+  const sheetHeightLimit = isDynamicLength ? 500 : roll.lengthCm;
 
   const openCandidates = existingPlaced.filter((it) => {
     if (lockedSet.has(it.sheetIndex)) return false;
@@ -975,14 +982,17 @@ export function reconcileIncrementalNesting(
   const basePlaced = [...lockedItems, ...keptOpenItems];
 
   const computeEffectiveLen = (items: PlacedItem[]): number => {
-    if (!roll.autoExtendLength) return roll.lengthCm;
-    let maxB = roll.marginCm;
+    if (!roll.fitToObjects && !roll.autoExtendLength) return roll.lengthCm;
+    let maxB = 0;
     for (const it of items) {
       if (!lockedSet.has(it.sheetIndex)) {
         maxB = Math.max(maxB, it.yCm + it.heightCm + roll.marginCm);
       }
     }
-    return Math.max(roll.lengthCm, Math.ceil(maxB));
+    if (roll.fitToObjects) {
+      return maxB > 0 ? Math.max(0.5, Math.ceil(maxB * 10) / 10) : roll.lengthCm;
+    }
+    return Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB)));
   };
 
   if (newQueue.length === 0) {
@@ -1003,8 +1013,8 @@ export function reconcileIncrementalNesting(
 
   const margin = Math.max(0, roll.marginCm);
   const gap = Math.max(0, roll.gapCm);
-  const usableW = Math.max(1, roll.widthCm - margin * 2);
-  const usableH = Math.max(1, (roll.autoExtendLength ? 500 : roll.lengthCm) - margin * 2);
+  const usableW = Math.max(0.5, roll.widthCm - margin * 2);
+  const usableH = Math.max(0.25, (isDynamicLength ? 500 : roll.lengthCm) - margin * 2);
 
   // Collect existing unlocked sheet indices sorted ascending
   const openSheetIndices = Array.from(
@@ -1079,7 +1089,7 @@ export function reconcileIncrementalNesting(
         }
       }
 
-      if (!placed && !roll.autoExtendLength) {
+      if (!placed && !isDynamicLength) {
         const lastIdx = bins[bins.length - 1].sheetIndex;
         const nextIdx = getNextUnlockedSheetIndex(
           Math.max(lastIdx + 1, maxLockedIdx + 1),
@@ -1158,7 +1168,7 @@ export function reconcileIncrementalNesting(
         }
       }
 
-      if (!placed && !roll.autoExtendLength) {
+      if (!placed && !isDynamicLength) {
         const lastIdx = bins[bins.length - 1].sheetIndex;
         const nextIdx = getNextUnlockedSheetIndex(
           Math.max(lastIdx + 1, maxLockedIdx + 1),
@@ -1223,8 +1233,8 @@ export function smartFillRemainingSpace(
 
   const margin = Math.max(0, roll.marginCm);
   const gap = Math.max(0, roll.gapCm);
-  const usableW = Math.max(1, roll.widthCm - margin * 2);
-  const usableH = Math.max(1, sheetHeightCm - margin * 2);
+  const usableW = Math.max(0.5, roll.widthCm - margin * 2);
+  const usableH = Math.max(0.25, sheetHeightCm - margin * 2);
 
   const assetMap = new Map(assets.map((a) => [a.id, a]));
   const sheetItems = existingItems.filter((it) => it.sheetIndex === sheetIndex);
@@ -1321,7 +1331,12 @@ export function calculateSheetMetrics(
     totalUsedLengthCm += sheetBottom;
   }
 
-  const sheetH = roll.autoExtendLength ? effectiveSheetLengthCm : roll.lengthCm;
+  const sheetH =
+    roll.fitToObjects || roll.autoExtendLength ? effectiveSheetLengthCm : roll.lengthCm;
+  const activeUsedLengthCm =
+    activeItems.length === 0
+      ? 0
+      : Math.max(0.5, Number((Math.ceil(activeMaxBottom * 10) / 10).toFixed(1)));
   const totalFilmAreaCm2 =
     placedItems.length === 0
       ? roll.widthCm * sheetH
@@ -1334,7 +1349,7 @@ export function calculateSheetMetrics(
   const efficiencyBaseArea =
     placedItems.length === 0
       ? roll.widthCm * sheetH
-      : roll.widthCm * Math.max(10, totalUsedLengthCm);
+      : roll.widthCm * Math.max(0.5, totalUsedLengthCm);
 
   const efficiencyPercent =
     placedItems.length === 0
@@ -1350,6 +1365,7 @@ export function calculateSheetMetrics(
   return {
     sheetCount,
     activeSheetHeightCm: sheetH,
+    activeUsedLengthCm,
     totalUsedRollLengthCm: Number(totalUsedLengthCm.toFixed(1)),
     totalDesignAreaCm2: Number(totalDesignAreaCm2.toFixed(1)),
     totalFilmAreaCm2: Number(totalFilmAreaCm2.toFixed(1)),

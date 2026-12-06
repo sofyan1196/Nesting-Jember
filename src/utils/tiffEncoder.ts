@@ -99,7 +99,8 @@ function writeAsciiPascalString(str: string): Uint8Array {
 function buildPhotoshopImageResources(
   extraChannelNames: string[],
   baseChannelCount: number,
-  spotDisplayColor: SpotDisplayColorMode
+  spotDisplayColor: SpotDisplayColorMode,
+  dpi: number
 ): Uint8Array {
   const chunks: number[] = [];
 
@@ -112,6 +113,19 @@ function buildPhotoshopImageResources(
   const pushBytes = (arr: Uint8Array | number[]) => {
     for (let i = 0; i < arr.length; i++) chunks.push(arr[i]);
   };
+
+  // Block 0: 8BIM Resource 1005 (0x03ED) — ResolutionInfo (16 bytes)
+  const resFixed = Math.round(dpi * 65536);
+  pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
+  pushUint16BE(1005);
+  pushUint16BE(0);
+  pushUint32BE(16);
+  pushUint32BE(resFixed); // hRes (16.16 fixed)
+  pushUint16BE(1); // hResUnit = pixels/inch
+  pushUint16BE(2); // widthUnit = cm
+  pushUint32BE(resFixed); // vRes (16.16 fixed)
+  pushUint16BE(1); // vResUnit = pixels/inch
+  pushUint16BE(2); // heightUnit = cm
 
   // Block 1: 8BIM Resource 1006 (0x03EE) — Extra Alpha/Spot Channel Names ONLY
   // CRITICAL: Never include process channel names ('Cyan', 'Magenta', etc.) here,
@@ -149,9 +163,9 @@ function buildPhotoshopImageResources(
   if (unicodeBytes.length % 2 === 1) chunks.push(0);
 
   // Block 3: 8BIM Resource 1077 (0x0435) — DisplayInfo v1 (13 bytes per extra channel)
-  // ColorSpace = 2 (CMYK), Solidity/Opacity = 100%, Kind = 2 (Spot Color)
-  // cmyk_100 matches Photoshop Action (Cyan: 100, Magenta: 100, Yellow: 100, Black: 100)
-  const cmykVal = spotDisplayColor === 'cmyk_100' ? 0xffff : 0;
+  // ColorSpace = 2 (CMYK): in Photoshop DisplayInfo, 0 = 100% ink and 0xffff = 0% ink.
+  // cmyk_100 (0) matches Photoshop Action (Cyan: 100, Magenta: 100, Yellow: 100, Black: 100)
+  const cmykVal = spotDisplayColor === 'cmyk_100' ? 0 : 0xffff;
   const blockLen = 4 + extraChannelNames.length * 13;
   pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
   pushUint16BE(1077);
@@ -221,7 +235,7 @@ export class StreamingTiffBuilder {
     this.opts = {
       ...options,
       spotChannelName: sanitizeSpotChannelName(options.spotChannelName),
-      spotPolarity: options.spotPolarity || 'positive_alpha',
+      spotPolarity: options.spotPolarity || 'photoshop_inverted',
       spotDisplayColor: options.spotDisplayColor || 'cmyk_100',
       stripRows: options.stripRows || 256,
     };
@@ -307,7 +321,8 @@ export class StreamingTiffBuilder {
     const photoshopResources = buildPhotoshopImageResources(
       [safeSpotName],
       baseChannels,
-      spotDisplayColor
+      spotDisplayColor,
+      dpi
     );
 
     interface TagSpec {

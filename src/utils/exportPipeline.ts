@@ -264,7 +264,7 @@ export async function exportSheetPrintFile(params: {
       dpi,
       colorMode,
       spotChannelName: safeSpotName,
-      spotPolarity: spotConfig.spotPolarity ?? 'positive_alpha',
+      spotPolarity: spotConfig.spotPolarity ?? 'photoshop_inverted',
       spotDisplayColor: spotConfig.spotDisplayColor ?? 'cmyk_100',
       stripRows,
     });

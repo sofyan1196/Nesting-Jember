@@ -78,7 +78,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     backgroundColor: '#1A1B1E',
-    title: 'NestPrint Studio — DTF Auto-Nesting & Pre-Press',
+    title: `SofNest Studio — DTF Auto-Nesting & Pre-Press (v${app.getVersion()})`,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     webPreferences: {
@@ -115,6 +115,19 @@ function createWindow() {
         { type: 'separator' },
         { role: 'togglefullscreen' },
         { role: 'toggleDevTools' },
+      ],
+    },
+    {
+      label: 'Bantuan',
+      submenu: [
+        {
+          label: 'Tentang SofNest Studio',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('nestprint:open-about');
+            }
+          },
+        },
       ],
     },
   ];
@@ -195,11 +208,11 @@ ipcMain.handle('nestprint:save-project-file', async (_event, payload) => {
   const safeName = rawName && rawName !== '.' && rawName !== '..' ? rawName : 'proyek.nestprint';
 
   const result = await dialog.showSaveDialog(mainWindow || undefined, {
-    title: 'Simpan File Proyek NestPrint (.nestprint)',
+    title: 'Simpan File Proyek SofNest Studio (.nestprint)',
     buttonLabel: 'Simpan Proyek',
     defaultPath: safeName,
     filters: [
-      { name: 'Proyek NestPrint Studio', extensions: ['nestprint'] },
+      { name: 'Proyek SofNest Studio', extensions: ['nestprint'] },
       { name: 'JSON', extensions: ['json'] },
     ],
   });

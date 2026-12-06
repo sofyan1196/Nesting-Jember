@@ -143,6 +143,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         : [selectedTarget];
 
   const lowDpiWarnings = collectLowDpiWarningsForSheets(assets, placedItems, targetList);
+  const colorBarOverlapsItems =
+    exportSettings.includeColorBar &&
+    placedItems.some(
+      (it) =>
+        targetList.includes(it.sheetIndex) && it.yCm + it.heightCm > sheetHeightCm - 2.05
+    );
   const safeRepeatCount = Math.max(1, Math.min(9999, Math.round(exportSettings.repeatCount || 1)));
   const previewFilenames = targetList.map((idx) =>
     buildExportFilename({
@@ -460,7 +466,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     Polaritas Channel Spot ({safeSpotName})
                   </span>
                   <select
-                    value={spotConfig.spotPolarity ?? 'positive_alpha'}
+                    value={spotConfig.spotPolarity ?? 'photoshop_inverted'}
                     disabled={isExporting}
                     onChange={(e) =>
                       onUpdateSpot({
@@ -469,11 +475,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     }
                     className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
                   >
-                    <option value="positive_alpha">
-                      Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
-                    </option>
                     <option value="photoshop_inverted">
-                      Invert Photoshop (0 = Tinta, 255 = Kosong)
+                      Standar Photoshop &amp; RIP DTF (0 = Tinta Putih, 255 = Kosong · Anti-Ngblok)
+                    </option>
+                    <option value="positive_alpha">
+                      Alpha Positif (255 = Tinta Putih, 0 = Kosong)
                     </option>
                   </select>
                 </label>
@@ -594,6 +600,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <li>
                       Di <strong>Job Properties → Color Management → Color Mapping</strong>, pastikan <strong>{safeSpotName}</strong> terpetakan ke tinta <strong>White</strong>.
                     </li>
+                    <li>
+                      Pastikan urutan cetak DTF di RIP adalah <strong>Color (CMYK) dulu → White di atasnya</strong> (sehingga dilihat dari sisi film bening / hasil press, putih berada di belakang CMYK), dan aktifkan <strong>Mirror</strong> hanya di satu tempat (RIP atau SofNest Studio).
+                    </li>
                   </ol>
                 )}
               </div>
@@ -627,8 +636,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           <div className="space-y-2 pt-1">
-            <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-              <span>Mirror Horizontal (Flip Transfer DTF)</span>
+            <label className="flex items-start justify-between gap-3 text-xs text-slate-300 cursor-pointer">
+              <div>
+                <span className="block">Mirror Horizontal (Flip Transfer DTF)</span>
+                <span className="block text-[10px] text-slate-400">
+                  Centang jika RIP tidak auto-mirror agar sisi film bening / hasil press tidak terbalik.
+                </span>
+              </div>
               <input
                 type="checkbox"
                 disabled={isExporting}
@@ -636,7 +650,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 onChange={(e) =>
                   onUpdateExportSettings({ mirrorHorizontal: e.target.checked })
                 }
-                className="accent-sky-500 w-3.5 h-3.5"
+                className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
               />
             </label>
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
@@ -651,8 +665,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 className="accent-sky-500 w-3.5 h-3.5"
               />
             </label>
-            <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-              <span>Tambahkan Color Bar C-M-Y-K-White (Strip 2 cm di bawah)</span>
+            <label className="flex items-start justify-between gap-3 text-xs text-slate-300 cursor-pointer">
+              <div>
+                <span className="block">Tambahkan Color Bar C-M-Y-K-White (Strip 2 cm di bawah)</span>
+                <span className="block text-[10px] text-slate-400">
+                  Matikan centang ini jika Anda sudah memakai strip CMYK sendiri agar tidak dobel.
+                </span>
+              </div>
               <input
                 type="checkbox"
                 disabled={isExporting}
@@ -660,9 +679,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 onChange={(e) =>
                   onUpdateExportSettings({ includeColorBar: e.target.checked })
                 }
-                className="accent-sky-500 w-3.5 h-3.5"
+                className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
               />
             </label>
+            {colorBarOverlapsItems && (
+              <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-600/50 rounded px-2.5 py-2 leading-snug">
+                Strip Color Bar 2 cm di bawah akan menimpa bagian bawah objek karena posisi objek masuk ke 2 cm terbawah. Matikan centang Color Bar di atas jika ingin panjang file pas objek tanpa terpotong.
+              </p>
+            )}
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
               <span>Kunci panel otomatis setelah export (cegah print 2×)</span>
               <input
@@ -687,9 +711,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div className="flex justify-between">
               <span className="text-slate-400">Polaritas &amp; Swatch TIFF:</span>
               <span className="font-mono-num">
-                {(spotConfig.spotPolarity ?? 'positive_alpha') === 'photoshop_inverted'
-                  ? 'Invert PS (0=Tinta)'
-                  : 'Standar RIP (255=Tinta, 0=Kosong)'}{' '}
+                {(spotConfig.spotPolarity ?? 'photoshop_inverted') === 'photoshop_inverted'
+                  ? 'Standar PS/RIP (0=Tinta, 255=Kosong)'
+                  : 'Alpha Positif (255=Tinta, 0=Kosong)'}{' '}
                 · {(spotConfig.spotDisplayColor ?? 'cmyk_100') === 'cmyk_100' ? 'CMYK 100%' : 'CMYK 0%'}
               </span>
             </div>

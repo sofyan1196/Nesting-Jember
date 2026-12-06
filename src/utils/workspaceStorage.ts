@@ -802,7 +802,7 @@ export async function parseProjectFile(file: File): Promise<RestoredProjectState
 
   const data = parsed as Partial<NestPrintProjectFileV1>;
   if (!data || data.format !== 'nestprint_project_v1' || !Array.isArray(data.assets)) {
-    throw new Error('Format file proyek tidak dikenali oleh NestPrint Studio.');
+    throw new Error('Format file proyek tidak dikenali oleh SofNest Studio.');
   }
 
   const restoredAssets: DesignAsset[] = await Promise.all(

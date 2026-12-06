@@ -10,4 +10,10 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
     ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes }),
   saveProjectFile: (defaultFilename, content) =>
     ipcRenderer.invoke('nestprint:save-project-file', { defaultFilename, content }),
+  onOpenAbout: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = () => callback();
+    ipcRenderer.on('nestprint:open-about', handler);
+    return () => ipcRenderer.removeListener('nestprint:open-about', handler);
+  },
 });

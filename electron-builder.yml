@@ -1,6 +1,6 @@
 appId: com.nestprint.studio
-productName: NestPrint Studio
-copyright: Copyright © 2026 NestPrint Studio
+productName: SofNest Studio
+copyright: Copyright © 2026 SofNest Studio
 directories:
   output: release
 files:
@@ -25,7 +25,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: NestPrint Studio
+  shortcutName: SofNest Studio
   artifactName: "${productName} Setup ${version}.${ext}"
 portable:
   artifactName: "${productName} Portable ${version}.${ext}"

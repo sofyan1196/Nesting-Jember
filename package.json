@@ -2,8 +2,8 @@
   "name": "nestprint-studio",
   "private": true,
   "version": "1.0.0",
-  "description": "DTF Auto-Nesting & Pre-Press Studio untuk penyusunan sablon per meter, Spot White (W1), dan export TIFF siap RIP.",
-  "author": "NestPrint Studio",
+  "description": "SofNest Studio — DTF Auto-Nesting & Pre-Press untuk automatic nesting, inspeksi Spot White (W1), optimasi film PET, dan ekspor TIFF siap RIP.",
+  "author": "Sofyan Hadi",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
