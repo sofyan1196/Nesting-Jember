@@ -7,10 +7,12 @@ import type {
 } from '../types/dtf';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
+import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 
 interface InspectorSidebarProps {
   roll: RollConfig;
   spotConfig: SpotWhiteConfig;
+  exportDpi?: 150 | 300;
   metrics: SheetMetrics;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
@@ -28,12 +30,15 @@ const ROLL_PRESETS = [
 export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   roll,
   spotConfig,
+  exportDpi = 300,
   metrics,
   onUpdateRoll,
   onUpdateSpot,
   onOpenSpotTab,
 }) => {
-  const chokePx300 = ((spotConfig.chokeMm / 25.4) * 300).toFixed(1);
+  const chokePx = resolveChokePx(spotConfig, exportDpi);
+  const chokeMm = resolveChokeMm(spotConfig, exportDpi);
+  const chokeUnit = spotConfig.chokeUnit ?? 'mm';
 
   const handlePresetChange = (presetId: string) => {
     const found = ROLL_PRESETS.find((p) => p.id === presetId);
@@ -239,6 +244,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             onChange={(e) => onUpdateSpot({ ripPreset: e.target.value as RipPresetId })}
             className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
           >
+            <option value="photoshop_action">Photoshop Action (Spot_white · Contract 2px)</option>
             <option value="flexiprint_titan">FlexiPRINT Titan (Spot_White)</option>
             <option value="maintop_photoprint">Maintop / PhotoPrint / FlexiPrint (W1)</option>
             <option value="acrorip_cadlink">AcroRIP / Cadlink Digital Factory (Spot1)</option>
@@ -255,23 +261,56 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
           <div className="flex items-center justify-between text-[11px] mb-1.5">
             <span className="text-slate-400">Contract / Choke</span>
             <span className="font-mono-num text-sky-300">
-              {spotConfig.chokeMm.toFixed(2)} mm · {chokePx300} px
+              {chokeUnit === 'px'
+                ? `${chokePx} px · ${chokeMm.toFixed(2)} mm`
+                : `${chokeMm.toFixed(2)} mm · ${chokePx} px`}
             </span>
           </div>
-          <input
-            type="range"
-            min="0"
-            max="0.80"
-            step="0.05"
-            value={spotConfig.chokeMm}
-            onChange={(e) => onUpdateSpot({ chokeMm: parseFloat(e.target.value) })}
-            className="w-full studio-slider"
-          />
-          <div className="flex justify-between font-mono-num text-[10px] text-slate-500 mt-1">
-            <span>0.00 mm</span>
-            <span>0.25 mm</span>
-            <span>0.80 mm</span>
-          </div>
+          {chokeUnit === 'px' ? (
+            <>
+              <input
+                type="range"
+                min="0"
+                max="8"
+                step="1"
+                value={Math.round(spotConfig.chokePx ?? 2)}
+                onChange={(e) =>
+                  onUpdateSpot({
+                    chokeUnit: 'px',
+                    chokePx: parseInt(e.target.value, 10),
+                  })
+                }
+                className="w-full studio-slider"
+              />
+              <div className="flex justify-between font-mono-num text-[10px] text-slate-500 mt-1">
+                <span>0 px</span>
+                <span>2 px (Action PS)</span>
+                <span>8 px</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <input
+                type="range"
+                min="0"
+                max="0.80"
+                step="0.05"
+                value={spotConfig.chokeMm}
+                onChange={(e) =>
+                  onUpdateSpot({
+                    chokeUnit: 'mm',
+                    chokeMm: parseFloat(e.target.value),
+                  })
+                }
+                className="w-full studio-slider"
+              />
+              <div className="flex justify-between font-mono-num text-[10px] text-slate-500 mt-1">
+                <span>0.00 mm</span>
+                <span>0.25 mm</span>
+                <span>0.80 mm</span>
+              </div>
+            </>
+          )}
         </div>
 
         <div>

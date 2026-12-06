@@ -6,7 +6,7 @@ import type {
   RollConfig,
   SpotWhiteConfig,
 } from '../types/dtf';
-import { computeSpotWhiteMask } from './spotWhiteEngine';
+import { computeSpotWhiteMask, resolveChokeRadiusPx } from './spotWhiteEngine';
 import { sanitizeSpotChannelName, StreamingTiffBuilder } from './tiffEncoder';
 
 function yieldToMain(): Promise<void> {
@@ -256,7 +256,7 @@ export async function exportSheetPrintFile(params: {
   if (exportSettings.format === 'tiff_cmyk_w1' || exportSettings.format === 'tiff_rgb_w1') {
     const colorMode = exportSettings.format === 'tiff_cmyk_w1' ? 'cmyk_w1' : 'rgb_w1';
     const stripRows = 256;
-    const padRows = Math.ceil((spotConfig.chokeMm / 25.4) * dpi) + 4;
+    const padRows = Math.ceil(resolveChokeRadiusPx(spotConfig, dpi, dpi)) + 4;
 
     const builder = new StreamingTiffBuilder({
       width: widthPx,
@@ -264,6 +264,8 @@ export async function exportSheetPrintFile(params: {
       dpi,
       colorMode,
       spotChannelName: safeSpotName,
+      spotPolarity: spotConfig.spotPolarity ?? 'positive_alpha',
+      spotDisplayColor: spotConfig.spotDisplayColor ?? 'cmyk_100',
       stripRows,
     });
 

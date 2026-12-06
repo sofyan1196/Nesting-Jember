@@ -2,6 +2,34 @@ import type { SpotPreviewLayerMode, SpotWhiteConfig } from '../types/dtf';
 
 const INF = 1e9;
 
+export function resolveChokeRadiusPx(
+  config: SpotWhiteConfig,
+  targetDpi: number,
+  referenceExportDpi = targetDpi
+): number {
+  if (config.chokeUnit === 'px') {
+    const px = Math.max(0, config.chokePx ?? 2);
+    const refDpi = Math.max(1, referenceExportDpi);
+    return px * (targetDpi / refDpi);
+  }
+  return Math.max(0, (config.chokeMm / 25.4) * targetDpi);
+}
+
+export function resolveChokeMm(config: SpotWhiteConfig, exportDpi = 300): number {
+  if (config.chokeUnit === 'px') {
+    const px = Math.max(0, config.chokePx ?? 2);
+    return Number(((px / Math.max(1, exportDpi)) * 25.4).toFixed(2));
+  }
+  return Math.max(0, config.chokeMm);
+}
+
+export function resolveChokePx(config: SpotWhiteConfig, exportDpi = 300): number {
+  if (config.chokeUnit === 'px') {
+    return Math.max(0, config.chokePx ?? 2);
+  }
+  return Number(((config.chokeMm / 25.4) * exportDpi).toFixed(2));
+}
+
 /**
  * 1D Squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher, O(N)).
  */
@@ -40,7 +68,8 @@ export function computeSpotWhiteMask(
   width: number,
   height: number,
   config: SpotWhiteConfig,
-  dpi: number
+  dpi: number,
+  referenceExportDpi = dpi
 ): Uint8Array {
   const total = width * height;
   const mask = new Uint8Array(total);
@@ -59,7 +88,7 @@ export function computeSpotWhiteMask(
     mask[i] = 1;
   }
 
-  const radiusPx = Math.max(0, (config.chokeMm / 25.4) * dpi);
+  const radiusPx = resolveChokeRadiusPx(config, dpi, referenceExportDpi);
   if (radiusPx <= 0.05) {
     const out = new Uint8Array(total);
     for (let i = 0; i < total; i++) {
@@ -110,9 +139,9 @@ export function computeSpotWhiteMask(
   for (let i = 0; i < total; i++) {
     if (!mask[i]) continue;
     const dist = Math.sqrt(grid[i]);
-    // Distance 1.0 corresponds to immediate edge pixel next to transparent pixel.
-    // Subtract 0.5 so choke=1px cleanly removes the outermost 1px boundary.
-    const remaining = dist - 0.5 - radiusPx;
+    // Distance 1.0 is the outermost foreground pixel adjacent to transparent background.
+    // Subtracting radiusPx cleanly removes N outer pixels (e.g. radiusPx=2 removes dist 1 & 2, keeping dist >= 3 at 100%).
+    const remaining = dist - radiusPx;
     if (remaining <= 0) continue;
     const edgeAlpha = remaining >= 1 ? 1 : remaining;
     const srcAlpha = rgba[i * 4 + 3] / 255;
@@ -131,7 +160,8 @@ export function renderSpotInspectionCanvas(
   targetCanvas: HTMLCanvasElement,
   config: SpotWhiteConfig,
   mode: SpotPreviewLayerMode,
-  effectivePreviewDpi: number
+  effectivePreviewDpi: number,
+  referenceExportDpi = 300
 ): { coveragePercent: number; chokedPixelsRemoved: number; radiusPx: number } {
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
@@ -146,7 +176,14 @@ export function renderSpotInspectionCanvas(
 
   const srcImg = sCtx.getImageData(0, 0, w, h);
   const rgba = srcImg.data;
-  const whiteMask = computeSpotWhiteMask(rgba, w, h, config, effectivePreviewDpi);
+  const whiteMask = computeSpotWhiteMask(
+    rgba,
+    w,
+    h,
+    config,
+    effectivePreviewDpi,
+    referenceExportDpi
+  );
   const outImg = tCtx.createImageData(w, h);
   const out = outImg.data;
 
@@ -171,11 +208,11 @@ export function renderSpotInspectionCanvas(
       out[idx + 2] = b;
       out[idx + 3] = a;
     } else if (mode === 'spot_white_only') {
-      // High-contrast W1 channel preview on deep obsidian black
-      out[idx] = wVal;
-      out[idx + 1] = wVal;
-      out[idx + 2] = wVal;
-      out[idx + 3] = 255;
+      // Show Spot White ink density on transparent film checkerboard (0 = empty transparent film)
+      out[idx] = 255;
+      out[idx + 1] = 255;
+      out[idx + 2] = 255;
+      out[idx + 3] = wVal;
     } else if (mode === 'overlay_magenta') {
       if (a < 8 && wVal === 0) {
         out[idx] = 0;
@@ -226,6 +263,6 @@ export function renderSpotInspectionCanvas(
   return {
     coveragePercent: w * h > 0 ? Number(((whitePixels / (w * h)) * 100).toFixed(1)) : 0,
     chokedPixelsRemoved: Math.max(0, opaquePixels - whitePixels),
-    radiusPx: Number(((config.chokeMm / 25.4) * effectivePreviewDpi).toFixed(2)),
+    radiusPx: Number(resolveChokeRadiusPx(config, referenceExportDpi, referenceExportDpi).toFixed(2)),
   };
 }

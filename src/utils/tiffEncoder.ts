@@ -1,4 +1,8 @@
-import type { RipPresetId } from '../types/dtf';
+import type {
+  RipPresetId,
+  SpotChannelPolarity,
+  SpotDisplayColorMode,
+} from '../types/dtf';
 
 /**
  * Binary TIFF 6.0 Encoder tailored for Adobe Illustrator, Adobe Photoshop,
@@ -11,7 +15,7 @@ import type { RipPresetId } from '../types/dtf';
  * - Photoshop ImageResources Tag 34377:
  *   - 8BIM #1006 (Pascal extra channel names ONLY — never process names)
  *   - 8BIM #1045 (UTF-16BE Unicode extra channel names)
- *   - 8BIM #1077 (DisplayInfo v1, 13 bytes per extra channel, CMYK white 0/0/0/0, kind = 2 Spot)
+ *   - 8BIM #1077 (DisplayInfo v1, 13 bytes per extra channel, CMYK 100/100/100/100 or 0/0/0/0, Solidity = 100%, kind = 2 Spot)
  *   - 8BIM #1053 (AlphaIdentifiers channel ID list)
  */
 
@@ -21,6 +25,8 @@ export interface TiffEncodeOptions {
   dpi: number;
   colorMode: 'cmyk_w1' | 'rgb_w1';
   spotChannelName?: string;
+  spotPolarity?: SpotChannelPolarity;
+  spotDisplayColor?: SpotDisplayColorMode;
   stripRows?: number;
 }
 
@@ -47,10 +53,12 @@ const RESERVED_PROCESS_NAMES = new Set([
   'transparency',
 ]);
 
-export const SPOT_CHANNEL_PRESETS = ['Spot_White', 'W1', 'White', 'Spot1'] as const;
+export const SPOT_CHANNEL_PRESETS = ['Spot_white', 'Spot_White', 'W1', 'White', 'Spot1'] as const;
 
 export function getDefaultSpotChannelForRip(rip: RipPresetId): string {
   switch (rip) {
+    case 'photoshop_action':
+      return 'Spot_white';
     case 'flexiprint_titan':
       return 'Spot_White';
     case 'maintop_photoprint':
@@ -90,7 +98,8 @@ function writeAsciiPascalString(str: string): Uint8Array {
 
 function buildPhotoshopImageResources(
   extraChannelNames: string[],
-  baseChannelCount: number
+  baseChannelCount: number,
+  spotDisplayColor: SpotDisplayColorMode
 ): Uint8Array {
   const chunks: number[] = [];
 
@@ -140,7 +149,9 @@ function buildPhotoshopImageResources(
   if (unicodeBytes.length % 2 === 1) chunks.push(0);
 
   // Block 3: 8BIM Resource 1077 (0x0435) — DisplayInfo v1 (13 bytes per extra channel)
-  // Matches Photoshop CS3+ / CC DTF reference: ColorSpace = 2 (CMYK), 0/0/0/0 (White), Opacity = 100%, Kind = 2 (Spot)
+  // ColorSpace = 2 (CMYK), Solidity/Opacity = 100%, Kind = 2 (Spot Color)
+  // cmyk_100 matches Photoshop Action (Cyan: 100, Magenta: 100, Yellow: 100, Black: 100)
+  const cmykVal = spotDisplayColor === 'cmyk_100' ? 0xffff : 0;
   const blockLen = 4 + extraChannelNames.length * 13;
   pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
   pushUint16BE(1077);
@@ -149,11 +160,11 @@ function buildPhotoshopImageResources(
   pushUint32BE(1); // Version 1
   for (let i = 0; i < extraChannelNames.length; i++) {
     pushUint16BE(2); // ColorSpace = 2 (CMYK)
-    pushUint16BE(0); // C = 0
-    pushUint16BE(0); // M = 0
-    pushUint16BE(0); // Y = 0
-    pushUint16BE(0); // K = 0
-    pushUint16BE(100); // Opacity = 100%
+    pushUint16BE(cmykVal); // C
+    pushUint16BE(cmykVal); // M
+    pushUint16BE(cmykVal); // Y
+    pushUint16BE(cmykVal); // K
+    pushUint16BE(100); // Opacity / Solidity = 100%
     chunks.push(2); // Kind = 2 (Spot Color)
   }
   if (blockLen % 2 === 1) chunks.push(0);
@@ -210,6 +221,8 @@ export class StreamingTiffBuilder {
     this.opts = {
       ...options,
       spotChannelName: sanitizeSpotChannelName(options.spotChannelName),
+      spotPolarity: options.spotPolarity || 'positive_alpha',
+      spotDisplayColor: options.spotDisplayColor || 'cmyk_100',
       stripRows: options.stripRows || 256,
     };
     this.samplesPerPixel = options.colorMode === 'cmyk_w1' ? 5 : 4;
@@ -219,6 +232,7 @@ export class StreamingTiffBuilder {
     const pixelCount = this.opts.width * rowsInStrip;
     const buf = new Uint8Array(pixelCount * this.samplesPerPixel);
     const isCmyk = this.opts.colorMode === 'cmyk_w1';
+    const invertSpot = this.opts.spotPolarity === 'photoshop_inverted';
 
     if (isCmyk) {
       for (let i = 0; i < pixelCount; i++) {
@@ -226,13 +240,10 @@ export class StreamingTiffBuilder {
         const dIdx = i * 5;
         const a = rgba[sIdx + 3];
         const w = spotWhite[i];
+        const spotByte = invertSpot ? 255 - w : w;
 
-        if (a === 0 && w === 0) {
-          // Completely empty film area: 0% ink across all 5 channels
-          continue;
-        }
         if (a === 0) {
-          buf[dIdx + 4] = w;
+          buf[dIdx + 4] = spotByte;
           continue;
         }
         const [c, m, y, k] = rgbToDtfCmyk(rgba[sIdx], rgba[sIdx + 1], rgba[sIdx + 2]);
@@ -241,7 +252,7 @@ export class StreamingTiffBuilder {
         buf[dIdx + 1] = Math.round(m * alphaScale);
         buf[dIdx + 2] = Math.round(y * alphaScale);
         buf[dIdx + 3] = Math.round(k * alphaScale);
-        buf[dIdx + 4] = w;
+        buf[dIdx + 4] = spotByte;
       }
     } else {
       // RGB + Spot White: ExtraSamples=0 is a Spot plate (not Alpha), so composite empty areas onto white (255,255,255)
@@ -250,24 +261,25 @@ export class StreamingTiffBuilder {
         const dIdx = i * 4;
         const a = rgba[sIdx + 3];
         const w = spotWhite[i];
+        const spotByte = invertSpot ? 255 - w : w;
 
         if (a === 0) {
           buf[dIdx] = 255;
           buf[dIdx + 1] = 255;
           buf[dIdx + 2] = 255;
-          buf[dIdx + 3] = w;
+          buf[dIdx + 3] = spotByte;
         } else if (a === 255) {
           buf[dIdx] = rgba[sIdx];
           buf[dIdx + 1] = rgba[sIdx + 1];
           buf[dIdx + 2] = rgba[sIdx + 2];
-          buf[dIdx + 3] = w;
+          buf[dIdx + 3] = spotByte;
         } else {
           const alpha = a / 255;
           const inv = 255 * (1 - alpha);
           buf[dIdx] = Math.round(rgba[sIdx] * alpha + inv);
           buf[dIdx + 1] = Math.round(rgba[sIdx + 1] * alpha + inv);
           buf[dIdx + 2] = Math.round(rgba[sIdx + 2] * alpha + inv);
-          buf[dIdx + 3] = w;
+          buf[dIdx + 3] = spotByte;
         }
       }
     }
@@ -276,7 +288,15 @@ export class StreamingTiffBuilder {
   }
 
   buildBlob(): Blob {
-    const { width, height, dpi, colorMode, spotChannelName, stripRows } = this.opts;
+    const {
+      width,
+      height,
+      dpi,
+      colorMode,
+      spotChannelName,
+      spotDisplayColor,
+      stripRows,
+    } = this.opts;
     const isCmyk = colorMode === 'cmyk_w1';
     const spp = this.samplesPerPixel;
     const baseChannels = isCmyk ? 4 : 3;
@@ -284,7 +304,11 @@ export class StreamingTiffBuilder {
 
     const safeSpotName = sanitizeSpotChannelName(spotChannelName);
     const softwareBytes = new TextEncoder().encode('NestPrint Studio DTF\0');
-    const photoshopResources = buildPhotoshopImageResources([safeSpotName], baseChannels);
+    const photoshopResources = buildPhotoshopImageResources(
+      [safeSpotName],
+      baseChannels,
+      spotDisplayColor
+    );
 
     interface TagSpec {
       tag: number;

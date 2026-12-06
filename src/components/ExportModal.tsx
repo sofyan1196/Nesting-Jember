@@ -14,11 +14,13 @@ import type {
   PlacedItem,
   RipPresetId,
   RollConfig,
+  SpotChannelPolarity,
   SpotWhiteConfig,
 } from '../types/dtf';
 import { buildExportFilename, exportSheetPrintFile } from '../utils/exportPipeline';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
+import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 import {
   ensureHotFolderPermission,
   isElectronDesktop,
@@ -413,6 +415,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 onChange={(e) => onUpdateSpot({ ripPreset: e.target.value as RipPresetId })}
                 className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
               >
+                <option value="photoshop_action">Photoshop Action (Spot_white · Contract 2px)</option>
                 <option value="flexiprint_titan">FlexiPRINT Titan (Spot_White)</option>
                 <option value="maintop_photoprint">Maintop / PhotoPrint (W1)</option>
                 <option value="acrorip_cadlink">AcroRIP / Cadlink (Spot1)</option>
@@ -444,11 +447,38 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {(exportSettings.format === 'tiff_cmyk_w1' ||
             exportSettings.format === 'tiff_rgb_w1' ||
             exportSettings.format === 'w1_mask_png') && (
-            <SpotChannelSelector
-              value={spotConfig.spotChannelName}
-              disabled={isExporting}
-              onChange={(spotChannelName) => onUpdateSpot({ spotChannelName })}
-            />
+            <div className="space-y-3">
+              <SpotChannelSelector
+                value={spotConfig.spotChannelName}
+                disabled={isExporting}
+                onChange={(spotChannelName) => onUpdateSpot({ spotChannelName })}
+              />
+              {(exportSettings.format === 'tiff_cmyk_w1' ||
+                exportSettings.format === 'tiff_rgb_w1') && (
+                <label className="block">
+                  <span className="block text-[11px] text-slate-400 mb-1">
+                    Polaritas Channel Spot ({safeSpotName})
+                  </span>
+                  <select
+                    value={spotConfig.spotPolarity ?? 'positive_alpha'}
+                    disabled={isExporting}
+                    onChange={(e) =>
+                      onUpdateSpot({
+                        spotPolarity: e.target.value as SpotChannelPolarity,
+                      })
+                    }
+                    className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                  >
+                    <option value="positive_alpha">
+                      Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
+                    </option>
+                    <option value="photoshop_inverted">
+                      Invert Photoshop (0 = Tinta, 255 = Kosong)
+                    </option>
+                  </select>
+                </label>
+              )}
+            </div>
           )}
 
           {/* Delivery Destination: Browser Download vs FlexiPRINT Titan Hot Folder */}
@@ -651,7 +681,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div className="flex justify-between">
               <span className="text-slate-400">Contract / Choke ({safeSpotName}):</span>
               <span className="font-mono-num text-sky-300">
-                {spotConfig.chokeMm.toFixed(2)} mm ({((spotConfig.chokeMm / 25.4) * exportSettings.dpi).toFixed(1)} px)
+                {resolveChokePx(spotConfig, exportSettings.dpi)} px ({resolveChokeMm(spotConfig, exportSettings.dpi).toFixed(2)} mm @ {exportSettings.dpi} DPI)
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Polaritas &amp; Swatch TIFF:</span>
+              <span className="font-mono-num">
+                {(spotConfig.spotPolarity ?? 'positive_alpha') === 'photoshop_inverted'
+                  ? 'Invert PS (0=Tinta)'
+                  : 'Standar RIP (255=Tinta, 0=Kosong)'}{' '}
+                · {(spotConfig.spotDisplayColor ?? 'cmyk_100') === 'cmyk_100' ? 'CMYK 100%' : 'CMYK 0%'}
               </span>
             </div>
             <div className="flex justify-between">

@@ -7,11 +7,13 @@ import type {
   RipPresetId,
   RollConfig,
   SheetMetrics,
+  SpotChannelPolarity,
   SpotWhiteConfig,
 } from '../types/dtf';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
+import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 
 interface ExportCostViewProps {
   assets: DesignAsset[];
@@ -316,6 +318,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                 onChange={(e) => onUpdateSpot({ ripPreset: e.target.value as RipPresetId })}
                 className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
               >
+                <option value="photoshop_action">Photoshop Action (Spot_white · Contract 2px)</option>
                 <option value="flexiprint_titan">FlexiPRINT Titan (Spot_White)</option>
                 <option value="maintop_photoprint">Maintop / PhotoPrint / FlexiPrint (W1)</option>
                 <option value="acrorip_cadlink">AcroRIP / Cadlink Digital Factory (Spot1)</option>
@@ -327,6 +330,31 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               value={spotConfig.spotChannelName}
               onChange={(spotChannelName) => onUpdateSpot({ spotChannelName })}
             />
+
+            {(exportSettings.format === 'tiff_cmyk_w1' ||
+              exportSettings.format === 'tiff_rgb_w1') && (
+              <label className="block">
+                <span className="block text-[11px] text-slate-400 mb-1">
+                  Polaritas Channel Spot ({safeSpotName})
+                </span>
+                <select
+                  value={spotConfig.spotPolarity ?? 'positive_alpha'}
+                  onChange={(e) =>
+                    onUpdateSpot({
+                      spotPolarity: e.target.value as SpotChannelPolarity,
+                    })
+                  }
+                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  <option value="positive_alpha">
+                    Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
+                  </option>
+                  <option value="photoshop_inverted">
+                    Invert Photoshop (0 = Tinta, 255 = Kosong)
+                  </option>
+                </select>
+              </label>
+            )}
 
             <label className="block">
               <span className="block text-[11px] text-slate-400 mb-1">Format File Output</span>
@@ -486,7 +514,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               <div className="flex justify-between">
                 <dt className="text-slate-400">Choke Spot ({safeSpotName})</dt>
                 <dd className="font-mono-num text-sky-300">
-                  {spotConfig.chokeMm.toFixed(2)} mm · {spotConfig.whiteDensityPercent}% densitas
+                  {resolveChokePx(spotConfig, exportSettings.dpi)} px ({resolveChokeMm(spotConfig, exportSettings.dpi).toFixed(2)} mm) · {spotConfig.whiteDensityPercent}%
                 </dd>
               </div>
             </dl>

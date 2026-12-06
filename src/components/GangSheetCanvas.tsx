@@ -546,7 +546,11 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>
-              Overlay {sanitizeSpotChannelName(spotConfig.spotChannelName)} ({spotConfig.chokeMm.toFixed(2)} mm)
+              Overlay {sanitizeSpotChannelName(spotConfig.spotChannelName)} (
+              {spotConfig.chokeUnit === 'px'
+                ? `${spotConfig.chokePx ?? 2} px`
+                : `${spotConfig.chokeMm.toFixed(2)} mm`}
+              )
             </span>
           </button>
 

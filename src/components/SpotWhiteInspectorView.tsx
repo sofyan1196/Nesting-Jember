@@ -2,10 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ZoomIn, ZoomOut, Layers, CheckCircle2 } from 'lucide-react';
 import type {
   DesignAsset,
+  ExportSettings,
+  SpotChannelPolarity,
+  SpotDisplayColorMode,
   SpotPreviewLayerMode,
   SpotWhiteConfig,
 } from '../types/dtf';
-import { renderSpotInspectionCanvas } from '../utils/spotWhiteEngine';
+import {
+  renderSpotInspectionCanvas,
+  resolveChokeMm,
+  resolveChokePx,
+} from '../utils/spotWhiteEngine';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 
@@ -13,8 +20,11 @@ interface SpotWhiteInspectorViewProps {
   assets: DesignAsset[];
   selectedAssetId: string | null;
   spotConfig: SpotWhiteConfig;
+  exportDpi?: 150 | 300;
+  exportFormat?: ExportSettings['format'];
   onSelectAsset: (assetId: string) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
+  onUpdateExportFormat?: (format: ExportSettings['format']) => void;
   onLoadSamples: () => void;
 }
 
@@ -22,8 +32,11 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
   assets,
   selectedAssetId,
   spotConfig,
+  exportDpi = 300,
+  exportFormat = 'tiff_rgb_w1',
   onSelectAsset,
   onUpdateSpot,
+  onUpdateExportFormat,
   onLoadSamples,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -67,14 +80,42 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
       canvasRef.current,
       spotConfig,
       layerMode,
-      effectiveDpi
+      effectiveDpi,
+      exportDpi
     );
     setCanvasPixelWidth(w);
     setStats(res);
-  }, [activeAsset, spotConfig, layerMode]);
+  }, [activeAsset, spotConfig, layerMode, exportDpi]);
 
-  const chokePxAt300 = ((spotConfig.chokeMm / 25.4) * 300).toFixed(2);
+  const chokePxAtExport = resolveChokePx(spotConfig, exportDpi);
+  const chokeMmEffective = resolveChokeMm(spotConfig, exportDpi);
+  const chokeUnit = spotConfig.chokeUnit ?? 'mm';
+  const spotPolarity = spotConfig.spotPolarity ?? 'positive_alpha';
+  const spotDisplayColor = spotConfig.spotDisplayColor ?? 'cmyk_100';
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
+
+  const isPhotoshopActionActive =
+    spotConfig.spotChannelName === 'Spot_white' &&
+    chokeUnit === 'px' &&
+    (spotConfig.chokePx ?? 2) === 2 &&
+    spotDisplayColor === 'cmyk_100';
+
+  const handleApplyPhotoshopPreset = () => {
+    onUpdateSpot({
+      ripPreset: 'photoshop_action',
+      spotChannelName: 'Spot_white',
+      chokeUnit: 'px',
+      chokePx: 2,
+      alphaThreshold: 128,
+      whiteDensityPercent: 100,
+      mode: 'all_opaque',
+      spotPolarity: 'positive_alpha',
+      spotDisplayColor: 'cmyk_100',
+    });
+    if (onUpdateExportFormat) {
+      onUpdateExportFormat('tiff_cmyk_w1');
+    }
+  };
 
   if (!activeAsset) {
     return (
@@ -190,12 +231,23 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
             <span className="flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-pink-400" />
               <span>
-                Mode Overlay: area <strong className="text-pink-300 font-medium">Magenta</strong> = tinta putih {safeSpotName}, tepi <strong className="text-sky-300 font-medium">Cyan</strong> = margin penyusutan Choke
+                {layerMode === 'spot_white_only' ? (
+                  <>
+                    Channel <strong className="text-white font-medium">{safeSpotName}</strong>: area{' '}
+                    <strong className="text-white font-medium">Putih</strong> = dicetak tinta putih · area{' '}
+                    <strong className="text-slate-200 font-medium">kotak-kotak transparan</strong> = kosong (0% tinta, tidak ikut tercetak)
+                  </>
+                ) : (
+                  <>
+                    Mode Overlay: area <strong className="text-pink-300 font-medium">Magenta</strong> = tinta putih {safeSpotName}, tepi{' '}
+                    <strong className="text-sky-300 font-medium">Cyan</strong> = margin penyusutan Choke
+                  </>
+                )}
               </span>
             </span>
           </div>
           <span className="font-mono-num text-slate-300">
-            Cakupan {safeSpotName}: {stats.coveragePercent}% · Choke: {chokePxAt300} px @ 300 DPI
+            Cakupan {safeSpotName}: {stats.coveragePercent}% · Choke: {chokePxAtExport} px ({chokeMmEffective.toFixed(2)} mm @ {exportDpi} DPI)
           </span>
         </div>
       </div>
@@ -209,6 +261,20 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
           <p className="text-xs text-slate-400 mt-1 leading-relaxed">
             Menyusutkan lapisan dasar tinta putih ke dalam batas warna agar tidak muncul garis putih tipis di tepi sablon pada film transparan.
           </p>
+          <button
+            type="button"
+            onClick={handleApplyPhotoshopPreset}
+            className={`mt-3 w-full px-3 py-2 text-xs font-medium rounded border transition-colors text-left flex items-center justify-between ${
+              isPhotoshopActionActive
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                : 'border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+            }`}
+          >
+            <span>Samakan Action PS (contract 2)</span>
+            <span className="font-mono-num text-[10px] opacity-90">
+              {isPhotoshopActionActive ? 'Aktif' : '2px · Spot_white'}
+            </span>
+          </button>
         </div>
 
         <div className="space-y-4 pt-3 border-t border-[#34373D]">
@@ -219,35 +285,116 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
           <div>
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-300 font-medium">Nilai Contract / Choke</span>
-              <span className="font-mono-num text-sky-400 font-semibold">
-                {spotConfig.chokeMm.toFixed(2)} mm ({chokePxAt300} px)
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="0.80"
-              step="0.05"
-              value={spotConfig.chokeMm}
-              onChange={(e) => onUpdateSpot({ chokeMm: parseFloat(e.target.value) })}
-              className="w-full studio-slider"
-            />
-            <div className="grid grid-cols-4 gap-1.5 mt-2">
-              {[0, 0.1, 0.2, 0.35].map((preset) => (
+              <div className="flex items-center bg-[#15171A] border border-[#34373D] rounded p-0.5 text-[10px]">
                 <button
-                  key={preset}
                   type="button"
-                  onClick={() => onUpdateSpot({ chokeMm: preset })}
-                  className={`py-1 font-mono-num text-[11px] rounded border transition-colors ${
-                    Math.abs(spotConfig.chokeMm - preset) < 0.01
-                      ? 'border-sky-500 bg-sky-500/15 text-sky-300'
-                      : 'border-[#34373D] bg-[#1A1B1E] text-slate-400 hover:text-slate-200'
+                  onClick={() =>
+                    onUpdateSpot({
+                      chokeUnit: 'px',
+                      chokePx: Math.round(resolveChokePx(spotConfig, exportDpi)),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded font-mono-num ${
+                    chokeUnit === 'px' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {preset.toFixed(2)}mm
+                  px
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSpot({
+                      chokeUnit: 'mm',
+                      chokeMm: resolveChokeMm(spotConfig, exportDpi),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded font-mono-num ${
+                    chokeUnit === 'mm' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  mm
+                </button>
+              </div>
             </div>
+
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="text-slate-400">
+                {chokeUnit === 'px' ? `Contract Photoshop (${exportDpi} DPI)` : 'Jarak Erosi Fisik'}
+              </span>
+              <span className="font-mono-num text-sky-400 font-semibold">
+                {chokeUnit === 'px'
+                  ? `${chokePxAtExport} px (${chokeMmEffective.toFixed(2)} mm)`
+                  : `${chokeMmEffective.toFixed(2)} mm (${chokePxAtExport} px)`}
+              </span>
+            </div>
+
+            {chokeUnit === 'px' ? (
+              <>
+                <input
+                  type="range"
+                  min="0"
+                  max="8"
+                  step="1"
+                  value={Math.round(spotConfig.chokePx ?? 2)}
+                  onChange={(e) =>
+                    onUpdateSpot({
+                      chokeUnit: 'px',
+                      chokePx: parseInt(e.target.value, 10),
+                    })
+                  }
+                  className="w-full studio-slider"
+                />
+                <div className="grid grid-cols-5 gap-1.5 mt-2">
+                  {[0, 1, 2, 3, 4].map((px) => (
+                    <button
+                      key={px}
+                      type="button"
+                      onClick={() => onUpdateSpot({ chokeUnit: 'px', chokePx: px })}
+                      className={`py-1 font-mono-num text-[11px] rounded border transition-colors ${
+                        Math.round(spotConfig.chokePx ?? 2) === px
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                          : 'border-[#34373D] bg-[#1A1B1E] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {px} px
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <input
+                  type="range"
+                  min="0"
+                  max="0.80"
+                  step="0.05"
+                  value={spotConfig.chokeMm}
+                  onChange={(e) =>
+                    onUpdateSpot({
+                      chokeUnit: 'mm',
+                      chokeMm: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full studio-slider"
+                />
+                <div className="grid grid-cols-4 gap-1.5 mt-2">
+                  {[0, 0.1, 0.17, 0.35].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onUpdateSpot({ chokeUnit: 'mm', chokeMm: preset })}
+                      className={`py-1 font-mono-num text-[11px] rounded border transition-colors ${
+                        Math.abs(spotConfig.chokeMm - preset) < 0.01
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-300'
+                          : 'border-[#34373D] bg-[#1A1B1E] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {preset.toFixed(2)}mm
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
 
           <div>
@@ -265,7 +412,7 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
               className="w-full studio-slider"
             />
             <p className="text-[11px] text-slate-400 mt-1">
-              Membuang piksel semi-transparan buram (anti-aliasing halus) sebelum membuat channel W1.
+              Nilai 128 sesuai seleksi transparansi standar Photoshop (50%); turunkan ke 30 bila desain punya tepi tipis.
             </p>
           </div>
 
@@ -304,6 +451,49 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
               <option value="exclude_pure_white">Kecualikan Putih Murni (Kaos Putih)</option>
             </select>
           </label>
+
+          <label className="block">
+            <span className="block text-xs text-slate-300 font-medium mb-1.5">
+              Polaritas Channel Spot di TIFF
+            </span>
+            <select
+              value={spotPolarity}
+              onChange={(e) =>
+                onUpdateSpot({
+                  spotPolarity: e.target.value as SpotChannelPolarity,
+                })
+              }
+              className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+            >
+              <option value="positive_alpha">
+                Standar RIP (255 = Tinta Putih, 0 = Kosong · Anti-Ngblok)
+              </option>
+              <option value="photoshop_inverted">
+                Invert Photoshop (0 = Tinta, 255 = Kosong)
+              </option>
+            </select>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Gunakan <strong>Standar RIP</strong> agar background kosong (0) tidak ikut tercetak putih ngblok. Pilih <strong>Invert Photoshop</strong> hanya jika RIP/PS membutuhkan channel putih terbalik.
+            </p>
+          </label>
+
+          <label className="block">
+            <span className="block text-xs text-slate-300 font-medium mb-1.5">
+              Warna Swatch Spot di Photoshop
+            </span>
+            <select
+              value={spotDisplayColor}
+              onChange={(e) =>
+                onUpdateSpot({
+                  spotDisplayColor: e.target.value as SpotDisplayColorMode,
+                })
+              }
+              className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+            >
+              <option value="cmyk_100">CMYK 100/100/100/100 · Solidity 100% (Action PS)</option>
+              <option value="cmyk_white">CMYK 0/0/0/0 (Putih) · Solidity 100%</option>
+            </select>
+          </label>
         </div>
 
         {/* Technical RIP Channel Verification Table */}
@@ -315,11 +505,29 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
           <dl className="space-y-1.5 text-[11px]">
             <div className="flex justify-between">
               <dt className="text-slate-400">Susunan Channel</dt>
-              <dd className="font-mono-num text-slate-200">C, M, Y, K + {safeSpotName} (5-Ch)</dd>
+              <dd className="font-mono-num text-slate-200">
+                {exportFormat === 'tiff_cmyk_w1'
+                  ? `C, M, Y, K + ${safeSpotName} (5-Ch)`
+                  : `R, G, B + ${safeSpotName} (4-Ch)`}
+              </dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-slate-400">Nama Spot Channel</dt>
               <dd className="font-mono-num text-slate-200">{safeSpotName} (Spot Color)</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-slate-400">Polaritas Spot</dt>
+              <dd className="font-mono-num text-slate-200">
+                {spotPolarity === 'photoshop_inverted'
+                  ? 'Invert PS (0=Tinta, 255=Kosong)'
+                  : 'Positif (255=Tinta, 0=Kosong)'}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-slate-400">Swatch Display PS</dt>
+              <dd className="font-mono-num text-slate-200">
+                {spotDisplayColor === 'cmyk_100' ? 'CMYK 100/100/100/100' : 'CMYK 0/0/0/0'}
+              </dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-slate-400">Kompresi TIFF</dt>

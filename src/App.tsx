@@ -73,11 +73,15 @@ const DEFAULT_ROLL: RollConfig = {
 
 const DEFAULT_SPOT: SpotWhiteConfig = {
   mode: 'all_opaque',
-  chokeMm: 0.15,
-  alphaThreshold: 30,
+  chokeMm: 0.17,
+  chokeUnit: 'px',
+  chokePx: 2,
+  alphaThreshold: 128,
   whiteDensityPercent: 100,
-  ripPreset: 'flexiprint_titan',
-  spotChannelName: 'Spot_White',
+  ripPreset: 'photoshop_action',
+  spotChannelName: 'Spot_white',
+  spotPolarity: 'positive_alpha',
+  spotDisplayColor: 'cmyk_100',
 };
 
 const DEFAULT_EXPORT: ExportSettings = {
@@ -91,14 +95,21 @@ const DEFAULT_EXPORT: ExportSettings = {
   repeatCount: 1,
 };
 
+const MIGRATION_KEY_POLARITY = 'nestprint_polarity_v2_migrated';
+
 function loadSavedPrefs(): { roll: RollConfig; spot: SpotWhiteConfig } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PREFS);
     if (!raw) return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
     const parsed = JSON.parse(raw);
+    const mergedSpot: SpotWhiteConfig = { ...DEFAULT_SPOT, ...(parsed.spot || {}) };
+    if (!localStorage.getItem(MIGRATION_KEY_POLARITY)) {
+      mergedSpot.spotPolarity = 'positive_alpha';
+      localStorage.setItem(MIGRATION_KEY_POLARITY, '1');
+    }
     return {
       roll: { ...DEFAULT_ROLL, ...(parsed.roll || {}) },
-      spot: { ...DEFAULT_SPOT, ...(parsed.spot || {}) },
+      spot: mergedSpot,
     };
   } catch {
     return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
@@ -287,15 +298,39 @@ export default function App() {
     applySnapshot(nextSnap);
   }, [redoStack, cloneSnapshot, applySnapshot]);
 
-  const handleUpdateSpot = useCallback((patch: Partial<SpotWhiteConfig>) => {
-    setSpotConfig((prev) => {
-      const next = { ...prev, ...patch };
-      if (patch.ripPreset && patch.spotChannelName === undefined) {
-        next.spotChannelName = getDefaultSpotChannelForRip(patch.ripPreset);
-      }
-      return next;
-    });
-  }, []);
+  const handleUpdateSpot = useCallback(
+    (patch: Partial<SpotWhiteConfig>) => {
+      const dpi = exportSettings.dpi || 300;
+      setSpotConfig((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.ripPreset === 'photoshop_action') {
+          if (patch.spotChannelName === undefined) next.spotChannelName = 'Spot_white';
+          if (patch.chokeUnit === undefined) next.chokeUnit = 'px';
+          if (patch.chokePx === undefined) next.chokePx = 2;
+          if (patch.chokeMm === undefined) {
+            next.chokeMm = Number((((next.chokePx ?? 2) / dpi) * 25.4).toFixed(2));
+          }
+          if (patch.alphaThreshold === undefined) next.alphaThreshold = 128;
+          if (patch.whiteDensityPercent === undefined) next.whiteDensityPercent = 100;
+          if (patch.spotPolarity === undefined) next.spotPolarity = 'positive_alpha';
+          if (patch.spotDisplayColor === undefined) next.spotDisplayColor = 'cmyk_100';
+          if (patch.mode === undefined) next.mode = 'all_opaque';
+        } else if (patch.ripPreset && patch.spotChannelName === undefined) {
+          next.spotChannelName = getDefaultSpotChannelForRip(patch.ripPreset);
+        }
+
+        if (patch.chokePx !== undefined) {
+          next.chokeUnit = 'px';
+          next.chokeMm = Number(((Math.max(0, patch.chokePx) / dpi) * 25.4).toFixed(2));
+        } else if (patch.chokeMm !== undefined && patch.chokeUnit !== 'px') {
+          next.chokeUnit = 'mm';
+          next.chokePx = Math.round((Math.max(0, patch.chokeMm) / 25.4) * dpi);
+        }
+        return next;
+      });
+    },
+    [exportSettings.dpi]
+  );
 
   const handlePickHotFolder = useCallback(async () => {
     setHotFolderError(null);
@@ -1012,6 +1047,7 @@ export default function App() {
             <InspectorSidebar
               roll={roll}
               spotConfig={spotConfig}
+              exportDpi={exportSettings.dpi}
               metrics={metrics}
               onUpdateRoll={handleUpdateRoll}
               onUpdateSpot={handleUpdateSpot}
@@ -1025,8 +1061,13 @@ export default function App() {
             assets={assets}
             selectedAssetId={selectedAssetId}
             spotConfig={spotConfig}
+            exportDpi={exportSettings.dpi}
+            exportFormat={exportSettings.format}
             onSelectAsset={setSelectedAssetId}
             onUpdateSpot={handleUpdateSpot}
+            onUpdateExportFormat={(format) =>
+              setExportSettings((prev) => ({ ...prev, format }))
+            }
             onLoadSamples={handleLoadSamples}
           />
         )}

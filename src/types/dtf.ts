@@ -1,10 +1,15 @@
 export type SourceFormat = 'ai' | 'psd' | 'pdf' | 'png' | 'svg' | 'jpg';
 
 export type RipPresetId =
+  | 'photoshop_action'
   | 'flexiprint_titan'
   | 'maintop_photoprint'
   | 'acrorip_cadlink'
   | 'standard_spot';
+
+export type SpotChannelPolarity = 'photoshop_inverted' | 'positive_alpha';
+export type SpotDisplayColorMode = 'cmyk_100' | 'cmyk_white';
+export type ChokeUnit = 'px' | 'mm';
 
 export type WorkspaceTab = 'nesting' | 'spot_white' | 'export_cost';
 
@@ -68,10 +73,14 @@ export interface RollConfig {
 export interface SpotWhiteConfig {
   mode: 'all_opaque' | 'exclude_pure_white';
   chokeMm: number;
+  chokeUnit?: ChokeUnit;
+  chokePx?: number;
   alphaThreshold: number;
   whiteDensityPercent: number;
   ripPreset: RipPresetId;
   spotChannelName: string;
+  spotPolarity?: SpotChannelPolarity;
+  spotDisplayColor?: SpotDisplayColorMode;
 }
 
 export interface ExportSettings {
