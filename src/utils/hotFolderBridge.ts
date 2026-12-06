@@ -45,6 +45,7 @@ interface NestPrintDesktopBridge {
     content: string
   ) => Promise<{ canceled: boolean; filePath: string | null; name: string | null }>;
   onOpenAbout?: (callback: () => void) => () => void;
+  onOpenShortcuts?: (callback: () => void) => () => void;
 }
 
 interface PickerWindow {
@@ -77,6 +78,14 @@ export function subscribeDesktopOpenAbout(callback: () => void): () => void {
     return () => {};
   }
   return desktop.onOpenAbout(callback);
+}
+
+export function subscribeDesktopOpenShortcuts(callback: () => void): () => void {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.onOpenShortcuts !== 'function') {
+    return () => {};
+  }
+  return desktop.onOpenShortcuts(callback);
 }
 
 export async function saveProjectFileViaDesktop(

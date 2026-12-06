@@ -77,11 +77,9 @@ function drawPlacedItemToContext(
   if (deg !== 0) {
     ctx.rotate((deg * Math.PI) / 180);
   }
-  if (deg === 90 || deg === 270) {
-    ctx.drawImage(asset.canvas, -hPx / 2, -wPx / 2, hPx, wPx);
-  } else {
-    ctx.drawImage(asset.canvas, -wPx / 2, -hPx / 2, wPx, hPx);
-  }
+  const drawW = asset.widthCm * pxPerCm;
+  const drawH = asset.heightCm * pxPerCm;
+  ctx.drawImage(asset.canvas, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
 }
 

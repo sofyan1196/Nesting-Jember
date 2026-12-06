@@ -43,9 +43,9 @@ export interface DesignAsset {
   fileSizeBytes?: number;
 }
 
-export type RotationDeg = 0 | 90 | 180 | 270;
+export type RotationDeg = number;
 
-export type PackingMode = 'contour' | 'fast_box';
+export type PackingMode = 'pro_nest' | 'contour' | 'fast_box';
 
 export interface PlacedItem {
   id: string;

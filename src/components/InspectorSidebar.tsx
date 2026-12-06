@@ -251,7 +251,8 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             }
             className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
           >
-            <option value="contour">Contour Packing (0°/90°/180°/270°)</option>
+            <option value="pro_nest">True-Shape ProNest (Multi-Sudut 15° · Isi Lubang)</option>
+            <option value="contour">Contour Packing (0°/90°/180°/270° · Isi Lubang)</option>
             <option value="fast_box">Kotak Presisi (0°/90° Cepat)</option>
           </select>
         </label>
@@ -259,9 +260,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
         <div className="space-y-2 pt-1">
           <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
             <span>
-              {roll.packingMode === 'contour'
-                ? 'Rotasi Otomatis (0°/90°/180°/270°)'
-                : 'Rotasi Otomatis (0°/90°)'}
+              {roll.packingMode === 'pro_nest'
+                ? 'Rotasi Bebas Multi-Sudut (15° · 24 Arah)'
+                : roll.packingMode === 'contour'
+                  ? 'Rotasi Otomatis (0°/90°/180°/270°)'
+                  : 'Rotasi Otomatis (0°/90°)'}
             </span>
             <input
               type="checkbox"
@@ -271,8 +274,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             />
           </label>
 
-          <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
-            <span>Panjang Otomatis Pas Objek (Tanpa Minimal)</span>
+          <label className="flex items-start justify-between gap-2 cursor-pointer text-xs text-slate-300">
+            <div>
+              <span className="block">Panjang Otomatis Pas Objek (Tanpa Minimal)</span>
+              {roll.fitToObjects && (
+                <span className="block text-[10px] text-sky-300/90 mt-0.5">
+                  Maks {roll.lengthCm} cm/panel · sisa objek lanjut ke panel berikutnya
+                </span>
+              )}
+            </div>
             <input
               type="checkbox"
               checked={Boolean(roll.fitToObjects)}
@@ -282,7 +292,7 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
                   ...(e.target.checked ? { autoExtendLength: false } : {}),
                 })
               }
-              className="accent-sky-500 w-3.5 h-3.5"
+              className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
             />
           </label>
 

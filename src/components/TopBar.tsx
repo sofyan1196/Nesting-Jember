@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderKanban, Info } from 'lucide-react';
+import { FolderKanban, Info, Keyboard } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
 import { BRANDING } from '../config/branding';
 import { BrandLogo } from './BrandLogo';
@@ -10,6 +10,7 @@ interface TopBarProps {
   onOpenProjects: () => void;
   onOpenExport: () => void;
   onOpenAbout: () => void;
+  onOpenShortcuts: () => void;
   hasPlacedItems: boolean;
   activeProjectName?: string;
 }
@@ -20,13 +21,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenProjects,
   onOpenExport,
   onOpenAbout,
+  onOpenShortcuts,
   hasPlacedItems,
   activeProjectName,
 }) => {
-  const navItems: Array<{ id: WorkspaceTab; label: string }> = [
-    { id: 'nesting', label: 'Kanvas Nesting' },
-    { id: 'spot_white', label: 'Inspeksi Spot White' },
-    { id: 'export_cost', label: 'Kalkulator & Export' },
+  const navItems: Array<{ id: WorkspaceTab; label: string; shortcut: string }> = [
+    { id: 'nesting', label: 'Kanvas Nesting', shortcut: 'Alt+1' },
+    { id: 'spot_white', label: 'Inspeksi Spot White', shortcut: 'Alt+2' },
+    { id: 'export_cost', label: 'Kalkulator & Export', shortcut: 'Alt+3' },
   ];
 
   return (
@@ -56,6 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               key={item.id}
               type="button"
               onClick={() => onTabChange(item.id)}
+              title={`${item.label} (${item.shortcut})`}
               className={`relative h-full flex items-center text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
                 isActive ? 'text-sky-400' : 'text-slate-400 hover:text-slate-100'
               }`}
@@ -72,8 +75,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: About + Project Archive + Primary Export CTA */}
+      {/* Zone 3: Shortcuts + About + Project Archive + Primary Export CTA */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenShortcuts}
+          title="Daftar Shortcut Keyboard (? / F1)"
+          aria-label="Daftar Shortcut Keyboard"
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-300 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+        >
+          <Keyboard className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="hidden xl:inline">Shortcut</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenAbout}
@@ -82,7 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-300 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
         >
           <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="hidden lg:inline">Tentang</span>
+          <span className="hidden xl:inline">Tentang</span>
         </button>
 
         <button
@@ -90,8 +104,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenProjects}
           title={
             activeProjectName
-              ? `Proyek aktif: ${activeProjectName} — Klik untuk simpan atau buka proyek lain`
-              : 'Simpan atau buka proyek tersimpan per tanggal'
+              ? `Proyek aktif: ${activeProjectName} — Simpan / Buka Proyek (Ctrl+S)`
+              : 'Simpan atau buka proyek tersimpan per tanggal (Ctrl+S)'
           }
           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-w-[190px]"
         >
@@ -105,6 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={onOpenExport}
           disabled={!hasPlacedItems}
+          title="Export TIFF Siap RIP (Ctrl+E)"
           className="px-4 py-2 text-xs font-medium rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
         >
           Export TIFF Siap RIP

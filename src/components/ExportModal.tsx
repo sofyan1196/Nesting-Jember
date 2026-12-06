@@ -29,6 +29,7 @@ import {
   type HotFolderDirectoryHandle,
 } from '../utils/hotFolderBridge';
 import { collectLowDpiWarningsForSheets } from '../utils/dpiPreflight';
+import { getPanelHeightCm } from '../utils/nestingEngine';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -117,8 +118,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   if (!isOpen) return null;
 
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
-  const estW = Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
-  const estH = Math.round((sheetHeightCm / 2.54) * exportSettings.dpi);
 
   const nonEmptySheets = panelItemCounts
     .map((count, idx) => ({ count, idx }))
@@ -142,12 +141,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           : [0]
         : [selectedTarget];
 
+  const getPanelH = (sheetIdx: number) =>
+    getPanelHeightCm(placedItems, sheetIdx, roll, sheetHeightCm);
+  const previewSheetIdx = targetList[0] ?? 0;
+  const estW = Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
+  const estH = Math.round((getPanelH(previewSheetIdx) / 2.54) * exportSettings.dpi);
+
   const lowDpiWarnings = collectLowDpiWarningsForSheets(assets, placedItems, targetList);
   const colorBarOverlapsItems =
     exportSettings.includeColorBar &&
     placedItems.some(
       (it) =>
-        targetList.includes(it.sheetIndex) && it.yCm + it.heightCm > sheetHeightCm - 2.05
+        targetList.includes(it.sheetIndex) &&
+        it.yCm + it.heightCm > getPanelH(it.sheetIndex) - 2.05
     );
   const safeRepeatCount = Math.max(1, Math.min(9999, Math.round(exportSettings.repeatCount || 1)));
   const previewFilenames = targetList.map((idx) =>
@@ -186,12 +192,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     try {
       for (let i = 0; i < targetList.length; i++) {
         const sheetIdx = targetList[i];
+        const panelSheetHeightCm = getPanelH(sheetIdx);
         const result = await exportSheetPrintFile({
           assets,
           placedItems,
           sheetIndex: sheetIdx,
           roll,
-          sheetHeightCm,
+          sheetHeightCm: panelSheetHeightCm,
           spotConfig,
           exportSettings,
           onProgress: (pct, lbl) => {
@@ -321,7 +328,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </option>
                 {Array.from({ length: sheetCount }).map((_, i) => (
                   <option key={i} value={String(i)}>
-                    Panel {i + 1} saja ({roll.widthCm} × {sheetHeightCm} cm · {panelItemCounts[i]} desain
+                    Panel {i + 1} saja ({roll.widthCm} × {getPanelH(i)} cm · {panelItemCounts[i]} desain
                     {lockedSheetIndices.includes(i) ? ' · Sudah Print' : ''})
                   </option>
                 ))}
@@ -628,7 +635,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </label>
 
             <div className="bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2">
-              <span className="block text-[10px] text-slate-400">Ukuran Piksel per Panel</span>
+              <span className="block text-[10px] text-slate-400">
+                Ukuran Piksel {targetList.length > 1 ? `(Panel ${previewSheetIdx + 1})` : 'per Panel'}
+              </span>
               <span className="font-mono-num text-xs text-slate-200 mt-0.5 block">
                 {estW} × {estH} px
               </span>

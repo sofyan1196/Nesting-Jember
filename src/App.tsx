@@ -9,6 +9,7 @@ import { ExportModal } from './components/ExportModal';
 import { ImportPickerModal } from './components/ImportPickerModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { AboutModal } from './components/AboutModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { SplashScreen } from './components/SplashScreen';
 import { BRANDING } from './config/branding';
 import type {
@@ -33,6 +34,7 @@ import {
 } from './utils/fileParsers';
 import {
   calculateSheetMetrics,
+  getPanelHeightCm,
   reconcileIncrementalNesting,
   runAutoNesting,
   smartFillRemainingSpace,
@@ -44,6 +46,7 @@ import {
   pickAndSaveHotFolder,
   saveProjectFileViaDesktop,
   subscribeDesktopOpenAbout,
+  subscribeDesktopOpenShortcuts,
   type HotFolderDirectoryHandle,
 } from './utils/hotFolderBridge';
 import {
@@ -84,7 +87,7 @@ const DEFAULT_ROLL: RollConfig = {
   marginCm: 1.0,
   gapCm: 0.5,
   allowRotation: true,
-  packingMode: 'contour',
+  packingMode: 'pro_nest',
   pricePerMeterIdr: 35000,
 };
 
@@ -184,7 +187,11 @@ export default function App() {
 
   const [isProjectModalOpen, setIsProjectModalOpen] = useState<boolean>(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
   const [showSplash, setShowSplash] = useState<boolean>(true);
+  const globalImportInputRef = useRef<HTMLInputElement>(null);
+  const nudgeBurstActiveRef = useRef<boolean>(false);
+  const nudgeBurstTimerRef = useRef<number | null>(null);
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
@@ -220,10 +227,16 @@ export default function App() {
 
   useEffect(() => {
     document.title = `${BRANDING.windowTitle} (v${BRANDING.version})`;
-    const unsubscribe = subscribeDesktopOpenAbout(() => {
+    const unsubAbout = subscribeDesktopOpenAbout(() => {
       setIsAboutModalOpen(true);
     });
-    return unsubscribe;
+    const unsubShortcuts = subscribeDesktopOpenShortcuts(() => {
+      setIsShortcutsModalOpen((prev) => !prev);
+    });
+    return () => {
+      unsubAbout();
+      unsubShortcuts();
+    };
   }, []);
 
   useEffect(() => {
@@ -790,8 +803,14 @@ export default function App() {
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
 
   const syncFittedSheetLength = useCallback(
-    (nextItems: PlacedItem[]) => {
+    (nextItems: PlacedItem[], targetSheetIdx: number = activeSheetIndex) => {
       if (!roll.fitToObjects && !roll.autoExtendLength) return;
+      if (roll.fitToObjects) {
+        setEffectiveSheetLengthCm(
+          getPanelHeightCm(nextItems, targetSheetIdx, roll, roll.lengthCm)
+        );
+        return;
+      }
       const lockedSet = new Set(lockedSheetIndices);
       let maxB = 0;
       for (const it of nextItems) {
@@ -799,28 +818,23 @@ export default function App() {
           maxB = Math.max(maxB, it.yCm + it.heightCm + roll.marginCm);
         }
       }
-      if (roll.fitToObjects) {
-        setEffectiveSheetLengthCm(
-          maxB > 0 ? Math.max(0.5, Math.ceil(maxB * 10) / 10) : roll.lengthCm
-        );
-      } else if (roll.autoExtendLength) {
-        setEffectiveSheetLengthCm(Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB))));
-      }
+      setEffectiveSheetLengthCm(Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB))));
     },
-    [roll.fitToObjects, roll.autoExtendLength, roll.marginCm, roll.lengthCm, lockedSheetIndices]
+    [roll, activeSheetIndex, lockedSheetIndices]
   );
 
   const handleMoveItem = useCallback(
     (itemId: string, xCm: number, yCm: number) => {
+      const target = placedItems.find((it) => it.id === itemId);
       const next = placedItems.map((it) => {
         if (it.id !== itemId) return it;
         if (lockedSheetIndices.includes(it.sheetIndex)) return it;
         return { ...it, xCm, yCm };
       });
       setPlacedItems(next);
-      syncFittedSheetLength(next);
+      syncFittedSheetLength(next, target?.sheetIndex ?? activeSheetIndex);
     },
-    [placedItems, lockedSheetIndices, syncFittedSheetLength]
+    [placedItems, lockedSheetIndices, activeSheetIndex, syncFittedSheetLength]
   );
 
   const handleRotateItem = useCallback(
@@ -832,13 +846,19 @@ export default function App() {
         return;
       }
       pushHistory();
+      const panelLimitH = roll.fitToObjects
+        ? Math.max(
+            roll.lengthCm,
+            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+          )
+        : effectiveSheetLengthCm;
       const next = placedItems.map((it) => {
         if (it.id !== itemId) return it;
         const nextDeg = (((it.rotationDeg || 0) + 90) % 360) as RotationDeg;
         const nextW = it.heightCm;
         const nextH = it.widthCm;
         const clampedX = Math.min(it.xCm, Math.max(0, roll.widthCm - nextW));
-        const clampedY = Math.min(it.yCm, Math.max(0, effectiveSheetLengthCm - nextH));
+        const clampedY = Math.min(it.yCm, Math.max(0, panelLimitH - nextH));
         return {
           ...it,
           widthCm: nextW,
@@ -849,12 +869,12 @@ export default function App() {
         };
       });
       setPlacedItems(next);
-      syncFittedSheetLength(next);
+      syncFittedSheetLength(next, target.sheetIndex);
     },
     [
       placedItems,
       lockedSheetIndices,
-      roll.widthCm,
+      roll,
       effectiveSheetLengthCm,
       handleLockedEditAttempt,
       pushHistory,
@@ -871,13 +891,19 @@ export default function App() {
         return;
       }
       pushHistory();
+      const panelLimitH = roll.fitToObjects
+        ? Math.max(
+            roll.lengthCm,
+            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+          )
+        : effectiveSheetLengthCm;
       const offsetX = Math.min(
         target.xCm + 1.5,
         Math.max(0, roll.widthCm - target.widthCm)
       );
       const offsetY = Math.min(
         target.yCm + 1.5,
-        Math.max(0, effectiveSheetLengthCm - target.heightCm)
+        Math.max(0, panelLimitH - target.heightCm)
       );
       const clone: PlacedItem = {
         ...target,
@@ -888,12 +914,12 @@ export default function App() {
       const next = [...placedItems, clone];
       setPlacedItems(next);
       setSelectedItemId(clone.id);
-      syncFittedSheetLength(next);
+      syncFittedSheetLength(next, target.sheetIndex);
     },
     [
       placedItems,
       lockedSheetIndices,
-      roll.widthCm,
+      roll,
       effectiveSheetLengthCm,
       handleLockedEditAttempt,
       pushHistory,
@@ -913,7 +939,7 @@ export default function App() {
       const next = placedItems.filter((it) => it.id !== itemId);
       setPlacedItems(next);
       setSelectedItemId((prev) => (prev === itemId ? null : prev));
-      syncFittedSheetLength(next);
+      syncFittedSheetLength(next, target.sheetIndex);
     },
     [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory, syncFittedSheetLength]
   );
@@ -931,36 +957,43 @@ export default function App() {
         return;
       }
       pushHistory();
+      const panelLimitH = roll.fitToObjects
+        ? Math.max(
+            roll.lengthCm,
+            getPanelHeightCm(placedItems, targetSheetIndex, roll, effectiveSheetLengthCm)
+          )
+        : effectiveSheetLengthCm;
       const clampedX = Math.max(
         0,
         Math.min(target.xCm, Math.max(0, roll.widthCm - target.widthCm))
       );
       const clampedY = Math.max(
         0,
-        Math.min(target.yCm, Math.max(0, effectiveSheetLengthCm - target.heightCm))
+        Math.min(target.yCm, Math.max(0, panelLimitH - target.heightCm))
       );
-      setPlacedItems((prev) =>
-        prev.map((it) =>
-          it.id === itemId
-            ? {
-                ...it,
-                sheetIndex: targetSheetIndex,
-                xCm: Number(clampedX.toFixed(2)),
-                yCm: Number(clampedY.toFixed(2)),
-              }
-            : it
-        )
+      const next = placedItems.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              sheetIndex: targetSheetIndex,
+              xCm: Number(clampedX.toFixed(2)),
+              yCm: Number(clampedY.toFixed(2)),
+            }
+          : it
       );
+      setPlacedItems(next);
       setActiveSheetIndex(targetSheetIndex);
+      syncFittedSheetLength(next, targetSheetIndex);
       showToast(`Desain dipindahkan ke Panel ${targetSheetIndex + 1}.`);
     },
     [
       placedItems,
       lockedSheetIndices,
-      roll.widthCm,
+      roll,
       effectiveSheetLengthCm,
       handleLockedEditAttempt,
       pushHistory,
+      syncFittedSheetLength,
       showToast,
     ]
   );
@@ -972,20 +1005,26 @@ export default function App() {
       );
       return;
     }
+    const targetPanelH = getPanelHeightCm(
+      placedItems,
+      activeSheetIndex,
+      roll,
+      effectiveSheetLengthCm
+    );
     const beforeCount = placedItems.length;
     const filled = smartFillRemainingSpace(
       placedItems,
       assets,
       roll,
       activeSheetIndex,
-      effectiveSheetLengthCm,
+      targetPanelH,
       selectedAssetId
     );
     const added = filled.length - beforeCount;
     if (added > 0) {
       pushHistory();
       setPlacedItems(filled);
-      syncFittedSheetLength(filled);
+      syncFittedSheetLength(filled, activeSheetIndex);
       showToast(
         `Isi Sisa Ruang menambahkan ${added} desain ke celah film Panel ${activeSheetIndex + 1}.`
       );
@@ -996,50 +1035,72 @@ export default function App() {
     }
   };
 
-  // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y / Ctrl+Shift+Z Redo, Delete item, R to rotate)
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLSelectElement ||
-        e.target instanceof HTMLTextAreaElement
-      ) {
+  const handleNudgeItem = useCallback(
+    (itemId: string, dxCm: number, dyCm: number) => {
+      const target = placedItems.find((it) => it.id === itemId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
-        return;
+      if (!nudgeBurstActiveRef.current) {
+        pushHistory();
+        nudgeBurstActiveRef.current = true;
       }
+      if (nudgeBurstTimerRef.current !== null) {
+        window.clearTimeout(nudgeBurstTimerRef.current);
+      }
+      nudgeBurstTimerRef.current = window.setTimeout(() => {
+        nudgeBurstActiveRef.current = false;
+        nudgeBurstTimerRef.current = null;
+      }, 450);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
+      const panelLimitH = roll.fitToObjects
+        ? Math.max(
+            roll.lengthCm,
+            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+          )
+        : effectiveSheetLengthCm;
+      const maxX = Math.max(0, roll.widthCm - target.widthCm);
+      const maxY = Math.max(0, panelLimitH - target.heightCm);
+      const nextX = Number(Math.min(maxX, Math.max(0, target.xCm + dxCm)).toFixed(2));
+      const nextY = Number(Math.min(maxY, Math.max(0, target.yCm + dyCm)).toFixed(2));
+      if (nextX === target.xCm && nextY === target.yCm) return;
 
-      if (!selectedItemId || activeTab !== 'nesting') return;
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        handleDeleteItem(selectedItemId);
-      } else if (e.key.toLowerCase() === 'r') {
-        handleRotateItem(selectedItemId);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [
-    selectedItemId,
-    activeTab,
-    handleDeleteItem,
-    handleRotateItem,
-    handleUndo,
-    handleRedo,
-  ]);
+      const next = placedItems.map((it) =>
+        it.id === itemId ? { ...it, xCm: nextX, yCm: nextY } : it
+      );
+      setPlacedItems(next);
+      syncFittedSheetLength(next, target.sheetIndex);
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll,
+      effectiveSheetLengthCm,
+      handleLockedEditAttempt,
+      pushHistory,
+      syncFittedSheetLength,
+    ]
+  );
+
+  const handleAutoNestAction = useCallback(() => {
+    if (assets.length === 0) return;
+    pushHistory();
+    executeAutoNest(assets, roll, placedItems, lockedSheetIndices);
+    showToast(
+      lockedSheetIndices.length > 0
+        ? `Panel terbuka disusun ulang otomatis (${lockedSheetIndices.length} panel terkunci tetap utuh).`
+        : 'Layout disusun ulang otomatis untuk efisiensi film maksimal.'
+    );
+  }, [assets, roll, placedItems, lockedSheetIndices, pushHistory, executeAutoNest, showToast]);
+
+  const handleSmartFillCallback = useCallback(() => {
+    if (assets.length === 0) return;
+    handleSmartFill();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assets, placedItems, roll, activeSheetIndex, effectiveSheetLengthCm, selectedAssetId, lockedSheetIndices]);
 
   const metrics = useMemo(
     () =>
@@ -1061,10 +1122,10 @@ export default function App() {
     ]
   );
 
-  const openExportForTarget = (target: number | 'all' | 'unlocked') => {
+  const openExportForTarget = useCallback((target: number | 'all' | 'unlocked') => {
     setExportTarget(target);
     setIsExportModalOpen(true);
-  };
+  }, []);
 
   const smartTopBarExportTarget = useMemo<number | 'all' | 'unlocked'>(() => {
     const nonEmpty = Array.from(new Set(placedItems.map((it) => it.sheetIndex))).sort(
@@ -1079,6 +1140,177 @@ export default function App() {
     }
     return metrics.sheetCount > 1 ? 'all' : 0;
   }, [placedItems, lockedSheetIndices, metrics.sheetCount]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const targetEl = e.target;
+      const isTyping =
+        targetEl instanceof HTMLInputElement ||
+        targetEl instanceof HTMLSelectElement ||
+        targetEl instanceof HTMLTextAreaElement ||
+        (targetEl instanceof HTMLElement && targetEl.isContentEditable);
+
+      const hasModalOpen =
+        showSplash ||
+        isExportModalOpen ||
+        isProjectModalOpen ||
+        isAboutModalOpen ||
+        activeImportSession !== null;
+
+      const modKey = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+
+      // Prevent browser native save/open/bookmark/export dialogs inside studio
+      if (modKey && ['s', 'o', 'e', 'd'].includes(keyLower) && !isTyping) {
+        e.preventDefault();
+      }
+
+      if (isTyping) return;
+
+      // Shortcut help modal toggle (? or F1)
+      if ((e.key === '?' || e.key === 'F1') && !hasModalOpen) {
+        e.preventDefault();
+        setIsShortcutsModalOpen((prev) => !prev);
+        return;
+      }
+
+      if (hasModalOpen || isShortcutsModalOpen) return;
+
+      // Undo / Redo
+      if (modKey && keyLower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+
+      if (modKey && keyLower === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      // File / Project / Export shortcuts
+      if (modKey && keyLower === 'o') {
+        globalImportInputRef.current?.click();
+        return;
+      }
+
+      if (modKey && keyLower === 's') {
+        setIsProjectModalOpen(true);
+        return;
+      }
+
+      if (modKey && keyLower === 'e') {
+        if (placedItems.length > 0) {
+          openExportForTarget(smartTopBarExportTarget);
+        } else {
+          showToast('Tambahkan desain ke kanvas terlebih dahulu sebelum export.');
+        }
+        return;
+      }
+
+      // Workspace Tab switching (Alt+1 / Alt+2 / Alt+3) and Pre-press actions (Alt+S / Alt+F / Alt+W)
+      if (e.altKey && !modKey) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setActiveTab('nesting');
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          setActiveTab('spot_white');
+          return;
+        }
+        if (e.key === '3') {
+          e.preventDefault();
+          setActiveTab('export_cost');
+          return;
+        }
+        if (keyLower === 's') {
+          e.preventDefault();
+          handleAutoNestAction();
+          return;
+        }
+        if (keyLower === 'f') {
+          e.preventDefault();
+          handleSmartFillCallback();
+          return;
+        }
+        if (keyLower === 'w') {
+          e.preventDefault();
+          setShowSpotOverlayOnCanvas((v) => !v);
+          return;
+        }
+      }
+
+      // Selected Canvas Item actions
+      if (activeTab !== 'nesting' || !selectedItemId) return;
+
+      if (e.key === 'Escape') {
+        setSelectedItemId(null);
+        return;
+      }
+
+      if (modKey && keyLower === 'd') {
+        handleDuplicateItem(selectedItemId);
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteItem(selectedItemId);
+        return;
+      }
+
+      if (keyLower === 'r' && !modKey && !e.altKey) {
+        handleRotateItem(selectedItemId);
+        return;
+      }
+
+      const stepCm = e.shiftKey ? 0.5 : 0.1;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleNudgeItem(selectedItemId, -stepCm, 0);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNudgeItem(selectedItemId, stepCm, 0);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        handleNudgeItem(selectedItemId, 0, -stepCm);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        handleNudgeItem(selectedItemId, 0, stepCm);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [
+    showSplash,
+    isExportModalOpen,
+    isProjectModalOpen,
+    isAboutModalOpen,
+    isShortcutsModalOpen,
+    activeImportSession,
+    activeTab,
+    selectedItemId,
+    placedItems.length,
+    smartTopBarExportTarget,
+    openExportForTarget,
+    showToast,
+    handleUndo,
+    handleRedo,
+    handleAutoNestAction,
+    handleSmartFillCallback,
+    handleDuplicateItem,
+    handleDeleteItem,
+    handleRotateItem,
+    handleNudgeItem,
+  ]);
 
   const refreshSavedProjects = useCallback(async () => {
     setIsLoadingProjects(true);
@@ -1308,12 +1540,27 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#1A1B1E] text-[#F1F5F9]">
+      <input
+        ref={globalImportInputRef}
+        type="file"
+        multiple
+        accept=".png,.svg,.pdf,.ai,.psd,image/png,image/svg+xml,application/pdf"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            handleFilesSelected(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
+
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onOpenProjects={() => setIsProjectModalOpen(true)}
         onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
         onOpenAbout={() => setIsAboutModalOpen(true)}
+        onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
         hasPlacedItems={placedItems.length > 0}
         activeProjectName={activeProjectName}
       />
@@ -1368,15 +1615,7 @@ export default function App() {
               onDeleteItem={handleDeleteItem}
               onToggleLockSheet={handleToggleLockSheet}
               onLockedEditAttempt={handleLockedEditAttempt}
-              onAutoNest={() => {
-                if (assets.length > 0) pushHistory();
-                executeAutoNest(assets, roll, placedItems, lockedSheetIndices);
-                showToast(
-                  lockedSheetIndices.length > 0
-                    ? `Panel terbuka disusun ulang otomatis (${lockedSheetIndices.length} panel terkunci tetap utuh).`
-                    : 'Layout disusun ulang otomatis untuk efisiensi film maksimal.'
-                );
-              }}
+              onAutoNest={handleAutoNestAction}
               onSmartFill={handleSmartFill}
               onSubstrateChange={setSubstrateMode}
               onToggleSpotOverlay={() => setShowSpotOverlayOnCanvas((v) => !v)}
@@ -1489,6 +1728,11 @@ export default function App() {
         onExportSavedProjectFile={handleExportSavedProjectFile}
         onImportProjectFile={handleImportProjectFile}
         onDeleteProject={handleDeleteSavedProject}
+      />
+
+      <ShortcutsModal
+        isOpen={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
       />
 
       <AboutModal

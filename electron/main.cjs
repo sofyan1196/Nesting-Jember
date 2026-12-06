@@ -121,6 +121,16 @@ function createWindow() {
       label: 'Bantuan',
       submenu: [
         {
+          label: 'Daftar Shortcut Keyboard',
+          accelerator: 'F1',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('nestprint:open-shortcuts');
+            }
+          },
+        },
+        { type: 'separator' },
+        {
           label: 'Tentang SofNest Studio',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {

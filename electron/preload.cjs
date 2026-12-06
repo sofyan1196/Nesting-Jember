@@ -16,4 +16,10 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
     ipcRenderer.on('nestprint:open-about', handler);
     return () => ipcRenderer.removeListener('nestprint:open-about', handler);
   },
+  onOpenShortcuts: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = () => callback();
+    ipcRenderer.on('nestprint:open-shortcuts', handler);
+    return () => ipcRenderer.removeListener('nestprint:open-shortcuts', handler);
+  },
 });

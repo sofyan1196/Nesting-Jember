@@ -11,6 +11,7 @@ import type {
   SpotWhiteConfig,
 } from '../types/dtf';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
+import { getPanelHeightCm } from '../utils/nestingEngine';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
@@ -61,6 +62,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     const rows: Array<{
       sheetIndex: number;
       itemCount: number;
+      panelHeightCm: number;
       usedLengthCm: number;
       designAreaCm2: number;
       efficiencyPercent: number;
@@ -79,13 +81,14 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
       rows.push({
         sheetIndex: s,
         itemCount: items.length,
+        panelHeightCm: getPanelHeightCm(placedItems, s, roll, metrics.activeSheetHeightCm),
         usedLengthCm: Number(maxBottom.toFixed(1)),
         designAreaCm2: Number(area.toFixed(1)),
         efficiencyPercent: Number(eff.toFixed(1)),
       });
     }
     return rows;
-  }, [placedItems, metrics.sheetCount, roll.marginCm, roll.widthCm]);
+  }, [placedItems, metrics.sheetCount, metrics.activeSheetHeightCm, roll]);
 
   const totalMeters = metrics.totalUsedRollLengthCm / 100;
   const totalMaterialCost = Math.round(
@@ -221,7 +224,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                     return (
                       <tr key={row.sheetIndex} className="hover:bg-[#2A2D32]">
                         <td className="py-2.5 px-4 font-medium text-slate-200 whitespace-nowrap">
-                          Panel {row.sheetIndex + 1} ({roll.widthCm} × {metrics.activeSheetHeightCm} cm)
+                          Panel {row.sheetIndex + 1} ({roll.widthCm} × {row.panelHeightCm} cm)
                         </td>
                         <td className="py-2.5 px-4 whitespace-nowrap">
                           <span className={isLocked ? 'text-amber-300 font-medium' : 'text-slate-400'}>

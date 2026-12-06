@@ -26,6 +26,7 @@ import type {
 } from '../types/dtf';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
+import { getPanelHeightCm } from '../utils/nestingEngine';
 
 interface GangSheetCanvasProps {
   assets: DesignAsset[];
@@ -158,13 +159,13 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
     const height = item.heightCm * pxPerCm;
 
     const deg = item.rotationDeg || 0;
+    const unrotW = asset.widthCm * pxPerCm;
+    const unrotH = asset.heightCm * pxPerCm;
     const imgStyle: React.CSSProperties =
-      deg === 90 || deg === 270
+      deg === 0
         ? {
-            width: height,
-            height: width,
-            maxWidth: 'none',
-            transform: `rotate(${deg}deg)`,
+            width: '100%',
+            height: '100%',
           }
         : deg === 180
           ? {
@@ -173,8 +174,11 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
               transform: 'rotate(180deg)',
             }
           : {
-              width: '100%',
-              height: '100%',
+              width: unrotW,
+              height: unrotH,
+              maxWidth: 'none',
+              flexShrink: 0,
+              transform: `rotate(${deg}deg)`,
             };
 
     return (
@@ -187,19 +191,19 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
           height,
           willChange: isDragging ? 'transform' : undefined,
         }}
-        className={`absolute top-0 left-0 group ${
+        className={`absolute top-0 left-0 group z-10 ${
           isLockedPanel ? 'cursor-default' : 'cursor-move'
         } ${
           isSelected
             ? isLockedPanel
-              ? 'ring-2 ring-amber-400 z-20'
-              : 'ring-2 ring-sky-400 z-20'
+              ? 'ring-2 ring-amber-400'
+              : 'ring-2 ring-sky-400'
             : isLockedPanel
-              ? 'hover:ring-1 hover:ring-amber-400/50 z-10'
-              : 'hover:ring-1 hover:ring-sky-400/60 z-10'
+              ? 'hover:ring-1 hover:ring-amber-400/50'
+              : 'hover:ring-1 hover:ring-sky-400/60'
         }`}
       >
-        <div className="w-full h-full relative overflow-hidden flex items-center justify-center">
+        <div className="w-full h-full relative overflow-visible flex items-center justify-center">
           <img
             src={asset.previewUrl}
             alt={asset.name}
@@ -212,8 +216,22 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
           {showSpotOverlay && (
             <div
               aria-hidden="true"
-              className="absolute inset-0 pointer-events-none border border-pink-400/70 bg-pink-500/20"
-            />
+              className="absolute inset-0 pointer-events-none flex items-center justify-center"
+            >
+              <div
+                style={
+                  deg === 0 || deg === 180
+                    ? { width: '100%', height: '100%' }
+                    : {
+                        width: unrotW,
+                        height: unrotH,
+                        flexShrink: 0,
+                        transform: `rotate(${deg}deg)`,
+                      }
+                }
+                className="border border-pink-400/70 bg-pink-500/20"
+              />
+            </div>
           )}
         </div>
       </div>
@@ -279,6 +297,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   } | null>(null);
   const [dragState, setDragState] = useState<{
     itemId: string;
+    sheetIndex: number;
     startClientX: number;
     startClientY: number;
     origXCm: number;
@@ -328,7 +347,6 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
   const pxPerCm = basePxPerCm * zoomFactor;
   const sheetPxW = roll.widthCm * pxPerCm;
-  const sheetPxH = sheetHeightCm * pxPerCm;
 
   // Cursor-anchored Ctrl/Meta + Wheel Zoom
   useEffect(() => {
@@ -373,19 +391,33 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     el.scrollTop = Math.max(0, pending.contentY * pending.ratio - pending.cursorY);
   }, [zoomFactor]);
 
-  // Spacebar tracking for Space+Drag panning
+  // Spacebar tracking for Space+Drag panning & Ctrl+Plus/Minus/0 canvas zoom
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement ||
-        e.target instanceof HTMLTextAreaElement
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) {
         return;
       }
       if (e.code === 'Space') {
         e.preventDefault();
         setIsSpaceHeld(true);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          setZoomFactor((z) => Math.min(3, Number((z + 0.15).toFixed(2))));
+        } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          setZoomFactor((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))));
+        } else if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          fitToViewport();
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -402,7 +434,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roll.widthCm, sheetHeightCm]);
 
   // Panning pointer move/up
   useEffect(() => {
@@ -428,8 +461,17 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
     const minX = 0;
     const minY = 0;
+    const currentPanelH = getPanelHeightCm(
+      placedItems,
+      dragState.sheetIndex,
+      roll,
+      sheetHeightCm
+    );
+    const dragLimitH = roll.fitToObjects
+      ? Math.max(roll.lengthCm, currentPanelH)
+      : currentPanelH;
     const maxX = Math.max(0, roll.widthCm - dragState.itemWidthCm);
-    const maxY = Math.max(0, sheetHeightCm - dragState.itemHeightCm);
+    const maxY = Math.max(0, dragLimitH - dragState.itemHeightCm);
     const snapThresholdCm = 0.35;
 
     const handleMove = (e: PointerEvent) => {
@@ -517,7 +559,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [dragState, pxPerCm, roll.widthCm, sheetHeightCm, onBeginDragHistory, onMoveItem]);
+  }, [dragState, pxPerCm, roll, sheetHeightCm, placedItems, onBeginDragHistory, onMoveItem]);
 
   const handleItemPointerDown = React.useCallback(
     (e: React.PointerEvent, item: PlacedItem, isLockedPanel: boolean) => {
@@ -530,13 +572,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         return;
       }
 
+      const panelH = getPanelHeightCm(placedItems, item.sheetIndex, roll, sheetHeightCm);
       const snapXs = [
         roll.marginCm,
         Math.max(0, roll.widthCm - roll.marginCm - item.widthCm),
       ];
       const snapYs = [
         roll.marginCm,
-        Math.max(0, sheetHeightCm - roll.marginCm - item.heightCm),
+        Math.max(0, panelH - roll.marginCm - item.heightCm),
       ];
       for (const other of placedItems) {
         if (other.id === item.id || other.sheetIndex !== item.sheetIndex) continue;
@@ -558,6 +601,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       dragPreviewRef.current = { itemId: item.id, xCm: item.xCm, yCm: item.yCm };
       setDragState({
         itemId: item.id,
+        sheetIndex: item.sheetIndex,
         startClientX: e.clientX,
         startClientY: e.clientY,
         origXCm: item.xCm,
@@ -573,9 +617,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       onSelectSheet,
       onSelectItem,
       onLockedEditAttempt,
-      roll.marginCm,
-      roll.widthCm,
-      roll.gapCm,
+      roll,
       sheetHeightCm,
       placedItems,
     ]
@@ -595,12 +637,6 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     for (let cm = 0; cm <= Math.ceil(roll.widthCm); cm++) ticks.push(cm);
     return ticks;
   }, [roll.widthCm]);
-
-  const verticalTicks = useMemo(() => {
-    const ticks: number[] = [];
-    for (let cm = 0; cm <= Math.ceil(sheetHeightCm); cm++) ticks.push(cm);
-    return ticks;
-  }, [sheetHeightCm]);
 
   const panelSummaries = useMemo(() => {
     return Array.from({ length: sheetCount }).map((_, idx) => {
@@ -648,6 +684,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             type="button"
             onClick={onAutoNest}
             disabled={assets.length === 0}
+            title="Susun ulang layout otomatis (Alt+S)"
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
@@ -658,6 +695,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             type="button"
             onClick={onSmartFill}
             disabled={assets.length === 0}
+            title="Isi sisa ruang kosong dengan desain aktif (Alt+F)"
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#282B31] text-slate-200 hover:bg-[#32363E] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5 text-sky-400" />
@@ -765,6 +803,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           <button
             type="button"
             onClick={onToggleSpotOverlay}
+            title="Tampilkan / sembunyikan overlay Spot White di kanvas (Alt+W)"
             className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
               showSpotOverlayOnCanvas
                 ? 'border-pink-500/60 bg-pink-500/15 text-pink-300'
@@ -787,6 +826,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               type="button"
               onClick={() => setZoomFactor((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
               className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-[#2A2D32]"
+              title="Perkecil kanvas (Ctrl+-)"
               aria-label="Perkecil kanvas"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -798,6 +838,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               type="button"
               onClick={() => setZoomFactor((z) => Math.min(3, Number((z + 0.15).toFixed(2))))}
               className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-[#2A2D32]"
+              title="Perbesar kanvas (Ctrl++)"
               aria-label="Perbesar kanvas"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -806,7 +847,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               type="button"
               onClick={fitToViewport}
               className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-[#2A2D32]"
-              title="Paskan ke layar"
+              title="Paskan ke layar (Ctrl+0)"
+              aria-label="Paskan ke layar"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
@@ -818,7 +860,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       {unplacedCount > 0 && (
         <div className="bg-amber-950/70 border-b border-amber-700/50 px-4 py-1.5 text-xs text-amber-200 flex items-center justify-between">
           <span>
-            {unplacedCount} desain melebihi batas lebar roll {roll.widthCm} cm atau tinggi panel {sheetHeightCm} cm. Perkecil dimensi agar muat.
+            {unplacedCount} desain melebihi batas lebar roll {roll.widthCm} cm atau tinggi maksimal panel {roll.fitToObjects ? roll.lengthCm : sheetHeightCm} cm. Perkecil dimensi agar muat.
           </span>
         </div>
       )}
@@ -873,6 +915,23 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             {panelsToRender.map((panel) => {
               const isFocusedPanel = panel.sheetIndex === activeSheetIndex;
               const isLockedPanel = lockedSheetIndices.includes(panel.sheetIndex);
+              const basePanelHeightCm = getPanelHeightCm(
+                placedItems,
+                panel.sheetIndex,
+                roll,
+                sheetHeightCm
+              );
+              const dragBottomCm =
+                dragPreview && dragState && dragState.sheetIndex === panel.sheetIndex
+                  ? dragPreview.yCm + dragState.itemHeightCm + roll.marginCm
+                  : 0;
+              const panelHeightCm =
+                roll.fitToObjects && dragBottomCm > basePanelHeightCm
+                  ? Math.max(0.5, Math.ceil(dragBottomCm * 10) / 10)
+                  : basePanelHeightCm;
+              const panelPxH = panelHeightCm * pxPerCm;
+              const panelVerticalTicks: number[] = [];
+              for (let cm = 0; cm <= Math.ceil(panelHeightCm); cm++) panelVerticalTicks.push(cm);
               return (
                 <div
                   key={panel.sheetIndex}
@@ -901,7 +960,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         Panel {panel.sheetIndex + 1}
                       </span>
                       <span className="text-slate-400 whitespace-nowrap">
-                        {roll.widthCm} × {sheetHeightCm} cm
+                        {roll.widthCm} × {panelHeightCm} cm
                       </span>
                       <span className="text-slate-300 whitespace-nowrap">
                         {panel.items.length} desain
@@ -969,10 +1028,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                   <div className="flex items-start">
                     {/* Left Vertical Ruler (cm) */}
                     <VerticalRuler
-                      ticks={verticalTicks}
+                      ticks={panelVerticalTicks}
                       pxPerCm={pxPerCm}
-                      sheetPxH={sheetPxH}
-                      sheetHeightCm={sheetHeightCm}
+                      sheetPxH={panelPxH}
+                      sheetHeightCm={panelHeightCm}
                     />
 
                     {/* PET Film Gang Sheet Artboard */}
@@ -986,7 +1045,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       }`}
                       style={{
                         width: sheetPxW,
-                        height: sheetPxH,
+                        height: panelPxH,
                         contain: 'layout style paint',
                       }}
                       onClick={(e) => {
@@ -1003,13 +1062,15 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                             left: roll.marginCm * pxPerCm,
                             top: roll.marginCm * pxPerCm,
                             width: Math.max(0, (roll.widthCm - roll.marginCm * 2) * pxPerCm),
-                            height: Math.max(0, (sheetHeightCm - roll.marginCm * 2) * pxPerCm),
+                            height: Math.max(0, (panelHeightCm - roll.marginCm * 2) * pxPerCm),
                           }}
                         />
                       )}
 
-                      {/* Placed Design Instances */}
-                      {panel.items.map((item) => {
+                      {/* Placed Design Instances (largest-first so part-in-hole items stay clickable on top) */}
+                      {[...panel.items]
+                        .sort((a, b) => b.widthCm * b.heightCm - a.widthCm * a.heightCm)
+                        .map((item) => {
                         const asset = assetMap.get(item.assetId);
                         if (!asset) return null;
                         const isDragging = dragPreview?.itemId === item.id;
@@ -1107,6 +1168,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => onRotateItem(selectedItem.id)}
+                title="Putar desain +90° (R)"
                 className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
               >
                 <RotateCw className="w-3.5 h-3.5 text-sky-400" />
@@ -1115,6 +1177,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => onDuplicateItem(selectedItem.id)}
+                title="Duplikat desain di panel (Ctrl+D)"
                 className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -1131,6 +1194,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => onDeleteItem(selectedItem.id)}
+                title="Hapus desain terpilih (Del / Backspace)"
                 className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-950/60 text-red-400 transition-colors whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
