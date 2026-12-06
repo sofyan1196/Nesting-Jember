@@ -204,6 +204,127 @@ export function calibrateRgbTuple(
 }
 
 /**
+ * Converts sRGB [0..255] to clean, high-density DTF CMYK [0..255].
+ * Uses saturation-aware GCR to prevent K pepper noise in vivid colors,
+ * locks pure/dark blacks (#000000..#231F20) to solid K=255 without CMY speckles,
+ * and gates sub-threshold minor-channel dust.
+ */
+export function rgbToCleanDtfCmyk(
+  rIn: number,
+  gIn: number,
+  bIn: number
+): [number, number, number, number] {
+  const rr = rIn < 0 ? 0 : rIn > 255 ? 255 : rIn;
+  const gg = gIn < 0 ? 0 : gIn > 255 ? 255 : gIn;
+  const bb = bIn < 0 ? 0 : bIn > 255 ? 255 : bIn;
+
+  const maxRgb = Math.max(rr, gg, bb);
+  const minRgb = Math.min(rr, gg, bb);
+  const chroma255 = maxRgb - minRgb;
+
+  // 1. White / near-white highlight gate (zero speckle dots on white background)
+  if (minRgb >= 250 && chroma255 <= 6) {
+    return [0, 0, 0, 0];
+  }
+
+  // 2. Solid Black & near-black lock (covers #000000 and Illustrator/Corel #231F20 K100)
+  if (maxRgb <= 36 && chroma255 <= 10) {
+    return [0, 0, 0, 255];
+  }
+
+  // 3. Smooth DTF richness lift for mid-to-solid tones (keeps pastels & skin tones accurate)
+  const boostDominantInk = (v: number): number => {
+    if (v <= 0) return 0;
+    if (v >= 0.945) return 1;
+    if (v <= 0.32) return v;
+    const w = Math.min(1, (v - 0.32) / 0.28);
+    const boosted = Math.pow(v / 0.945, 0.85);
+    return v + (boosted - v) * w;
+  };
+
+  const lum01 = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255;
+  const neutralKRaw = clamp01(1 - lum01);
+  const neutralK =
+    maxRgb <= 36
+      ? 1
+      : boostDominantInk(Math.min(1, neutralKRaw * 1.04));
+
+  if (chroma255 <= 4) {
+    const outK = clamp255(neutralK * 255);
+    return [0, 0, 0, outK <= 4 ? 0 : outK >= 251 ? 255 : outK];
+  }
+
+  const rf = rr / 255;
+  const gf = gg / 255;
+  const bf = bb / 255;
+
+  const c0 = 1 - rf;
+  const m0 = 1 - gf;
+  const y0 = 1 - bf;
+
+  const minCmy = Math.min(c0, m0, y0);
+  const maxCmy = Math.max(c0, m0, y0);
+  const chroma01 = maxCmy - minCmy;
+
+  // 4. Saturation-aware GCR: keep K out of bright vivid hues
+  const gcrStart = 0.03 + 0.19 * chroma01;
+  let k = minCmy <= gcrStart ? 0 : (minCmy - gcrStart) / (1 - gcrStart);
+  const invK = k >= 0.996 ? 0.004 : 1 - k;
+
+  let c = k >= 0.996 ? 0 : Math.max(0, (c0 - k) / invK);
+  let m = k >= 0.996 ? 0 : Math.max(0, (m0 - k) / invK);
+  let y = k >= 0.996 ? 0 : Math.max(0, (y0 - k) / invK);
+
+  // 5. Opposite-channel noise suppression + dominant ink density lift
+  const minCh = Math.min(c, m, y);
+  const maxCh = Math.max(c, m, y);
+  const spanCh = Math.max(0.001, maxCh - minCh);
+  const dustFloor = chroma01 > 0.35 ? 0.096 * chroma01 : 0.018;
+  const dustZero = dustFloor * 0.88;
+
+  const shapeChannel = (ch: number): number => {
+    if (ch <= dustZero) return 0;
+    if (ch <= dustFloor) {
+      const t = (ch - dustZero) / Math.max(1e-5, dustFloor - dustZero);
+      return ch * t;
+    }
+    const rel = (ch - minCh) / spanCh;
+    if (rel < 0.22) {
+      return ch;
+    }
+    return boostDominantInk(ch);
+  };
+
+  c = shapeChannel(c);
+  m = shapeChannel(m);
+  y = shapeChannel(y);
+  if (k > 0) {
+    k = boostDominantInk(k);
+  }
+
+  // Smooth transition out of neutral gray lock (chroma 4..16)
+  if (chroma255 < 16) {
+    const cw = (chroma255 - 4) / 12;
+    c *= cw;
+    m *= cw;
+    y *= cw;
+    k = neutralK + (k - neutralK) * cw;
+  }
+
+  const outC = clamp255(c * 255);
+  const outM = clamp255(m * 255);
+  const outY = clamp255(y * 255);
+  const outK = clamp255(k * 255);
+
+  return [
+    outC <= 4 ? 0 : outC >= 251 ? 255 : outC,
+    outM <= 4 ? 0 : outM >= 251 ? 255 : outM,
+    outY <= 4 ? 0 : outY >= 251 ? 255 : outY,
+    outK <= 4 ? 0 : outK >= 251 ? 255 : outK,
+  ];
+}
+
+/**
  * Converts sRGB [0..255] to calibrated DTF CMYK [0..255] applying
  * tonal curve, C/M/Y/K channel balance, anti-purple blue trim, and Total Ink Limit (TIL).
  */
@@ -231,77 +352,75 @@ export function calibrateRgbToCmyk(
     [r, g, b] = calibrateRgbTuple(rIn, gIn, bIn, toneOnly);
   }
 
+  const [baseC, baseM, baseY, baseK] = rgbToCleanDtfCmyk(r, g, b);
+  if (!active || !cfg) {
+    return [baseC, baseM, baseY, baseK];
+  }
+
+  let c = baseC / 255;
+  let m = baseM / 255;
+  let y = baseY / 255;
+  let k = baseK / 255;
+
   const rf = r / 255;
   const gf = g / 255;
   const bf = b / 255;
 
-  let k = 1 - Math.max(rf, gf, bf);
-  let c = 0;
-  let m = 0;
-  let y = 0;
-
-  if (k < 0.996) {
-    const invK = 1 - k;
-    c = (1 - rf - k) / invK;
-    m = (1 - gf - k) / invK;
-    y = (1 - bf - k) / invK;
-  } else {
-    k = 1;
-  }
-
-  if (active && cfg) {
-    // Blue Anti-Purple directly trims Magenta inside blue-dominant shades
-    if (cfg.blueDePurple > 0) {
-      const blueDom = bf - Math.max(rf, gf);
-      if (blueDom > 0.03) {
-        const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDom * 2.1);
-        m = clamp01(m * (1 - 0.42 * strength));
-        c = clamp01(c + 0.06 * strength);
-      }
-    }
-
-    // Channel Balance offsets (-30..+30%) scaled proportionally where ink is present (plus light floor)
-    const applyInkOffset = (ink: number, offsetPct: number) => {
-      if (offsetPct === 0) return ink;
-      if (offsetPct > 0) {
-        return clamp01(ink + (offsetPct / 100) * (0.35 + 0.65 * ink));
-      }
-      return clamp01(ink * (1 + offsetPct / 100));
-    };
-
-    c = applyInkOffset(c, cfg.cyanOffset);
-    m = applyInkOffset(m, cfg.magentaOffset);
-    y = applyInkOffset(y, cfg.yellowOffset);
-    k = applyInkOffset(k, cfg.blackOffset);
-
-    // Total Ink Limit (TIL): 220%..400% -> 2.20..4.00
-    const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
-    const totalInk = c + m + y + k;
-    if (totalInk > tilLimit && totalInk > 0.001) {
-      const cmySum = c + m + y;
-      const maxCmyAllowed = Math.max(0, tilLimit - k);
-      if (cmySum > maxCmyAllowed && cmySum > 0.001) {
-        const cmyScale = maxCmyAllowed / cmySum;
-        c *= cmyScale;
-        m *= cmyScale;
-        y *= cmyScale;
-      }
-      const afterTotal = c + m + y + k;
-      if (afterTotal > tilLimit) {
-        const allScale = tilLimit / afterTotal;
-        c *= allScale;
-        m *= allScale;
-        y *= allScale;
-        k *= allScale;
-      }
+  // Blue Anti-Purple directly trims Magenta inside blue-dominant shades
+  if (cfg.blueDePurple > 0) {
+    const blueDom = bf - Math.max(rf, gf);
+    if (blueDom > 0.03) {
+      const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDom * 2.1);
+      m = clamp01(m * (1 - 0.42 * strength));
+      c = clamp01(c + 0.06 * strength);
     }
   }
 
+  // Channel Balance offsets (-30..+30%) scaled proportionally where ink is present (plus light floor)
+  const applyInkOffset = (ink: number, offsetPct: number) => {
+    if (offsetPct === 0) return ink;
+    if (offsetPct > 0) {
+      return clamp01(ink + (offsetPct / 100) * (0.35 + 0.65 * ink));
+    }
+    return clamp01(ink * (1 + offsetPct / 100));
+  };
+
+  c = applyInkOffset(c, cfg.cyanOffset);
+  m = applyInkOffset(m, cfg.magentaOffset);
+  y = applyInkOffset(y, cfg.yellowOffset);
+  k = applyInkOffset(k, cfg.blackOffset);
+
+  // Total Ink Limit (TIL): 220%..400% -> 2.20..4.00
+  const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
+  const totalInk = c + m + y + k;
+  if (totalInk > tilLimit && totalInk > 0.001) {
+    const cmySum = c + m + y;
+    const maxCmyAllowed = Math.max(0, tilLimit - k);
+    if (cmySum > maxCmyAllowed && cmySum > 0.001) {
+      const cmyScale = maxCmyAllowed / cmySum;
+      c *= cmyScale;
+      m *= cmyScale;
+      y *= cmyScale;
+    }
+    const afterTotal = c + m + y + k;
+    if (afterTotal > tilLimit) {
+      const allScale = tilLimit / afterTotal;
+      c *= allScale;
+      m *= allScale;
+      y *= allScale;
+      k *= allScale;
+    }
+  }
+
+  const outC = clamp255(c * 255);
+  const outM = clamp255(m * 255);
+  const outY = clamp255(y * 255);
+  const outK = clamp255(k * 255);
   return [
-    clamp255(c * 255),
-    clamp255(m * 255),
-    clamp255(y * 255),
-    clamp255(k * 255),
+    outC <= 4 ? 0 : outC,
+    outM <= 4 ? 0 : outM,
+    outY <= 4 ? 0 : outY,
+    outK <= 4 ? 0 : outK,
   ];
 }
 
@@ -331,7 +450,12 @@ export function calibrateRgbToCmykWithIcc(
 
   const [cRaw, mRaw, yRaw, kRaw] = iccSample(r, g, b);
   if (!active || !cfg) {
-    return [cRaw, mRaw, yRaw, kRaw];
+    return [
+      cRaw <= 4 ? 0 : cRaw,
+      mRaw <= 4 ? 0 : mRaw,
+      yRaw <= 4 ? 0 : yRaw,
+      kRaw <= 4 ? 0 : kRaw,
+    ];
   }
 
   let c = cRaw / 255;
@@ -385,11 +509,15 @@ export function calibrateRgbToCmykWithIcc(
     }
   }
 
+  const outC = clamp255(c * 255);
+  const outM = clamp255(m * 255);
+  const outY = clamp255(y * 255);
+  const outK = clamp255(k * 255);
   return [
-    clamp255(c * 255),
-    clamp255(m * 255),
-    clamp255(y * 255),
-    clamp255(k * 255),
+    outC <= 4 ? 0 : outC,
+    outM <= 4 ? 0 : outM,
+    outY <= 4 ? 0 : outY,
+    outK <= 4 ? 0 : outK,
   ];
 }
 

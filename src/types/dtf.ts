@@ -99,6 +99,14 @@ export interface CustomIccMetadata {
   deviceClass: string;
   version: string;
   sizeBytes: number;
+  mediaName?: string;
+  resolutionLabel?: string;
+  xDpi?: number;
+  yDpi?: number;
+  passes?: number;
+  qualityMode?: PrtQualityMode;
+  deviceManufacturer?: string;
+  deviceModel?: string;
 }
 
 export interface ColorCalibrationConfig {
@@ -118,7 +126,17 @@ export interface ColorCalibrationConfig {
   customIccMeta?: CustomIccMetadata | null;
 }
 
-export type PrtQualityMode = '720x2400_8p' | '720x1800_6p' | '720x1200_4p';
+export type PrtQualityMode =
+  | '360x1200_2p'
+  | '360x1800_3p'
+  | '360x2400_4p'
+  | '720x600_2p'
+  | '720x1200_4p'
+  | '720x1800_6p'
+  | '720x2400_8p'
+  | '720x3600_12p'
+  | '360x600_1p'
+  | 'icc_auto';
 export type PrtColorCorrectionMode = 'use_icc' | 'none';
 export type PrtDitherMode = 'stochastic_fs' | 'smooth_stochastic';
 

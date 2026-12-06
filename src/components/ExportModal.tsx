@@ -33,8 +33,8 @@ import { collectLowDpiWarningsForSheets } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
 import {
   PRT_MAX_SAFE_BYTES,
-  PRT_QUALITY_SPECS,
   resolvePrtMetrics,
+  resolvePrtQualitySpec,
 } from '../utils/prtEncoder';
 import { getColorBarPlacementCm } from '../utils/colorBarLayout';
 import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
@@ -164,8 +164,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const previewSheetIdx = targetList[0] ?? 0;
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
+  const activePrtSpec = resolvePrtQualitySpec(prtQualityMode, customIccMeta);
   const prtPreviewMetrics = isHosonPrt
-    ? resolvePrtMetrics(roll.widthCm, getPanelH(previewSheetIdx), prtQualityMode)
+    ? resolvePrtMetrics(roll.widthCm, getPanelH(previewSheetIdx), prtQualityMode, customIccMeta)
     : null;
   const estW = prtPreviewMetrics
     ? prtPreviewMetrics.widthPx
@@ -672,7 +674,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   Resolusi RIP .PRT Aktif
                 </span>
                 <span className="font-mono-num text-xs text-sky-300 mt-0.5 block truncate">
-                  {PRT_QUALITY_SPECS[prtQualityMode].xDpi}×{PRT_QUALITY_SPECS[prtQualityMode].yDpi} · {PRT_QUALITY_SPECS[prtQualityMode].passes} Pass
+                  {activePrtSpec.xDpi}×{activePrtSpec.yDpi} · {activePrtSpec.passes} Pass
                 </span>
               </div>
             ) : (

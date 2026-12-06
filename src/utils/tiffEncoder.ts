@@ -8,6 +8,7 @@ import {
   calibrateRgbToCmyk,
   calibrateRgbTuple,
   isColorAdjustmentActive,
+  rgbToCleanDtfCmyk,
 } from './colorCalibration';
 
 /**
@@ -25,6 +26,18 @@ import {
  *   - 8BIM #1053 (AlphaIdentifiers channel ID list)
  */
 
+export interface CmykColorBarBlockPx {
+  startX: number;
+  endX: number;
+  kind: 'C' | 'M' | 'Y' | 'K' | 'W';
+}
+
+export interface CmykColorBarBandPx {
+  topPx: number;
+  bottomPx: number;
+  blocks: CmykColorBarBlockPx[];
+}
+
 export interface TiffEncodeOptions {
   width: number;
   height: number;
@@ -36,6 +49,7 @@ export interface TiffEncodeOptions {
   stripRows?: number;
   colorCalibration?: ColorCalibrationConfig;
   iccProfileBytes?: Uint8Array | null;
+  cmykColorBar?: CmykColorBarBandPx | null;
 }
 
 const RESERVED_PROCESS_NAMES = new Set([
@@ -212,32 +226,17 @@ export function rgbToDtfCmyk(
   g: number,
   b: number
 ): [number, number, number, number] {
-  const rf = r / 255;
-  const gf = g / 255;
-  const bf = b / 255;
-
-  const kRaw = 1 - Math.max(rf, gf, bf);
-  if (kRaw >= 0.996) {
-    return [0, 0, 0, 255];
-  }
-
-  const invK = 1 - kRaw;
-  const c = (1 - rf - kRaw) / invK;
-  const m = (1 - gf - kRaw) / invK;
-  const y = (1 - bf - kRaw) / invK;
-
-  return [
-    Math.min(255, Math.max(0, Math.round(c * 255))),
-    Math.min(255, Math.max(0, Math.round(m * 255))),
-    Math.min(255, Math.max(0, Math.round(y * 255))),
-    Math.min(255, Math.max(0, Math.round(kRaw * 255))),
-  ];
+  return rgbToCleanDtfCmyk(r, g, b);
 }
 
 export class StreamingTiffBuilder {
-  private readonly opts: Omit<Required<TiffEncodeOptions>, 'colorCalibration' | 'iccProfileBytes'> & {
+  private readonly opts: Omit<
+    Required<TiffEncodeOptions>,
+    'colorCalibration' | 'iccProfileBytes' | 'cmykColorBar'
+  > & {
     colorCalibration?: ColorCalibrationConfig;
     iccProfileBytes?: Uint8Array | null;
+    cmykColorBar?: CmykColorBarBandPx | null;
   };
   private readonly stripBuffers: Uint8Array[] = [];
   private readonly samplesPerPixel: number;
@@ -253,7 +252,12 @@ export class StreamingTiffBuilder {
     this.samplesPerPixel = options.colorMode === 'cmyk_w1' ? 5 : 4;
   }
 
-  appendStrip(rgba: Uint8ClampedArray, spotWhite: Uint8Array, rowsInStrip: number): void {
+  appendStrip(
+    rgba: Uint8ClampedArray,
+    spotWhite: Uint8Array,
+    rowsInStrip: number,
+    yStart = 0
+  ): void {
     const pixelCount = this.opts.width * rowsInStrip;
     const buf = new Uint8Array(pixelCount * this.samplesPerPixel);
     const isCmyk = this.opts.colorMode === 'cmyk_w1';
@@ -282,6 +286,33 @@ export class StreamingTiffBuilder {
         buf[dIdx + 2] = Math.round(y * alphaScale);
         buf[dIdx + 3] = Math.round(k * alphaScale);
         buf[dIdx + 4] = spotByte;
+      }
+
+      const cb = this.opts.cmykColorBar;
+      if (cb && yStart + rowsInStrip > cb.topPx && yStart < cb.bottomPx) {
+        const w = this.opts.width;
+        const rStart = Math.max(0, cb.topPx - yStart);
+        const rEnd = Math.min(rowsInStrip, cb.bottomPx - yStart);
+        for (let r = rStart; r < rEnd; r++) {
+          const rowPxBase = r * w;
+          for (let x = 0; x < w; x++) {
+            const dIdx = (rowPxBase + x) * 5;
+            buf[dIdx] = 0;
+            buf[dIdx + 1] = 0;
+            buf[dIdx + 2] = 0;
+            buf[dIdx + 3] = 0;
+          }
+          for (const blk of cb.blocks) {
+            if (blk.kind === 'W') continue;
+            const chOff =
+              blk.kind === 'C' ? 0 : blk.kind === 'M' ? 1 : blk.kind === 'Y' ? 2 : 3;
+            const x0 = Math.max(0, blk.startX);
+            const x1 = Math.min(w, blk.endX);
+            for (let x = x0; x < x1; x++) {
+              buf[(rowPxBase + x) * 5 + chOff] = 255;
+            }
+          }
+        }
       }
     } else {
       // RGB + Spot White: ExtraSamples=0 is a Spot plate (not Alpha), so composite empty areas onto white (255,255,255)

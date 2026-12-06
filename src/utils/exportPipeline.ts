@@ -18,8 +18,8 @@ import {
 } from './iccProfile';
 import {
   PRT_MAX_SAFE_BYTES,
-  PRT_QUALITY_SPECS,
   resolvePrtMetrics,
+  resolvePrtQualitySpec,
   StreamingPrtBuilder,
 } from './prtEncoder';
 import {
@@ -290,8 +290,9 @@ export async function exportSheetPrintFile(params: {
 
   if (exportSettings.format === 'hoson_prt') {
     const qualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
-    const qualitySpec = PRT_QUALITY_SPECS[qualityMode] ?? PRT_QUALITY_SPECS['720x2400_8p'];
-    const prtMetrics = resolvePrtMetrics(roll.widthCm, sheetHeightCm, qualityMode);
+    const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
+    const qualitySpec = resolvePrtQualitySpec(qualityMode, customIccMeta);
+    const prtMetrics = resolvePrtMetrics(roll.widthCm, sheetHeightCm, qualityMode, customIccMeta);
 
     if (prtMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES) {
       const estGb = (prtMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2);
@@ -319,6 +320,27 @@ export async function exportSheetPrintFile(params: {
     const padRows720 = Math.ceil(resolveChokeRadiusPx(spotConfig, xDpi, dpi || 300)) + 4;
     const stripRowsOut = 256;
 
+    const { barTopPx: barTop720, barBottomPx: barBottom720 } = getColorBarBandPx(
+      height720Total,
+      pxPerCm720
+    );
+    const whiteVal720 = Math.min(
+      255,
+      Math.max(0, Math.round((spotConfig.whiteDensityPercent / 100) * 255))
+    );
+    const prtColorBarOverlay = exportSettings.includeColorBar
+      ? {
+          barTop720,
+          barBottom720,
+          blocks: buildColorBarLayout(width720, roll.marginCm, pxPerCm720).map((blk) => ({
+            startX: blk.startX,
+            endX: blk.endX,
+            kind: blk.kind,
+          })),
+          whiteVal: whiteVal720,
+        }
+      : null;
+
     const prtBuilder = new StreamingPrtBuilder({
       widthPx: prtMetrics.widthPx,
       heightPx: prtMetrics.heightPx,
@@ -330,6 +352,7 @@ export async function exportSheetPrintFile(params: {
       smoothGradients: Boolean(exportSettings.prtSmoothGradients),
       colorCalibration: exportSettings.colorCalibration,
       iccLut,
+      colorBarOverlay: prtColorBarOverlay,
     });
 
     const stripCanvas = document.createElement('canvas');
@@ -338,18 +361,18 @@ export async function exportSheetPrintFile(params: {
     if (!sCtx) throw new Error('Kanvas strip export .PRT tidak tersedia.');
 
     const totalStrips = Math.ceil(prtMetrics.heightPx / stripRowsOut);
-    const { barTopPx: barTop720, barBottomPx: barBottom720 } = getColorBarBandPx(
-      height720Total,
-      pxPerCm720
-    );
 
+    // Hosonsoft PrintExp reads/prints .PRT scanlines bottom-up (row 0 = leading edge / bottom of sheet).
+    const totalOutH = prtMetrics.heightPx;
     for (let s = 0; s < totalStrips; s++) {
       const yOutStart = s * stripRowsOut;
-      const rowsOut = Math.min(stripRowsOut, prtMetrics.heightPx - yOutStart);
-      const y720Start = Math.floor((yOutStart * xDpi) / yDpi);
+      const rowsOut = Math.min(stripRowsOut, totalOutH - yOutStart);
+      const canvasYOutMin = Math.max(0, totalOutH - (yOutStart + rowsOut));
+      const canvasYOutMax = Math.max(canvasYOutMin, totalOutH - 1 - yOutStart);
+      const y720Start = Math.floor((canvasYOutMin * xDpi) / yDpi);
       const y720End = Math.min(
         height720Total - 1,
-        Math.floor(((yOutStart + rowsOut - 1) * xDpi) / yDpi)
+        Math.floor((canvasYOutMax * xDpi) / yDpi)
       );
       const rows720 = Math.max(1, y720End - y720Start + 1);
 
@@ -443,7 +466,8 @@ export async function exportSheetPrintFile(params: {
           rows720,
           y720Start,
           yOutStart,
-          rowsOut
+          rowsOut,
+          true
         );
       }
 
@@ -480,6 +504,22 @@ export async function exportSheetPrintFile(params: {
       customIccBytes
     );
 
+    const tiffColorBar =
+      colorMode === 'cmyk_w1' && exportSettings.includeColorBar
+        ? (() => {
+            const { barTopPx, barBottomPx } = getColorBarBandPx(heightPx, pxPerCm);
+            return {
+              topPx: barTopPx,
+              bottomPx: barBottomPx,
+              blocks: buildColorBarLayout(widthPx, roll.marginCm, pxPerCm).map((blk) => ({
+                startX: blk.startX,
+                endX: blk.endX,
+                kind: blk.kind,
+              })),
+            };
+          })()
+        : null;
+
     const builder = new StreamingTiffBuilder({
       width: widthPx,
       height: heightPx,
@@ -491,6 +531,7 @@ export async function exportSheetPrintFile(params: {
       stripRows,
       colorCalibration: exportSettings.colorCalibration,
       iccProfileBytes,
+      cmykColorBar: tiffColorBar,
     });
 
     const stripCanvas = document.createElement('canvas');
@@ -573,7 +614,7 @@ export async function exportSheetPrintFile(params: {
         slicePixelStart + slicePixelCount
       );
 
-      builder.appendStrip(stripRgba, stripWhite, rowsInStrip);
+      builder.appendStrip(stripRgba, stripWhite, rowsInStrip, yStart);
 
       const pct = Math.round(((s + 1) / totalStrips) * 92);
       onProgress(

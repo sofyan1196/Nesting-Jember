@@ -1,4 +1,4 @@
-import type { CustomIccMetadata } from '../types/dtf';
+import type { CustomIccMetadata, PrtQualityMode } from '../types/dtf';
 
 const ICC_DB_NAME = 'sofnest_icc_profiles_db';
 const ICC_DB_VERSION = 1;
@@ -23,15 +23,17 @@ function readAscii(bytes: Uint8Array, offset: number, length: number): string {
   return out;
 }
 
-function extractDescTagString(bytes: Uint8Array, tagOffset: number, tagSize: number): string {
-  if (tagOffset + 12 > bytes.length || tagSize < 12) return '';
+function extractIccTagString(bytes: Uint8Array, tagOffset: number, tagSize: number): string {
+  if (tagOffset + 8 > bytes.length || tagSize < 9) return '';
   const typeSig = readAscii(bytes, tagOffset, 4);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   if (typeSig === 'desc') {
+    if (tagOffset + 12 > bytes.length || tagSize < 12) return '';
     const asciiLen = view.getUint32(tagOffset + 8, false);
-    if (asciiLen > 0 && tagOffset + 12 + asciiLen <= bytes.length) {
-      return readAscii(bytes, tagOffset + 12, asciiLen).trim();
+    const maxLen = Math.min(asciiLen, Math.max(0, tagSize - 12));
+    if (maxLen > 0 && tagOffset + 12 + maxLen <= bytes.length) {
+      return readAscii(bytes, tagOffset + 12, maxLen).trim();
     }
   } else if (typeSig === 'mluc') {
     if (tagOffset + 28 <= bytes.length) {
@@ -50,8 +52,34 @@ function extractDescTagString(bytes: Uint8Array, tagOffset: number, tagSize: num
         }
       }
     }
+  } else if (typeSig === 'text') {
+    const maxLen = Math.min(tagSize - 8, bytes.length - (tagOffset + 8));
+    if (maxLen > 0) {
+      return readAscii(bytes, tagOffset + 8, maxLen).trim();
+    }
   }
   return '';
+}
+
+function extractPrintableAsciiRuns(bytes: Uint8Array, offset: number, size: number): string {
+  if (offset < 0 || size <= 0 || offset + size > bytes.length || size > 16384) return '';
+  const runs: string[] = [];
+  let current = '';
+  for (let i = 0; i < size; i++) {
+    const b = bytes[offset + i];
+    if (b >= 32 && b <= 126) {
+      current += String.fromCharCode(b);
+    } else {
+      if (current.trim().length >= 4) {
+        runs.push(current.trim());
+      }
+      current = '';
+    }
+  }
+  if (current.trim().length >= 4) {
+    runs.push(current.trim());
+  }
+  return runs.join(' ');
 }
 
 function mapDeviceClassLabel(sig: string): string {
@@ -71,6 +99,193 @@ function mapDeviceClassLabel(sig: string): string {
     default:
       return sig || 'Unknown';
   }
+}
+
+const STANDARD_NON_TEXT_TAGS = new Set([
+  'A2B0', 'A2B1', 'A2B2', 'B2A0', 'B2A1', 'B2A2',
+  'gamt', 'pre0', 'pre1', 'pre2',
+  'rXYZ', 'gXYZ', 'bXYZ', 'rTRC', 'gTRC', 'bTRC', 'kTRC',
+  'wtpt', 'bkpt', 'chad', 'chrm', 'clro', 'clrt', 'lumi', 'meas', 'view', 'vcgt',
+]);
+
+function inferPassToPrtDefaults(passes: number): {
+  xDpi: number;
+  yDpi: number;
+  qualityMode: PrtQualityMode;
+} | null {
+  if (passes === 1) return { xDpi: 360, yDpi: 600, qualityMode: '360x600_1p' };
+  if (passes === 2) return { xDpi: 360, yDpi: 1200, qualityMode: '360x1200_2p' };
+  if (passes === 3) return { xDpi: 360, yDpi: 1800, qualityMode: '360x1800_3p' };
+  if (passes === 4) return { xDpi: 720, yDpi: 1200, qualityMode: '720x1200_4p' };
+  if (passes === 6) return { xDpi: 720, yDpi: 1800, qualityMode: '720x1800_6p' };
+  if (passes === 8) return { xDpi: 720, yDpi: 2400, qualityMode: '720x2400_8p' };
+  if (passes === 12) return { xDpi: 720, yDpi: 3600, qualityMode: '720x3600_12p' };
+  return null;
+}
+
+function mapResolutionToPrtQuality(
+  xDpi?: number,
+  yDpi?: number,
+  passes?: number
+): PrtQualityMode | undefined {
+  if (xDpi === 360 && yDpi === 600 && (!passes || passes === 1)) return '360x600_1p';
+  if (xDpi === 360 && yDpi === 1200 && (!passes || passes === 2)) return '360x1200_2p';
+  if (xDpi === 360 && yDpi === 1800 && (!passes || passes === 3)) return '360x1800_3p';
+  if (xDpi === 360 && yDpi === 2400 && (!passes || passes === 4)) return '360x2400_4p';
+  if (xDpi === 720 && yDpi === 600 && (!passes || passes === 2)) return '720x600_2p';
+  if (xDpi === 720 && yDpi === 1200 && (!passes || passes === 4)) return '720x1200_4p';
+  if (xDpi === 720 && yDpi === 1800 && (!passes || passes === 6)) return '720x1800_6p';
+  if (xDpi === 720 && yDpi === 2400 && (!passes || passes === 8)) return '720x2400_8p';
+  if (xDpi === 720 && yDpi === 3600 && (!passes || passes === 12)) return '720x3600_12p';
+  if (xDpi && yDpi) return 'icc_auto';
+  if (passes === 12) return '720x3600_12p';
+  if (passes === 8) return '720x2400_8p';
+  if (passes === 6) return '720x1800_6p';
+  if (passes === 4) return '720x1200_4p';
+  if (passes === 3) return '360x1800_3p';
+  if (passes === 2) return '360x1200_2p';
+  if (passes === 1) return '360x600_1p';
+  return undefined;
+}
+
+function extractMediaAndResolutionFromIcc(params: {
+  fileName: string;
+  description: string;
+  deviceModel: string;
+  deviceMfg: string;
+  targetText: string;
+  privateText: string;
+}): {
+  mediaName: string;
+  resolutionLabel?: string;
+  xDpi?: number;
+  yDpi?: number;
+  passes?: number;
+  qualityMode?: PrtQualityMode;
+} {
+  const { fileName, description, deviceModel, deviceMfg, targetText, privateText } = params;
+  const combinedText = [description, deviceModel, targetText, privateText, fileName]
+    .filter(Boolean)
+    .join(' | ');
+
+  // 1. Explicit Media=... key-value if embedded in targ or private tag
+  const explicitMediaMatch =
+    `${targetText}\n${privateText}`.match(/(?:^|[\s|;])media(?:\s*name|\s*type)?\s*[:=]\s*([^\r\n|;]+)/i);
+
+  // 2. Explicit Resolution / Pass detection (treat _ and - as boundaries too, e.g. HS_4720TH_8PASS_20200701.icc)
+  let xDpi: number | undefined;
+  let yDpi: number | undefined;
+  let passes: number | undefined;
+
+  const resPairRegex = /(?:^|[\s_\-.\/|,vV])(\d{3,4})\s*[x×*]\s*(\d{3,4})(?=$|[\s_\-.\/|,])/g;
+  let pairMatch: RegExpExecArray | null;
+  while ((pairMatch = resPairRegex.exec(combinedText)) !== null) {
+    const a = parseInt(pairMatch[1], 10);
+    const b = parseInt(pairMatch[2], 10);
+    if (a >= 300 && a <= 4800 && b >= 300 && b <= 4800) {
+      if (a >= 1200 && b <= 720) {
+        xDpi = b;
+        yDpi = a;
+      } else {
+        xDpi = a;
+        yDpi = b;
+      }
+      break;
+    }
+  }
+
+  const passMatch =
+    combinedText.match(/(?:^|[\s_\-.\/|])(\d{1,2})\s*[-]?\s*pass(?:es)?(?=$|[\s_\-.\/|])/i) ||
+    combinedText.match(/(?:^|[\s_\-.\/|])(\d{1,2})p(?=$|[\s_\-.\/|])/i);
+  if (passMatch) {
+    const p = parseInt(passMatch[1], 10);
+    if (p >= 1 && p <= 32) {
+      passes = p;
+    }
+  }
+
+  if (!xDpi || !yDpi) {
+    const singleDpiMatch = combinedText.match(/(?:^|[\s_\-.\/|])(\d{3,4})\s*dpi(?=$|[\s_\-.\/|])/i);
+    if (singleDpiMatch) {
+      const d = parseInt(singleDpiMatch[1], 10);
+      if (d >= 150 && d <= 4800) {
+        if (passes && d === 720) {
+          if (passes === 2) {
+            xDpi = 720;
+            yDpi = 600;
+          } else {
+            const inferred = inferPassToPrtDefaults(passes);
+            if (inferred) {
+              xDpi = inferred.xDpi;
+              yDpi = inferred.yDpi;
+            }
+          }
+        }
+        if (!xDpi || !yDpi) {
+          xDpi = d;
+          yDpi = d;
+        }
+      }
+    }
+  }
+
+  if ((!xDpi || !yDpi) && passes) {
+    const inferred = inferPassToPrtDefaults(passes);
+    if (inferred) {
+      xDpi = inferred.xDpi;
+      yDpi = inferred.yDpi;
+    }
+  }
+
+  if (!passes && xDpi === 720) {
+    if (yDpi === 3600) passes = 12;
+    else if (yDpi === 2400) passes = 8;
+    else if (yDpi === 1800) passes = 6;
+    else if (yDpi === 1200) passes = 4;
+    else if (yDpi === 600) passes = 2;
+  } else if (!passes && xDpi === 360) {
+    if (yDpi === 2400) passes = 4;
+    else if (yDpi === 1800) passes = 3;
+    else if (yDpi === 1200) passes = 2;
+    else if (yDpi === 600) passes = 1;
+  }
+
+  const qualityMode = mapResolutionToPrtQuality(xDpi, yDpi, passes);
+
+  let resolutionLabel: string | undefined;
+  if (xDpi && yDpi && passes) {
+    resolutionLabel = `V${xDpi}×${yDpi} ${passes}Pass`;
+  } else if (xDpi && yDpi) {
+    resolutionLabel = xDpi === yDpi ? `${xDpi} DPI` : `V${xDpi}×${yDpi}`;
+  } else if (passes) {
+    resolutionLabel = `${passes}Pass`;
+  }
+
+  // 3. FlexiPRINT-style Media name: match explicit Media tag if present, otherwise use profile desc / filename without extension
+  let mediaName = explicitMediaMatch ? explicitMediaMatch[1].trim() : '';
+  if (!mediaName) {
+    const cleanFileBase = fileName.replace(/\.(icc|icm)$/i, '').trim();
+    const cleanDesc = description.trim();
+    if (cleanDesc) {
+      mediaName = cleanDesc;
+    } else if (
+      deviceModel.trim() &&
+      deviceModel.trim().toLowerCase() !== deviceMfg.trim().toLowerCase()
+    ) {
+      mediaName = deviceModel.trim();
+    } else {
+      mediaName = cleanFileBase;
+    }
+  }
+
+  return {
+    mediaName,
+    resolutionLabel,
+    xDpi,
+    yDpi,
+    passes,
+    qualityMode,
+  };
 }
 
 export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccResult {
@@ -105,29 +320,62 @@ export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccR
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tagCount = view.getUint32(128, false);
   let description = '';
+  let deviceManufacturer = '';
+  let deviceModel = '';
+  let targetText = '';
+  const privateTexts: string[] = [];
 
   const maxTags = Math.min(tagCount, 200);
   for (let i = 0; i < maxTags; i++) {
     const entryOff = 132 + i * 12;
     if (entryOff + 12 > bytes.length) break;
     const tagSig = readAscii(bytes, entryOff, 4);
+    const tOff = view.getUint32(entryOff + 4, false);
+    const tSize = view.getUint32(entryOff + 8, false);
+
     if (tagSig === 'desc') {
-      const tOff = view.getUint32(entryOff + 4, false);
-      const tSize = view.getUint32(entryOff + 8, false);
-      description = extractDescTagString(bytes, tOff, tSize);
-      break;
+      description = extractIccTagString(bytes, tOff, tSize) || description;
+    } else if (tagSig === 'dmnd') {
+      deviceManufacturer = extractIccTagString(bytes, tOff, tSize) || deviceManufacturer;
+    } else if (tagSig === 'dmdd') {
+      deviceModel = extractIccTagString(bytes, tOff, tSize) || deviceModel;
+    } else if (tagSig === 'targ') {
+      targetText = extractIccTagString(bytes, tOff, tSize) || targetText;
+    } else if (!STANDARD_NON_TEXT_TAGS.has(tagSig) && tagSig !== 'cprt') {
+      const str =
+        extractIccTagString(bytes, tOff, tSize) ||
+        extractPrintableAsciiRuns(bytes, tOff, tSize);
+      if (str) privateTexts.push(str);
     }
   }
+
+  const resolvedDesc = description || fileName.replace(/\.(icc|icm)$/i, '');
+  const extracted = extractMediaAndResolutionFromIcc({
+    fileName,
+    description: resolvedDesc,
+    deviceModel,
+    deviceMfg: deviceManufacturer,
+    targetText,
+    privateText: privateTexts.join(' | '),
+  });
 
   return {
     valid: true,
     meta: {
       fileName,
-      description: description || fileName.replace(/\.(icc|icm)$/i, ''),
+      description: resolvedDesc,
       colorSpace,
       deviceClass: mapDeviceClassLabel(deviceClassSig),
       version,
       sizeBytes: bytes.byteLength,
+      mediaName: extracted.mediaName,
+      resolutionLabel: extracted.resolutionLabel,
+      xDpi: extracted.xDpi,
+      yDpi: extracted.yDpi,
+      passes: extracted.passes,
+      qualityMode: extracted.qualityMode,
+      deviceManufacturer: deviceManufacturer || undefined,
+      deviceModel: deviceModel || undefined,
     },
   };
 }
@@ -800,10 +1048,23 @@ export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToC
         }
         const [p0, p1, p2] = srgbToPcs01(r, g, b, pcs, evaluator.isV4);
         const [c, m, y, k] = evaluator.evalPcs(p0, p1, p2);
-        data[idx] = Math.min(255, Math.max(0, Math.round(c * 255)));
-        data[idx + 1] = Math.min(255, Math.max(0, Math.round(m * 255)));
-        data[idx + 2] = Math.min(255, Math.max(0, Math.round(y * 255)));
-        data[idx + 3] = Math.min(255, Math.max(0, Math.round(k * 255)));
+        const cB = Math.min(255, Math.max(0, Math.round(c * 255)));
+        const mB = Math.min(255, Math.max(0, Math.round(m * 255)));
+        const yB = Math.min(255, Math.max(0, Math.round(y * 255)));
+        let kB = Math.min(255, Math.max(0, Math.round(k * 255)));
+
+        // Ensure near-black neutrals don't print washed-out pale gray on DTF film
+        const maxRgb = Math.max(r, g, b);
+        const chromaRgb = maxRgb - Math.min(r, g, b);
+        if (maxRgb <= 28 && chromaRgb <= 10 && kB < 245) {
+          const shadowW = (1 - maxRgb / 28) * (1 - chromaRgb / 10);
+          kB = Math.max(kB, Math.round(kB + (255 - kB) * shadowW));
+        }
+
+        data[idx] = cB <= 4 ? 0 : cB;
+        data[idx + 1] = mB <= 4 ? 0 : mB;
+        data[idx + 2] = yB <= 4 ? 0 : yB;
+        data[idx + 3] = kB <= 4 ? 0 : kB;
       }
     }
   }
@@ -817,6 +1078,12 @@ export function sampleBakedRgbToCmykLut(
   g255: number,
   b255: number
 ): [number, number, number, number] {
+  const minRgb = Math.min(r255, g255, b255);
+  const maxRgb = Math.max(r255, g255, b255);
+  if (minRgb >= 251 && maxRgb - minRgb <= 6) {
+    return [0, 0, 0, 0];
+  }
+
   const s = lut.size;
   const scale = (s - 1) / 255;
   const sr = r255 * scale;
@@ -852,9 +1119,11 @@ export function sampleBakedRgbToCmykLut(
     const c11 = data[i110 + ch] + (data[i111 + ch] - data[i110 + ch]) * fb;
     const c0 = c00 + (c01 - c00) * fg;
     const c1 = c10 + (c11 - c10) * fg;
-    return Math.min(255, Math.max(0, Math.round(c0 + (c1 - c0) * fr)));
+    const val = Math.min(255, Math.max(0, Math.round(c0 + (c1 - c0) * fr)));
+    return val <= 4 ? 0 : val >= 251 ? 255 : val;
   };
 
   return [interp(0), interp(1), interp(2), interp(3)];
 }
+
 

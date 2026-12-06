@@ -76,6 +76,7 @@ import { DEFAULT_COLOR_CALIBRATION } from './utils/colorCalibration';
 import {
   clearCustomIccBytes,
   loadCustomIccBytes,
+  parseIccProfile,
   saveCustomIccBytes,
 } from './utils/iccProfile';
 
@@ -294,7 +295,31 @@ export default function App() {
       if (h) setLocalProjectFolderHandle(h);
     });
     loadCustomIccBytes().then((bytes) => {
-      if (bytes) setCustomIccBytes(bytes);
+      if (!bytes) return;
+      setCustomIccBytes(bytes);
+      setExportSettings((prev) => {
+        const existingMeta = prev.colorCalibration?.customIccMeta;
+        if (!existingMeta) return prev;
+        const parsed = parseIccProfile(bytes, existingMeta.fileName);
+        if (!parsed.valid || !parsed.meta) return prev;
+        const metaChanged =
+          existingMeta.mediaName !== parsed.meta.mediaName ||
+          existingMeta.qualityMode !== parsed.meta.qualityMode ||
+          existingMeta.resolutionLabel !== parsed.meta.resolutionLabel;
+        if (!metaChanged) return prev;
+        const followIcc = prev.colorCalibration?.iccMode === 'custom_icc';
+        return {
+          ...prev,
+          ...(followIcc && !prev.prtMediaName ? { prtMediaName: 'auto' } : {}),
+          ...(followIcc && parsed.meta.qualityMode && !prev.prtQualityMode
+            ? { prtQualityMode: parsed.meta.qualityMode }
+            : {}),
+          colorCalibration: {
+            ...prev.colorCalibration!,
+            customIccMeta: parsed.meta,
+          },
+        };
+      });
     });
   }, []);
 
@@ -302,7 +327,17 @@ export default function App() {
     async (bytes: Uint8Array, meta: CustomIccMetadata) => {
       await saveCustomIccBytes(bytes);
       setCustomIccBytes(bytes);
-      showToast(`Profil ICC "${meta.description}" (${meta.colorSpace}) dimuat.`);
+      const extras = [
+        meta.mediaName ? `Media: ${meta.mediaName}` : null,
+        meta.resolutionLabel ? `Resolusi: ${meta.resolutionLabel}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      showToast(
+        extras
+          ? `Profil ICC "${meta.description}" (${meta.colorSpace}) dimuat — ${extras}.`
+          : `Profil ICC "${meta.description}" (${meta.colorSpace}) dimuat.`
+      );
     },
     [showToast]
   );

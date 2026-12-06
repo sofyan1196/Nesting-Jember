@@ -11,6 +11,7 @@ import {
   PRT_MAX_SAFE_BYTES,
   PRT_QUALITY_SPECS,
   resolvePrtMetrics,
+  resolvePrtQualitySpec,
 } from '../utils/prtEncoder';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 
@@ -44,26 +45,33 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
   onOpenColorCalibration,
 }) => {
   const isHosonPrt = exportSettings.format === 'hoson_prt';
-  const qualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
+  const iccMode = exportSettings.colorCalibration?.iccMode ?? 'built_in_srgb';
+  const isCustomIccActive = iccMode === 'custom_icc' && Boolean(customIccMeta);
+
+  const rawQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const qualityMode: PrtQualityMode =
+    rawQualityMode === 'icc_auto' && (!isCustomIccActive || !customIccMeta?.xDpi || !customIccMeta?.yDpi)
+      ? '720x2400_8p'
+      : rawQualityMode;
   const colorCorrection = exportSettings.prtColorCorrection ?? 'use_icc';
   const ditherMode = exportSettings.prtDitherMode ?? 'stochastic_fs';
   const smoothGradients = Boolean(exportSettings.prtSmoothGradients);
 
-  const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
-  const iccMode = exportSettings.colorCalibration?.iccMode ?? 'built_in_srgb';
-
   const outputProfileLabel =
     colorCorrection === 'none'
       ? 'Tanpa Profil (Raw CMYK)'
-      : iccMode === 'custom_icc' && customIccMeta
+      : isCustomIccActive && customIccMeta
         ? customIccMeta.fileName
         : iccMode === 'none'
           ? 'Built-in DTF CMYK (Tanpa ICC)'
           : 'Built-in sRGB → DTF CMYK';
 
   const iccDerivedMediaName =
-    iccMode === 'custom_icc' && customIccMeta
-      ? customIccMeta.description || customIccMeta.fileName.replace(/\.(icc|icm)$/i, '')
+    isCustomIccActive && customIccMeta
+      ? customIccMeta.mediaName ||
+        customIccMeta.description ||
+        customIccMeta.fileName.replace(/\.(icc|icm)$/i, '')
       : null;
 
   const activeMediaValue =
@@ -71,7 +79,20 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
       ? exportSettings.prtMediaName
       : iccDerivedMediaName || MEDIA_PRESETS[0];
 
-  const prtMetrics = resolvePrtMetrics(rollWidthCm, previewHeightCm, qualityMode);
+  const isMediaFollowingIcc =
+    Boolean(iccDerivedMediaName) &&
+    (!exportSettings.prtMediaName ||
+      exportSettings.prtMediaName === 'auto' ||
+      exportSettings.prtMediaName === iccDerivedMediaName);
+
+  const iccHasCustomResSpec =
+    isCustomIccActive &&
+    Boolean(customIccMeta?.xDpi && customIccMeta?.yDpi && customIccMeta?.qualityMode === 'icc_auto');
+  const isResolutionFollowingIcc =
+    isCustomIccActive &&
+    Boolean(customIccMeta?.qualityMode && qualityMode === customIccMeta.qualityMode);
+
+  const prtMetrics = resolvePrtMetrics(rollWidthCm, previewHeightCm, qualityMode, customIccMeta);
   const prtExceedsSafeLimit = prtMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES;
 
   const refDpi = exportSettings.dpi || 300;
@@ -174,7 +195,14 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
 
       {/* Row 3: Media */}
       <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-1.5 sm:gap-2">
-        <span className="sm:col-span-4 text-slate-400">Media</span>
+        <span className="sm:col-span-4 text-slate-400 flex items-center gap-1.5">
+          <span>Media</span>
+          {isMediaFollowingIcc && (
+            <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              Ikut ICC
+            </span>
+          )}
+        </span>
         <div className="sm:col-span-8">
           <select
             value={
@@ -183,11 +211,12 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
                 : MEDIA_PRESETS[0]
             }
             disabled={disabled}
-            onChange={(e) =>
+            onChange={(e) => {
+              const chosen = e.target.value;
               onUpdateExportSettings({
-                prtMediaName: e.target.value,
-              })
-            }
+                prtMediaName: chosen === iccDerivedMediaName ? 'auto' : chosen,
+              });
+            }}
             className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
           >
             {iccDerivedMediaName && (
@@ -204,7 +233,14 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
 
       {/* Row 4: Resolution & Pass */}
       <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-1.5 sm:gap-2">
-        <span className="sm:col-span-4 text-slate-400">Resolution (.PRT)</span>
+        <span className="sm:col-span-4 text-slate-400 flex items-center gap-1.5">
+          <span>Resolution (.PRT)</span>
+          {isResolutionFollowingIcc && (
+            <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              Ikut ICC
+            </span>
+          )}
+        </span>
         <div className="sm:col-span-8">
           <select
             value={qualityMode}
@@ -216,9 +252,15 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
             }
             className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
           >
+            {iccHasCustomResSpec && (
+              <option value="icc_auto">
+                {resolvePrtQualitySpec('icc_auto', customIccMeta).label}
+              </option>
+            )}
             {Object.values(PRT_QUALITY_SPECS).map((spec) => (
               <option key={spec.id} value={spec.id}>
                 {spec.label}
+                {isCustomIccActive && customIccMeta?.qualityMode === spec.id ? ' · dari ICC' : ''}
               </option>
             ))}
           </select>

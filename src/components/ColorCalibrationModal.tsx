@@ -24,7 +24,13 @@ import {
   normalizeColorCalibration,
 } from '../utils/colorCalibration';
 import { parseIccProfile } from '../utils/iccProfile';
-import { PRT_QUALITY_SPECS } from '../utils/prtEncoder';
+import { PRT_QUALITY_SPECS, resolvePrtQualitySpec } from '../utils/prtEncoder';
+
+const MEDIA_PRESETS = [
+  'PET Film DTF Standar (Hot Peel)',
+  'PET Film DTF Cold Peel',
+  'PET Film Glitter / Metallic',
+];
 
 interface ColorCalibrationModalProps {
   isOpen: boolean;
@@ -235,16 +241,16 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
         return;
       }
       await onUploadCustomIcc(bytes, parsed.meta);
-      const upperName = `${file.name} ${parsed.meta.description}`.toUpperCase();
-      const detectedPass: PrtQualityMode | undefined = upperName.includes('4PASS')
-        ? '720x1200_4p'
-        : upperName.includes('6PASS')
-          ? '720x1800_6p'
-          : upperName.includes('8PASS')
-            ? '720x2400_8p'
+      const detectedDpi: 150 | 300 | undefined =
+        parsed.meta.xDpi === 150 && parsed.meta.yDpi === 150
+          ? 150
+          : parsed.meta.xDpi && parsed.meta.xDpi >= 300
+            ? 300
             : undefined;
       onUpdateExportSettings({
-        ...(detectedPass ? { prtQualityMode: detectedPass } : {}),
+        prtMediaName: 'auto',
+        ...(parsed.meta.qualityMode ? { prtQualityMode: parsed.meta.qualityMode } : {}),
+        ...(detectedDpi ? { dpi: detectedDpi } : {}),
         colorCalibration: {
           ...cal,
           iccMode: 'custom_icc',
@@ -259,6 +265,35 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
   };
 
   const customMeta = cal.customIccMeta;
+  const isCustomIccActive = cal.iccMode === 'custom_icc' && Boolean(customMeta);
+  const iccDerivedMediaName =
+    isCustomIccActive && customMeta
+      ? customMeta.mediaName ||
+        customMeta.description ||
+        customMeta.fileName.replace(/\.(icc|icm)$/i, '')
+      : null;
+  const activeMediaValue =
+    exportSettings.prtMediaName && exportSettings.prtMediaName !== 'auto'
+      ? exportSettings.prtMediaName
+      : iccDerivedMediaName || MEDIA_PRESETS[0];
+  const isMediaFollowingIcc =
+    Boolean(iccDerivedMediaName) &&
+    (!exportSettings.prtMediaName ||
+      exportSettings.prtMediaName === 'auto' ||
+      exportSettings.prtMediaName === iccDerivedMediaName);
+
+  const rawQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const activeQualityMode: PrtQualityMode =
+    rawQualityMode === 'icc_auto' && (!isCustomIccActive || !customMeta?.xDpi || !customMeta?.yDpi)
+      ? '720x2400_8p'
+      : rawQualityMode;
+  const iccHasCustomResSpec =
+    isCustomIccActive &&
+    Boolean(customMeta?.xDpi && customMeta?.yDpi && customMeta?.qualityMode === 'icc_auto');
+  const isResolutionFollowingIcc =
+    isCustomIccActive &&
+    Boolean(customMeta?.qualityMode && activeQualityMode === customMeta.qualityMode);
+
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const isTiffRgb = exportSettings.format === 'tiff_rgb_w1';
   const isTiffCmyk = exportSettings.format === 'tiff_cmyk_w1';
@@ -399,7 +434,22 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                     type="radio"
                     name="iccMode"
                     checked={cal.iccMode === 'custom_icc'}
-                    onChange={() => updateCal({ iccMode: 'custom_icc' })}
+                    onChange={() =>
+                      onUpdateExportSettings({
+                        ...(customMeta
+                          ? {
+                              prtMediaName: 'auto',
+                              ...(customMeta.qualityMode
+                                ? { prtQualityMode: customMeta.qualityMode }
+                                : {}),
+                            }
+                          : {}),
+                        colorCalibration: {
+                          ...cal,
+                          iccMode: 'custom_icc',
+                        },
+                      })
+                    }
                     className="accent-sky-500"
                   />
                   <span>Gunakan File .ICC / .ICM Printer &amp; RIP Sendiri</span>
@@ -440,9 +490,18 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                     type="button"
                     onClick={async () => {
                       await onRemoveCustomIcc();
-                      updateCal({
-                        iccMode: 'built_in_srgb',
-                        customIccMeta: null,
+                      onUpdateExportSettings({
+                        ...(exportSettings.prtMediaName === 'auto'
+                          ? { prtMediaName: undefined }
+                          : {}),
+                        ...(exportSettings.prtQualityMode === 'icc_auto'
+                          ? { prtQualityMode: '720x2400_8p' }
+                          : {}),
+                        colorCalibration: {
+                          ...cal,
+                          iccMode: 'built_in_srgb',
+                          customIccMeta: null,
+                        },
                       });
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded border border-[#34373D] text-slate-400 hover:text-red-300 transition-colors"
@@ -460,7 +519,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
               )}
 
               {customMeta && (
-                <div className="bg-[#141518] border border-[#2D3138] rounded p-2.5 space-y-1 text-[11px]">
+                <div className="bg-[#141518] border border-[#2D3138] rounded p-2.5 space-y-1.5 text-[11px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-emerald-300 flex items-center gap-1 truncate">
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -477,8 +536,22 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                   </div>
                   <p className="text-[10px] text-slate-400 font-mono-num">
                     {customMeta.fileName} · v{customMeta.version} ·{' '}
-                    {(customMeta.sizeBytes / 1024).toFixed(1)} KB (tersimpan otomatis)
+                    {(customMeta.sizeBytes / 1024).toFixed(1)} KB
                   </p>
+                  <div className="pt-1.5 border-t border-[#23262C] grid grid-cols-1 gap-1 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Media (dari ICC):</span>
+                      <span className="font-mono-num text-slate-200 truncate">
+                        {customMeta.mediaName || customMeta.description}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Resolusi (dari ICC):</span>
+                      <span className="font-mono-num text-sky-300 truncate">
+                        {customMeta.resolutionLabel || 'Ikut pilihan di bawah (tidak tertulis di ICC)'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -514,30 +587,83 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                 </div>
               )}
 
-              {/* Preset Pass & Resolusi .PRT (Hoson TT-HS4720-WV-Mini) */}
-              <div className="pt-2 border-t border-[#2A2D33] space-y-1.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-slate-200">Preset Pass &amp; Resolusi .PRT</span>
-                  <span className="font-mono-num text-[10px] text-sky-400">TT-HS4720-WV-Mini</span>
+              {/* Media & Resolusi .PRT (Otomatis ikut ICC saat di-upload, setara FlexiPRINT) */}
+              <div className="pt-2 border-t border-[#2A2D33] space-y-2.5">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-200 flex items-center gap-1.5">
+                      <span>Media Output</span>
+                      {isMediaFollowingIcc && (
+                        <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                          Ikut ICC
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-slate-400">FlexiPRINT RIP</span>
+                  </div>
+                  <select
+                    value={
+                      MEDIA_PRESETS.includes(activeMediaValue) ||
+                      activeMediaValue === iccDerivedMediaName
+                        ? activeMediaValue
+                        : MEDIA_PRESETS[0]
+                    }
+                    onChange={(e) => {
+                      const chosen = e.target.value;
+                      onUpdateExportSettings({
+                        prtMediaName: chosen === iccDerivedMediaName ? 'auto' : chosen,
+                      });
+                    }}
+                    className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+                  >
+                    {iccDerivedMediaName && (
+                      <option value={iccDerivedMediaName}>{iccDerivedMediaName} (dari ICC)</option>
+                    )}
+                    {MEDIA_PRESETS.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  value={exportSettings.prtQualityMode ?? '720x2400_8p'}
-                  onChange={(e) =>
-                    onUpdateExportSettings({
-                      prtQualityMode: e.target.value as PrtQualityMode,
-                    })
-                  }
-                  className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
-                >
-                  {Object.values(PRT_QUALITY_SPECS).map((spec) => (
-                    <option key={spec.id} value={spec.id}>
-                      {spec.label}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[10px] text-slate-500">
-                  Digunakan saat mengekspor format <strong>.PRT Langsung Mesin</strong> (juga bisa diubah di menu Export).
-                </p>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-200 flex items-center gap-1.5">
+                      <span>Preset Pass &amp; Resolusi .PRT</span>
+                      {isResolutionFollowingIcc && (
+                        <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                          Ikut ICC
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono-num text-[10px] text-sky-400">TT-HS4720-WV-Mini</span>
+                  </div>
+                  <select
+                    value={activeQualityMode}
+                    onChange={(e) =>
+                      onUpdateExportSettings({
+                        prtQualityMode: e.target.value as PrtQualityMode,
+                      })
+                    }
+                    className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+                  >
+                    {iccHasCustomResSpec && (
+                      <option value="icc_auto">
+                        {resolvePrtQualitySpec('icc_auto', customMeta).label}
+                      </option>
+                    )}
+                    {Object.values(PRT_QUALITY_SPECS).map((spec) => (
+                      <option key={spec.id} value={spec.id}>
+                        {spec.label}
+                        {isCustomIccActive && customMeta?.qualityMode === spec.id ? ' · dari ICC' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-slate-500">
+                    Media &amp; resolusi otomatis mengikuti profil ICC saat di-upload (bisa disesuaikan manual jika perlu).
+                  </p>
+                </div>
               </div>
 
               <p className="text-[10px] text-slate-500 leading-relaxed">

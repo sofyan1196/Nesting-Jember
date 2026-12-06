@@ -1,5 +1,6 @@
 import type {
   ColorCalibrationConfig,
+  CustomIccMetadata,
   PrtDitherMode,
   PrtQualityMode,
 } from '../types/dtf';
@@ -22,29 +23,95 @@ export interface PrtQualitySpec {
   label: string;
 }
 
-export const PRT_QUALITY_SPECS: Record<PrtQualityMode, PrtQualitySpec> = {
-  '720x2400_8p': {
-    id: '720x2400_8p',
-    xDpi: 720,
-    yDpi: 2400,
-    passes: 8,
-    label: 'V720×2400 8Pass DPI (Kualitas Tinggi · FlexiPRINT)',
+export const PRT_QUALITY_SPECS: Record<Exclude<PrtQualityMode, 'icc_auto'>, PrtQualitySpec> = {
+  '360x1200_2p': {
+    id: '360x1200_2p',
+    xDpi: 360,
+    yDpi: 1200,
+    passes: 2,
+    label: 'V360×1200 2Pass',
   },
-  '720x1800_6p': {
-    id: '720x1800_6p',
-    xDpi: 720,
+  '360x1800_3p': {
+    id: '360x1800_3p',
+    xDpi: 360,
     yDpi: 1800,
-    passes: 6,
-    label: 'V720×1800 6Pass DPI (Produksi Seimbang)',
+    passes: 3,
+    label: 'V360×1800 3Pass',
+  },
+  '360x2400_4p': {
+    id: '360x2400_4p',
+    xDpi: 360,
+    yDpi: 2400,
+    passes: 4,
+    label: 'V360×2400 4Pass',
+  },
+  '720x600_2p': {
+    id: '720x600_2p',
+    xDpi: 720,
+    yDpi: 600,
+    passes: 2,
+    label: 'V720×600 2Pass',
   },
   '720x1200_4p': {
     id: '720x1200_4p',
     xDpi: 720,
     yDpi: 1200,
     passes: 4,
-    label: 'V720×1200 4Pass DPI (Cepat & File Ringan)',
+    label: 'V720×1200 4Pass (Cepat & Ringan)',
+  },
+  '720x1800_6p': {
+    id: '720x1800_6p',
+    xDpi: 720,
+    yDpi: 1800,
+    passes: 6,
+    label: 'V720×1800 6Pass (Produksi Seimbang)',
+  },
+  '720x2400_8p': {
+    id: '720x2400_8p',
+    xDpi: 720,
+    yDpi: 2400,
+    passes: 8,
+    label: 'V720×2400 8Pass (Kualitas Tinggi · FlexiPRINT)',
+  },
+  '720x3600_12p': {
+    id: '720x3600_12p',
+    xDpi: 720,
+    yDpi: 3600,
+    passes: 12,
+    label: 'V720×3600 12Pass (Ultra Halus)',
+  },
+  '360x600_1p': {
+    id: '360x600_1p',
+    xDpi: 360,
+    yDpi: 600,
+    passes: 1,
+    label: 'V360×600 1Pass (Draft)',
   },
 };
+
+export function resolvePrtQualitySpec(
+  qualityMode: PrtQualityMode = '720x2400_8p',
+  customIccMeta?: CustomIccMetadata | null
+): PrtQualitySpec {
+  if (qualityMode === 'icc_auto' && customIccMeta?.xDpi && customIccMeta?.yDpi) {
+    const xDpi = customIccMeta.xDpi;
+    const yDpi = customIccMeta.yDpi;
+    const passes =
+      customIccMeta.passes ??
+      (yDpi >= 3600 ? 12 : yDpi >= 2400 ? 8 : yDpi >= 1800 ? 6 : yDpi >= 1200 ? 4 : 2);
+    return {
+      id: 'icc_auto',
+      xDpi,
+      yDpi,
+      passes,
+      label: `V${xDpi}×${yDpi} ${passes}Pass (dari ICC)`,
+    };
+  }
+  if (qualityMode !== 'icc_auto' && PRT_QUALITY_SPECS[qualityMode]) {
+    return PRT_QUALITY_SPECS[qualityMode];
+  }
+  return PRT_QUALITY_SPECS['720x2400_8p'];
+}
 
 export const PRT_MAX_SAFE_BYTES = 1_850_000_000; // ~1.85 GB safe browser/Electron Blob ceiling
 
@@ -62,9 +129,10 @@ export interface PrtSheetMetrics {
 export function resolvePrtMetrics(
   widthCm: number,
   sheetHeightCm: number,
-  qualityMode: PrtQualityMode = '720x2400_8p'
+  qualityMode: PrtQualityMode = '720x2400_8p',
+  customIccMeta?: CustomIccMetadata | null
 ): PrtSheetMetrics {
-  const spec = PRT_QUALITY_SPECS[qualityMode] ?? PRT_QUALITY_SPECS['720x2400_8p'];
+  const spec = resolvePrtQualitySpec(qualityMode, customIccMeta);
   const widthPx = Math.max(1, Math.round((widthCm / 2.54) * spec.xDpi));
   const heightPx = Math.max(1, Math.round((sheetHeightCm / 2.54) * spec.yDpi));
   const bytesPerLine = Math.ceil((widthPx * 2) / 32) * 4;
@@ -84,6 +152,19 @@ export function resolvePrtMetrics(
   };
 }
 
+export interface PrtColorBarBlock {
+  startX: number;
+  endX: number;
+  kind: 'C' | 'M' | 'Y' | 'K' | 'W';
+}
+
+export interface PrtColorBarOverlay {
+  barTop720: number;
+  barBottom720: number;
+  blocks: PrtColorBarBlock[];
+  whiteVal: number;
+}
+
 export interface PrtEncodeOptions {
   widthPx: number;
   heightPx: number;
@@ -95,6 +176,7 @@ export interface PrtEncodeOptions {
   smoothGradients?: boolean;
   colorCalibration?: ColorCalibrationConfig;
   iccLut?: BakedRgbToCmykLut | null;
+  colorBarOverlay?: PrtColorBarOverlay | null;
 }
 
 /**
@@ -102,8 +184,8 @@ export interface PrtEncodeOptions {
  * Verified byte-for-byte against FlexiPRINT .prt output:
  * - 48-byte LE Header (magic 0x00005555, xDpi, yDpi, bytesPerLine, height, width, 0, 5ch, 2bpp, passes, 0, 0)
  * - Line-interleaved 5 channels in exact order: K, C, M, Y, W (Spot_White)
- * - 2-bit MSB-first variable-dot packing (00, 01, 10, 11 -> 0%, 33%, 67%, 100%)
- * - Serpentine Floyd-Steinberg stochastic error diffusion with transparent-edge dot gating.
+ * - 2-bit MSB-first variable-dot packing (00, 01, 10, 11 -> 0%, 24%, 54%, 100% calibrated Epson VSD drops)
+ * - Serpentine Floyd-Steinberg stochastic error diffusion with zero-bias de-worming and solid lock.
  */
 export class StreamingPrtBuilder {
   private readonly opts: PrtEncodeOptions;
@@ -199,6 +281,8 @@ export class StreamingPrtBuilder {
   /**
    * Converts a 720x720 DPI continuous-tone RGBA + Spot_White strip into `rowsOut`
    * 2-bit halftoned scanlines at `yDpi` (`1200`/`1800`/`2400`), packing `K, C, M, Y, W`.
+   * When `flipVertical` is true, output scanlines are emitted bottom-to-top
+   * (leading edge first, matching Hosonsoft PrintExp .PRT roll orientation).
    */
   appendStripFrom720(
     rgba720: Uint8ClampedArray,
@@ -206,7 +290,8 @@ export class StreamingPrtBuilder {
     rows720: number,
     y720Start: number,
     yOutStart: number,
-    rowsOut: number
+    rowsOut: number,
+    flipVertical = false
   ): void {
     const w = this.opts.widthPx;
     const bpl = this.bytesPerLine;
@@ -219,9 +304,10 @@ export class StreamingPrtBuilder {
     const iccSample = iccLut
       ? (r: number, g: number, b: number) => sampleBakedRgbToCmykLut(iccLut, r, g, b)
       : null;
-    const smoothStrength =
-      (this.opts.smoothGradients ? 3.5 : 0) +
-      (this.opts.ditherMode === 'smooth_stochastic' ? 2.5 : 0);
+    const jitterAmp =
+      (this.opts.smoothGradients ? 6.5 : 0) +
+      (this.opts.ditherMode === 'smooth_stochastic' ? 5.5 : 3.5);
+    const cb = this.opts.colorBarOverlay ?? null;
 
     // Step 1: Precompute continuous-tone [K, C, M, Y, W] per 720-DPI source row once
     const srcKCMYW = new Uint8Array(rows720 * w * 5);
@@ -230,8 +316,45 @@ export class StreamingPrtBuilder {
     const rowMaxX = new Int32Array(rows720).fill(-1);
 
     for (let r720 = 0; r720 < rows720; r720++) {
+      const globalY720 = y720Start + r720;
       const srcPxBase = r720 * w;
       const dstBase = srcPxBase * 5;
+
+      // Pure single-channel override for CMYK-W nozzle purge Color Bar (zero cross-channel noise)
+      if (cb && globalY720 >= cb.barTop720 && globalY720 < cb.barBottom720) {
+        let minX = w;
+        let maxX = -1;
+        let anyInk = 0;
+        for (const blk of cb.blocks) {
+          const chIdx =
+            blk.kind === 'K'
+              ? 0
+              : blk.kind === 'C'
+                ? 1
+                : blk.kind === 'M'
+                  ? 2
+                  : blk.kind === 'Y'
+                    ? 3
+                    : 4;
+          const fillVal = blk.kind === 'W' ? cb.whiteVal : 255;
+          if (fillVal === 0) continue;
+          const x0 = Math.max(0, blk.startX);
+          const x1 = Math.min(w, blk.endX);
+          for (let x = x0; x < x1; x++) {
+            srcKCMYW[dstBase + x * 5 + chIdx] = fillVal;
+          }
+          if (x0 < x1) {
+            anyInk = 1;
+            if (x0 < minX) minX = x0;
+            if (x1 - 1 > maxX) maxX = x1 - 1;
+          }
+        }
+        rowHasInk[r720] = anyInk;
+        rowMinX[r720] = minX;
+        rowMaxX[r720] = maxX;
+        continue;
+      }
+
       let anyInk = 0;
       let minX = w;
       let maxX = -1;
@@ -261,16 +384,20 @@ export class StreamingPrtBuilder {
                 : rgbToDtfCmyk(rr, gg, bb);
 
           if (a === 255) {
-            srcKCMYW[dIdx] = k;
-            srcKCMYW[dIdx + 1] = c;
-            srcKCMYW[dIdx + 2] = m;
-            srcKCMYW[dIdx + 3] = y;
+            srcKCMYW[dIdx] = k <= 4 ? 0 : k >= 246 ? 255 : k;
+            srcKCMYW[dIdx + 1] = c <= 4 ? 0 : c >= 246 ? 255 : c;
+            srcKCMYW[dIdx + 2] = m <= 4 ? 0 : m >= 246 ? 255 : m;
+            srcKCMYW[dIdx + 3] = y <= 4 ? 0 : y >= 246 ? 255 : y;
           } else {
             const alphaScale = a / 255;
-            srcKCMYW[dIdx] = Math.round(k * alphaScale);
-            srcKCMYW[dIdx + 1] = Math.round(c * alphaScale);
-            srcKCMYW[dIdx + 2] = Math.round(m * alphaScale);
-            srcKCMYW[dIdx + 3] = Math.round(y * alphaScale);
+            const kA = Math.round(k * alphaScale);
+            const cA = Math.round(c * alphaScale);
+            const mA = Math.round(m * alphaScale);
+            const yA = Math.round(y * alphaScale);
+            srcKCMYW[dIdx] = kA <= 4 ? 0 : kA;
+            srcKCMYW[dIdx + 1] = cA <= 4 ? 0 : cA;
+            srcKCMYW[dIdx + 2] = mA <= 4 ? 0 : mA;
+            srcKCMYW[dIdx + 3] = yA <= 4 ? 0 : yA;
           }
         }
         srcKCMYW[dIdx + 4] = whiteVal;
@@ -286,15 +413,25 @@ export class StreamingPrtBuilder {
     }
 
     // Step 2: Emit `rowsOut` scanlines at `yDpi` with Serpentine 2-bit Floyd-Steinberg
+    // Calibrated Epson 4720 / I3200 physical drop density levels [0, ~24%, ~54%, 100%]
+    const DOT_LEVEL_1 = 62;
+    const DOT_LEVEL_2 = 138;
+    const DOT_LEVEL_3 = 255;
+    const THRESH_1 = 31;
+    const THRESH_2 = 100;
+    const THRESH_3 = 196.5;
+
     const cOff = bpl;
     const mOff = bpl * 2;
     const yOff = bpl * 3;
     const wOff = bpl * 4;
     const chOffsets = [0, cOff, mOff, yOff, wOff];
 
+    const totalOutH = this.opts.heightPx;
     for (let localOut = 0; localOut < rowsOut; localOut++) {
       const globalYOut = yOutStart + localOut;
-      const mapped720 = Math.floor((globalYOut * xDpi) / yDpi) - y720Start;
+      const sampleYOut = flipVertical ? totalOutH - 1 - globalYOut : globalYOut;
+      const mapped720 = Math.floor((sampleYOut * xDpi) / yDpi) - y720Start;
       const r720 = mapped720 < 0 ? 0 : mapped720 >= rows720 ? rows720 - 1 : mapped720;
 
       const rowSlice = this.allocateRowSlice();
@@ -323,31 +460,58 @@ export class StreamingPrtBuilder {
         const ec = this.errCurr[ch];
         const en = this.errNext[ch];
         const chByteBase = chOffsets[ch];
+        const minInkVal = ch < 4 ? 4 : 0;
 
         if (scanLeftToRight) {
           for (let x = activeStart; x <= activeEnd; x++) {
             const val = srcKCMYW[srcRowOff + x * 5 + ch];
             const errIdx = x + 1;
-            if (val === 0) {
+            if (val <= minInkVal) {
+              ec[errIdx] = 0;
+              continue;
+            }
+
+            if (val >= 244) {
+              const shift = (3 - (x & 3)) << 1;
+              rowSlice[chByteBase + (x >> 2)] |= 3 << shift;
               ec[errIdx] = 0;
               continue;
             }
 
             let target = val + ec[errIdx];
-            if (smoothStrength > 0 && val >= 8 && val <= 247) {
-              const h = (((x * 73856093) ^ (globalYOut * 19349663) ^ (ch * 83492791)) >>> 0) & 1023;
-              target += ((h / 1023) - 0.5) * 2 * smoothStrength;
-            }
             if (target < 0) target = 0;
             else if (target > 255) target = 255;
 
-            const dot = target < 42.5 ? 0 : target < 127.5 ? 1 : target < 212.5 ? 2 : 3;
+            let j = 0;
+            if (val >= 10 && val <= 243) {
+              const h =
+                (Math.imul(x, 73856093) ^ Math.imul(globalYOut, 19349663) ^ Math.imul(ch, 83492791)) >>>
+                22;
+              j = ((h / 1023) - 0.5) * 2 * jitterAmp;
+            }
+
+            let dot: number;
+            let dotLevel: number;
+            if (target < THRESH_1 + j) {
+              dot = 0;
+              dotLevel = 0;
+            } else if (target < THRESH_2 + j) {
+              dot = 1;
+              dotLevel = DOT_LEVEL_1;
+            } else if (target < THRESH_3 + j) {
+              dot = 2;
+              dotLevel = DOT_LEVEL_2;
+            } else {
+              dot = 3;
+              dotLevel = DOT_LEVEL_3;
+            }
+
             if (dot !== 0) {
               const shift = (3 - (x & 3)) << 1;
               rowSlice[chByteBase + (x >> 2)] |= dot << shift;
             }
 
-            const qErr = target - dot * 85;
+            const qErr = target - dotLevel;
             ec[errIdx + 1] += qErr * 0.4375; // 7/16
             en[errIdx - 1] += qErr * 0.1875; // 3/16
             en[errIdx] += qErr * 0.3125;     // 5/16
@@ -357,26 +521,52 @@ export class StreamingPrtBuilder {
           for (let x = activeEnd; x >= activeStart; x--) {
             const val = srcKCMYW[srcRowOff + x * 5 + ch];
             const errIdx = x + 1;
-            if (val === 0) {
+            if (val <= minInkVal) {
+              ec[errIdx] = 0;
+              continue;
+            }
+
+            if (val >= 244) {
+              const shift = (3 - (x & 3)) << 1;
+              rowSlice[chByteBase + (x >> 2)] |= 3 << shift;
               ec[errIdx] = 0;
               continue;
             }
 
             let target = val + ec[errIdx];
-            if (smoothStrength > 0 && val >= 8 && val <= 247) {
-              const h = (((x * 73856093) ^ (globalYOut * 19349663) ^ (ch * 83492791)) >>> 0) & 1023;
-              target += ((h / 1023) - 0.5) * 2 * smoothStrength;
-            }
             if (target < 0) target = 0;
             else if (target > 255) target = 255;
 
-            const dot = target < 42.5 ? 0 : target < 127.5 ? 1 : target < 212.5 ? 2 : 3;
+            let j = 0;
+            if (val >= 10 && val <= 243) {
+              const h =
+                (Math.imul(x, 73856093) ^ Math.imul(globalYOut, 19349663) ^ Math.imul(ch, 83492791)) >>>
+                22;
+              j = ((h / 1023) - 0.5) * 2 * jitterAmp;
+            }
+
+            let dot: number;
+            let dotLevel: number;
+            if (target < THRESH_1 + j) {
+              dot = 0;
+              dotLevel = 0;
+            } else if (target < THRESH_2 + j) {
+              dot = 1;
+              dotLevel = DOT_LEVEL_1;
+            } else if (target < THRESH_3 + j) {
+              dot = 2;
+              dotLevel = DOT_LEVEL_2;
+            } else {
+              dot = 3;
+              dotLevel = DOT_LEVEL_3;
+            }
+
             if (dot !== 0) {
               const shift = (3 - (x & 3)) << 1;
               rowSlice[chByteBase + (x >> 2)] |= dot << shift;
             }
 
-            const qErr = target - dot * 85;
+            const qErr = target - dotLevel;
             ec[errIdx - 1] += qErr * 0.4375; // 7/16
             en[errIdx + 1] += qErr * 0.1875; // 3/16
             en[errIdx] += qErr * 0.3125;     // 5/16

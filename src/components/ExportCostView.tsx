@@ -117,8 +117,9 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
 
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
   const prtMetrics = isHosonPrt
-    ? resolvePrtMetrics(roll.widthCm, metrics.activeSheetHeightCm, prtQualityMode)
+    ? resolvePrtMetrics(roll.widthCm, metrics.activeSheetHeightCm, prtQualityMode, customIccMeta)
     : null;
   const estWidthPx = prtMetrics
     ? prtMetrics.widthPx
