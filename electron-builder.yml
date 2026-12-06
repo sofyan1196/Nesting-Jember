@@ -9,6 +9,7 @@ files:
   - public/pwa-512x512.png
   - package.json
 asar: true
+publish: null
 win:
   icon: public/pwa-512x512.png
   target:

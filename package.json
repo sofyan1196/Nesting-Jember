@@ -11,7 +11,7 @@
     "build": "vite build",
     "build:electron": "vite build --base=./",
     "electron:start": "electron .",
-    "dist:win": "npm run build:electron && electron-builder --win --config electron-builder.yml",
+    "dist:win": "npm run build:electron && electron-builder --win --config electron-builder.yml --publish never",
     "preview": "vite preview",
     "clean": "rm -rf dist release server.js",
     "lint": "tsc --noEmit"
