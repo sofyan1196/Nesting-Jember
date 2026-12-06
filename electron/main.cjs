@@ -186,6 +186,36 @@ ipcMain.handle('nestprint:write-file', async (_event, payload) => {
   return { ok: true, filePath: targetPath };
 });
 
+ipcMain.handle('nestprint:save-project-file', async (_event, payload) => {
+  const { defaultFilename, content } = payload || {};
+  const rawName = path
+    .basename(String(defaultFilename || 'proyek.nestprint'))
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .trim();
+  const safeName = rawName && rawName !== '.' && rawName !== '..' ? rawName : 'proyek.nestprint';
+
+  const result = await dialog.showSaveDialog(mainWindow || undefined, {
+    title: 'Simpan File Proyek NestPrint (.nestprint)',
+    buttonLabel: 'Simpan Proyek',
+    defaultPath: safeName,
+    filters: [
+      { name: 'Proyek NestPrint Studio', extensions: ['nestprint'] },
+      { name: 'JSON', extensions: ['json'] },
+    ],
+  });
+
+  if (result.canceled || !result.filePath) {
+    return { canceled: true, filePath: null, name: null };
+  }
+
+  await fs.promises.writeFile(result.filePath, String(content || ''), 'utf8');
+  return {
+    canceled: false,
+    filePath: result.filePath,
+    name: path.basename(result.filePath),
+  };
+});
+
 app.whenReady().then(() => {
   loadAuthorizedDirs();
   createWindow();

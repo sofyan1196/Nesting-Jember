@@ -164,8 +164,9 @@ interface ContourMask {
   heightCm: number;
   /** Tight ink occupancy cells */
   inkCells: Uint8Array;
-  /** Sampled ink cell indices sorted to fail fast on collision */
-  checkOrder: Int32Array;
+  /** Pre-split dx/dy offsets sorted to fail fast on collision without modulo/div */
+  checkDx: Int16Array;
+  checkDy: Int16Array;
 }
 
 function buildBaseAssetOccupancy(
@@ -240,35 +241,64 @@ function rotateGridMask(
   return { data: out, w: outW, h: outH };
 }
 
-function buildCheckOrder(mask: Uint8Array, w: number, h: number): Int32Array {
-  const occupied: number[] = [];
-  for (let i = 0; i < w * h; i++) {
-    if (mask[i]) occupied.push(i);
+function buildCheckOffsets(
+  mask: Uint8Array,
+  w: number,
+  h: number
+): { checkDx: Int16Array; checkDy: Int16Array } {
+  const occupiedX: number[] = [];
+  const occupiedY: number[] = [];
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      if (mask[rowOff + x]) {
+        occupiedX.push(x);
+        occupiedY.push(y);
+      }
+    }
   }
+  const len = occupiedX.length;
+  const checkDx = new Int16Array(len);
+  const checkDy = new Int16Array(len);
   // Interleave perimeter + interior indices so collisions abort in O(1) checks
-  const ordered: number[] = [];
   let left = 0;
-  let right = occupied.length - 1;
+  let right = len - 1;
+  let idx = 0;
   let toggle = false;
   while (left <= right) {
-    ordered.push(toggle ? occupied[right--] : occupied[left++]);
+    const pick = toggle ? right-- : left++;
+    checkDx[idx] = occupiedX[pick];
+    checkDy[idx] = occupiedY[pick];
+    idx++;
     toggle = !toggle;
   }
-  return new Int32Array(ordered);
+  return { checkDx, checkDy };
 }
+
+const contourVariantCache = new WeakMap<HTMLCanvasElement, Map<string, ContourMask[]>>();
 
 function getAssetContourVariants(
   asset: DesignAsset,
   allow4Way: boolean
 ): ContourMask[] {
+  let byKey = contourVariantCache.get(asset.canvas);
+  if (!byKey) {
+    byKey = new Map();
+    contourVariantCache.set(asset.canvas, byKey);
+  }
+  const key = `${asset.widthCm}_${asset.heightCm}_${allow4Way ? 1 : 0}`;
+  const cached = byKey.get(key);
+  if (cached) return cached;
+
   const wCells = Math.max(1, Math.ceil(asset.widthCm / CONTOUR_CELL_CM));
   const hCells = Math.max(1, Math.ceil(asset.heightCm / CONTOUR_CELL_CM));
   const base = buildBaseAssetOccupancy(asset, wCells, hCells);
 
   const degrees: RotationDeg[] = allow4Way ? [0, 90, 180, 270] : [0];
-  return degrees.map((deg) => {
+  const variants = degrees.map((deg) => {
     const rot = rotateGridMask(base, wCells, hCells, deg);
     const isSwapped = deg === 90 || deg === 270;
+    const { checkDx, checkDy } = buildCheckOffsets(rot.data, rot.w, rot.h);
     return {
       deg,
       wCells: rot.w,
@@ -276,9 +306,13 @@ function getAssetContourVariants(
       widthCm: Number((isSwapped ? asset.heightCm : asset.widthCm).toFixed(2)),
       heightCm: Number((isSwapped ? asset.widthCm : asset.heightCm).toFixed(2)),
       inkCells: rot.data,
-      checkOrder: buildCheckOrder(rot.data, rot.w, rot.h),
+      checkDx,
+      checkDy,
     };
   });
+
+  byKey.set(key, variants);
+  return variants;
 }
 
 class ContourBin {
@@ -302,16 +336,14 @@ class ContourBin {
     if (gx + mask.wCells > this.wCells || gy + mask.hCells > this.hCells) {
       return false;
     }
-    const order = mask.checkOrder;
-    const mw = mask.wCells;
+    const dxArr = mask.checkDx;
+    const dyArr = mask.checkDy;
     const gw = this.wCells;
     const blocked = this.blocked;
+    const len = dxArr.length;
 
-    for (let i = 0; i < order.length; i++) {
-      const idx = order[i];
-      const lx = idx % mw;
-      const ly = (idx / mw) | 0;
-      if (blocked[(gy + ly) * gw + (gx + lx)]) {
+    for (let i = 0; i < len; i++) {
+      if (blocked[(gy + dyArr[i]) * gw + (gx + dxArr[i])]) {
         return false;
       }
     }
@@ -351,10 +383,40 @@ class ContourBin {
     const gh = this.hCells;
 
     for (let ly = 0; ly < mh; ly++) {
+      const inkRow = ly * mw;
+      const cy = gy + ly;
       for (let lx = 0; lx < mw; lx++) {
-        if (!ink[ly * mw + lx]) continue;
+        const pInk = inkRow + lx;
+        if (!ink[pInk]) continue;
         const cx = gx + lx;
-        const cy = gy + ly;
+
+        // Interior ink cells (surrounded by 8 ink neighbors) are already covered by boundary halos
+        if (
+          r > 0 &&
+          lx > 0 &&
+          lx < mw - 1 &&
+          ly > 0 &&
+          ly < mh - 1 &&
+          ink[pInk - 1] &&
+          ink[pInk + 1] &&
+          ink[pInk - mw] &&
+          ink[pInk + mw] &&
+          ink[pInk - mw - 1] &&
+          ink[pInk - mw + 1] &&
+          ink[pInk + mw - 1] &&
+          ink[pInk + mw + 1]
+        ) {
+          if (cy >= 0 && cy < gh && cx >= 0 && cx < gw) {
+            const p = cy * gw + cx;
+            if (!this.blocked[p]) {
+              this.blocked[p] = 1;
+              this.rowBlockedCount[cy]++;
+            }
+            if (cy + 1 > this.maxUsedRow) this.maxUsedRow = cy + 1;
+          }
+          continue;
+        }
+
         const x0 = Math.max(0, cx - r);
         const x1 = Math.min(gw - 1, cx + r);
         const y0 = Math.max(0, cy - r);

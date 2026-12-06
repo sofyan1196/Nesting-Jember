@@ -7,6 +7,20 @@ export interface TrimBounds {
   hasPadding: boolean;
 }
 
+let cachedWebpSupport: boolean | null = null;
+function supportsWebpDataUrl(): boolean {
+  if (cachedWebpSupport !== null) return cachedWebpSupport;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 2;
+    c.height = 2;
+    cachedWebpSupport = c.toDataURL('image/webp').startsWith('data:image/webp');
+  } catch {
+    cachedWebpSupport = false;
+  }
+  return cachedWebpSupport;
+}
+
 export function makeThumbUrl(canvas: HTMLCanvasElement, maxThumb = 220): string {
   const scale = Math.min(1, maxThumb / Math.max(1, Math.max(canvas.width, canvas.height)));
   const thumb = document.createElement('canvas');
@@ -16,7 +30,9 @@ export function makeThumbUrl(canvas: HTMLCanvasElement, maxThumb = 220): string 
   if (ctx) {
     ctx.drawImage(canvas, 0, 0, thumb.width, thumb.height);
   }
-  return thumb.toDataURL('image/png');
+  return supportsWebpDataUrl()
+    ? thumb.toDataURL('image/webp', 0.88)
+    : thumb.toDataURL('image/png');
 }
 
 export function computeTrimBounds(

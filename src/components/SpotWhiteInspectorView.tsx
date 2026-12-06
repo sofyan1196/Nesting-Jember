@@ -52,39 +52,77 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
   const activeAsset =
     assets.find((a) => a.id === selectedAssetId) || assets[0] || null;
 
+  const cachedWorkRef = useRef<{
+    assetCanvas: HTMLCanvasElement;
+    widthCm: number;
+    heightCm: number;
+    workCanvas: HTMLCanvasElement;
+    effectiveDpi: number;
+  } | null>(null);
+
   useEffect(() => {
     if (!activeAsset || !canvasRef.current) return;
 
-    // Create bounded working preview canvas (max 900px) scaled accurately to physical cm @ 300 DPI ratio
-    const targetPreviewDpi = 150;
-    const maxDim = 900;
-    const desiredW = Math.round((activeAsset.widthCm / 2.54) * targetPreviewDpi);
-    const desiredH = Math.round((activeAsset.heightCm / 2.54) * targetPreviewDpi);
-    const scale = Math.min(1, maxDim / Math.max(1, Math.max(desiredW, desiredH)));
-    const w = Math.max(24, Math.round(desiredW * scale));
-    const h = Math.max(24, Math.round(desiredH * scale));
-    const effectiveDpi = targetPreviewDpi * scale;
+    let rafId: number | null = window.requestAnimationFrame(() => {
+      rafId = null;
+      if (!canvasRef.current) return;
 
-    const workCanvas = document.createElement('canvas');
-    workCanvas.width = w;
-    workCanvas.height = h;
-    const wCtx = workCanvas.getContext('2d');
-    if (wCtx) {
-      wCtx.imageSmoothingEnabled = true;
-      wCtx.imageSmoothingQuality = 'high';
-      wCtx.drawImage(activeAsset.canvas, 0, 0, w, h);
-    }
+      const prev = cachedWorkRef.current;
+      let workCanvas: HTMLCanvasElement;
+      let effectiveDpi: number;
 
-    const res = renderSpotInspectionCanvas(
-      workCanvas,
-      canvasRef.current,
-      spotConfig,
-      layerMode,
-      effectiveDpi,
-      exportDpi
-    );
-    setCanvasPixelWidth(w);
-    setStats(res);
+      if (
+        prev &&
+        prev.assetCanvas === activeAsset.canvas &&
+        prev.widthCm === activeAsset.widthCm &&
+        prev.heightCm === activeAsset.heightCm
+      ) {
+        workCanvas = prev.workCanvas;
+        effectiveDpi = prev.effectiveDpi;
+      } else {
+        // Bounded working preview canvas (max 680px) scaled accurately to physical cm @ 150 DPI ratio
+        const targetPreviewDpi = 150;
+        const maxDim = 680;
+        const desiredW = Math.round((activeAsset.widthCm / 2.54) * targetPreviewDpi);
+        const desiredH = Math.round((activeAsset.heightCm / 2.54) * targetPreviewDpi);
+        const scale = Math.min(1, maxDim / Math.max(1, Math.max(desiredW, desiredH)));
+        const w = Math.max(24, Math.round(desiredW * scale));
+        const h = Math.max(24, Math.round(desiredH * scale));
+        effectiveDpi = targetPreviewDpi * scale;
+
+        workCanvas = document.createElement('canvas');
+        workCanvas.width = w;
+        workCanvas.height = h;
+        const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+        if (wCtx) {
+          wCtx.imageSmoothingEnabled = true;
+          wCtx.imageSmoothingQuality = 'high';
+          wCtx.drawImage(activeAsset.canvas, 0, 0, w, h);
+        }
+        cachedWorkRef.current = {
+          assetCanvas: activeAsset.canvas,
+          widthCm: activeAsset.widthCm,
+          heightCm: activeAsset.heightCm,
+          workCanvas,
+          effectiveDpi,
+        };
+      }
+
+      const res = renderSpotInspectionCanvas(
+        workCanvas,
+        canvasRef.current,
+        spotConfig,
+        layerMode,
+        effectiveDpi,
+        exportDpi
+      );
+      setCanvasPixelWidth(workCanvas.width);
+      setStats(res);
+    });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [activeAsset, spotConfig, layerMode, exportDpi]);
 
   const chokePxAtExport = resolveChokePx(spotConfig, exportDpi);

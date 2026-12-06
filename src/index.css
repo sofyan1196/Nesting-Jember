@@ -39,35 +39,17 @@
   }
 }
 
-/* Transparency checkerboard for DTF film preview */
+/* Transparency checkerboard for DTF film preview (single-pass gradient for smooth scroll/drag) */
 .checkerboard-film {
   background-color: #202227;
-  background-image:
-    linear-gradient(45deg, #282b31 25%, transparent 25%),
-    linear-gradient(-45deg, #282b31 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #282b31 75%),
-    linear-gradient(-45deg, transparent 75%, #282b31 75%);
+  background-image: repeating-conic-gradient(#282b31 0 25%, #202227 0 50%);
   background-size: 16px 16px;
-  background-position:
-    0 0,
-    0 8px,
-    8px -8px,
-    -8px 0;
 }
 
 .checkerboard-sm {
   background-color: #1f2126;
-  background-image:
-    linear-gradient(45deg, #292c33 25%, transparent 25%),
-    linear-gradient(-45deg, #292c33 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #292c33 75%),
-    linear-gradient(-45deg, transparent 75%, #292c33 75%);
+  background-image: repeating-conic-gradient(#292c33 0 25%, #1f2126 0 50%);
   background-size: 10px 10px;
-  background-position:
-    0 0,
-    0 5px,
-    5px -5px,
-    -5px 0;
 }
 
 /* Subtle Illustrator-style studio scrollbars */

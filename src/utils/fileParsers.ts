@@ -21,15 +21,36 @@ function uid(prefix = 'asset'): string {
 }
 
 function detectTransparency(canvas: HTMLCanvasElement): boolean {
-  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w === 0 || h === 0) return false;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return false;
-  const step = Math.max(1, Math.floor(Math.min(canvas.width, canvas.height) / 64));
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  for (let y = 0; y < canvas.height; y += step) {
-    for (let x = 0; x < canvas.width; x += step) {
-      const a = data[(y * canvas.width + x) * 4 + 3];
-      if (a < 250) return true;
-    }
+
+  // Fast 1x1 corner check first (handles 99% of transparent DTF artwork instantaneously)
+  const corners = [
+    [0, 0],
+    [w - 1, 0],
+    [0, h - 1],
+    [w - 1, h - 1],
+  ];
+  for (const [cx, cy] of corners) {
+    if (ctx.getImageData(cx, cy, 1, 1).data[3] < 250) return true;
+  }
+
+  // Downsample to 64x64 instead of reading back dozens of MB from full-res bitmaps
+  const sampleSize = 64;
+  const sw = Math.min(sampleSize, w);
+  const sh = Math.min(sampleSize, h);
+  const scratch = document.createElement('canvas');
+  scratch.width = sw;
+  scratch.height = sh;
+  const sCtx = scratch.getContext('2d', { willReadFrequently: true });
+  if (!sCtx) return false;
+  sCtx.drawImage(canvas, 0, 0, sw, sh);
+  const data = sCtx.getImageData(0, 0, sw, sh).data;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 250) return true;
   }
   return false;
 }

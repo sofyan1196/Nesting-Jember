@@ -40,6 +40,10 @@ interface NestPrintDesktopBridge {
     filename: string,
     bytes: Uint8Array
   ) => Promise<{ ok: boolean; filePath: string }>;
+  saveProjectFile?: (
+    defaultFilename: string,
+    content: string
+  ) => Promise<{ canceled: boolean; filePath: string | null; name: string | null }>;
 }
 
 interface PickerWindow {
@@ -64,6 +68,22 @@ function getDesktopBridge(): NestPrintDesktopBridge | null {
 
 export function isElectronDesktop(): boolean {
   return getDesktopBridge() !== null;
+}
+
+export async function saveProjectFileViaDesktop(
+  defaultFilename: string,
+  content: string
+): Promise<{ handled: boolean; canceled?: boolean; savedName?: string }> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.saveProjectFile !== 'function') {
+    return { handled: false };
+  }
+  const res = await desktop.saveProjectFile(defaultFilename, content);
+  return {
+    handled: true,
+    canceled: res.canceled,
+    savedName: res.name || defaultFilename,
+  };
 }
 
 function createDesktopFolderHandle(dirPath: string, name: string): HotFolderDirectoryHandle {

@@ -230,6 +230,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                     <img
                       src={asset.previewUrl}
                       alt={asset.name}
+                      decoding="async"
                       className="max-w-full max-h-full object-contain"
                     />
                   </div>

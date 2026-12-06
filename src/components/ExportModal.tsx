@@ -697,6 +697,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <span className="text-slate-400">Densitas Tinta Putih:</span>
               <span className="font-mono-num">{spotConfig.whiteDensityPercent}%</span>
             </div>
+            {(exportSettings.format === 'tiff_cmyk_w1' ||
+              exportSettings.format === 'tiff_rgb_w1') && (
+              <p className="text-[10px] text-slate-400 pt-1 border-t border-[#2A2D33] leading-snug">
+                Catatan preview Windows: objek putih murni &amp; blok <strong>W</strong> ada di channel{' '}
+                <strong className="text-slate-200">{safeSpotName}</strong> (tidak tampil di thumbnail Explorer); buka di FlexiPRINT/RIP atau panel <em>Channels</em> Photoshop untuk melihatnya.
+              </p>
+            )}
           </div>
 
           {lowDpiWarnings.length > 0 && (

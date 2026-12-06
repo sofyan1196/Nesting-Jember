@@ -63,6 +63,164 @@ interface GangSheetCanvasProps {
   onExportSheet: (sheetIndex: number) => void;
 }
 
+const HorizontalRuler = React.memo<{
+  ticks: number[];
+  pxPerCm: number;
+  sheetPxW: number;
+  rollWidthCm: number;
+}>(({ ticks, pxPerCm, sheetPxW, rollWidthCm }) => (
+  <div
+    className="ml-7 h-6 bg-[#1C1E22] border-t border-l border-r border-[#34373D] relative overflow-hidden"
+    style={{ width: sheetPxW }}
+  >
+    {ticks.map((cm) => {
+      const left = cm * pxPerCm;
+      const isMajor = cm % 5 === 0;
+      return (
+        <div
+          key={cm}
+          className="absolute bottom-0 border-l border-slate-600/70"
+          style={{ left, height: isMajor ? 10 : 5 }}
+        >
+          {isMajor && cm < rollWidthCm - 1 && (
+            <span className="font-mono-num text-[9px] text-slate-400 absolute -top-3.5 left-1">
+              {cm}
+            </span>
+          )}
+        </div>
+      );
+    })}
+    <span className="font-mono-num text-[9px] text-slate-500 absolute right-1.5 top-0.5">
+      cm
+    </span>
+  </div>
+));
+
+const VerticalRuler = React.memo<{
+  ticks: number[];
+  pxPerCm: number;
+  sheetPxH: number;
+  sheetHeightCm: number;
+}>(({ ticks, pxPerCm, sheetPxH, sheetHeightCm }) => (
+  <div
+    className="w-7 bg-[#1C1E22] border-l border-b border-t border-[#34373D] relative overflow-hidden shrink-0"
+    style={{ height: sheetPxH }}
+  >
+    {ticks.map((cm) => {
+      const top = cm * pxPerCm;
+      const isMajor = cm % 5 === 0;
+      return (
+        <div
+          key={cm}
+          className="absolute right-0 border-t border-slate-600/70"
+          style={{ top, width: isMajor ? 10 : 5 }}
+        >
+          {isMajor && cm > 0 && cm < sheetHeightCm - 1 && (
+            <span className="font-mono-num text-[9px] text-slate-400 absolute right-3 -top-1.5">
+              {cm}
+            </span>
+          )}
+        </div>
+      );
+    })}
+  </div>
+));
+
+interface PlacedItemNodeProps {
+  item: PlacedItem;
+  asset: DesignAsset;
+  displayXCm: number;
+  displayYCm: number;
+  pxPerCm: number;
+  isSelected: boolean;
+  isLockedPanel: boolean;
+  isDragging: boolean;
+  showSpotOverlay: boolean;
+  onItemPointerDown: (e: React.PointerEvent, item: PlacedItem, isLocked: boolean) => void;
+}
+
+const PlacedItemNode = React.memo<PlacedItemNodeProps>(
+  ({
+    item,
+    asset,
+    displayXCm,
+    displayYCm,
+    pxPerCm,
+    isSelected,
+    isLockedPanel,
+    isDragging,
+    showSpotOverlay,
+    onItemPointerDown,
+  }) => {
+    const left = displayXCm * pxPerCm;
+    const top = displayYCm * pxPerCm;
+    const width = item.widthCm * pxPerCm;
+    const height = item.heightCm * pxPerCm;
+
+    const deg = item.rotationDeg || 0;
+    const imgStyle: React.CSSProperties =
+      deg === 90 || deg === 270
+        ? {
+            width: height,
+            height: width,
+            maxWidth: 'none',
+            transform: `rotate(${deg}deg)`,
+          }
+        : deg === 180
+          ? {
+              width: '100%',
+              height: '100%',
+              transform: 'rotate(180deg)',
+            }
+          : {
+              width: '100%',
+              height: '100%',
+            };
+
+    return (
+      <div
+        onPointerDown={(e) => onItemPointerDown(e, item, isLockedPanel)}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          transform: `translate3d(${left}px, ${top}px, 0)`,
+          width,
+          height,
+          willChange: isDragging ? 'transform' : undefined,
+        }}
+        className={`absolute top-0 left-0 group ${
+          isLockedPanel ? 'cursor-default' : 'cursor-move'
+        } ${
+          isSelected
+            ? isLockedPanel
+              ? 'ring-2 ring-amber-400 z-20'
+              : 'ring-2 ring-sky-400 z-20'
+            : isLockedPanel
+              ? 'hover:ring-1 hover:ring-amber-400/50 z-10'
+              : 'hover:ring-1 hover:ring-sky-400/60 z-10'
+        }`}
+      >
+        <div className="w-full h-full relative overflow-hidden flex items-center justify-center">
+          <img
+            src={asset.previewUrl}
+            alt={asset.name}
+            draggable={false}
+            decoding="async"
+            style={imgStyle}
+            className="object-fill pointer-events-none select-none"
+          />
+
+          {showSpotOverlay && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none border border-pink-400/70 bg-pink-500/20"
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
 export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   assets,
   placedItems,
@@ -125,7 +283,18 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     startClientY: number;
     origXCm: number;
     origYCm: number;
+    itemWidthCm: number;
+    itemHeightCm: number;
+    snapXs: number[];
+    snapYs: number[];
   } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    itemId: string;
+    xCm: number;
+    yCm: number;
+  } | null>(null);
+  const dragPreviewRef = useRef<{ itemId: string; xCm: number; yCm: number } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
@@ -253,9 +422,15 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     };
   }, [panState]);
 
-  // Item drag with one-time undo snapshot + soft margin/neighbor edge snapping
+  // Item drag with one-time undo snapshot, precomputed snap targets, rAF batching, and single commit on pointerup
   useEffect(() => {
     if (!dragState) return;
+
+    const minX = 0;
+    const minY = 0;
+    const maxX = Math.max(0, roll.widthCm - dragState.itemWidthCm);
+    const maxY = Math.max(0, sheetHeightCm - dragState.itemHeightCm);
+    const snapThresholdCm = 0.35;
 
     const handleMove = (e: PointerEvent) => {
       if (
@@ -268,46 +443,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
       const dxCm = (e.clientX - dragState.startClientX) / pxPerCm;
       const dyCm = (e.clientY - dragState.startClientY) / pxPerCm;
-      const item = placedItems.find((it) => it.id === dragState.itemId);
-      if (!item) return;
-
-      const minX = 0;
-      const minY = 0;
-      const maxX = Math.max(0, roll.widthCm - item.widthCm);
-      const maxY = Math.max(0, sheetHeightCm - item.heightCm);
 
       let nextX = Math.min(maxX, Math.max(minX, dragState.origXCm + dxCm));
       let nextY = Math.min(maxY, Math.max(minY, dragState.origYCm + dyCm));
 
       if (!e.shiftKey) {
-        const snapThresholdCm = 0.35;
-        const xCandidates = [
-          roll.marginCm,
-          Math.max(0, roll.widthCm - roll.marginCm - item.widthCm),
-        ];
-        const yCandidates = [
-          roll.marginCm,
-          Math.max(0, sheetHeightCm - roll.marginCm - item.heightCm),
-        ];
-
-        for (const other of placedItems) {
-          if (other.id === item.id || other.sheetIndex !== item.sheetIndex) continue;
-          xCandidates.push(
-            other.xCm,
-            other.xCm + other.widthCm + roll.gapCm,
-            other.xCm - roll.gapCm - item.widthCm,
-            other.xCm + other.widthCm - item.widthCm
-          );
-          yCandidates.push(
-            other.yCm,
-            other.yCm + other.heightCm + roll.gapCm,
-            other.yCm - roll.gapCm - item.heightCm,
-            other.yCm + other.heightCm - item.heightCm
-          );
-        }
-
         let bestXDist = snapThresholdCm;
-        for (const cx of xCandidates) {
+        for (let i = 0; i < dragState.snapXs.length; i++) {
+          const cx = dragState.snapXs[i];
           const dist = Math.abs(nextX - cx);
           if (dist < bestXDist) {
             bestXDist = dist;
@@ -316,7 +459,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         }
 
         let bestYDist = snapThresholdCm;
-        for (const cy of yCandidates) {
+        for (let i = 0; i < dragState.snapYs.length; i++) {
+          const cy = dragState.snapYs[i];
           const dist = Math.abs(nextY - cy);
           if (dist < bestYDist) {
             bestYDist = dist;
@@ -328,31 +472,114 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         nextY = Math.min(maxY, Math.max(minY, nextY));
       }
 
-      onMoveItem(dragState.itemId, Number(nextX.toFixed(2)), Number(nextY.toFixed(2)));
+      dragPreviewRef.current = {
+        itemId: dragState.itemId,
+        xCm: Number(nextX.toFixed(2)),
+        yCm: Number(nextY.toFixed(2)),
+      };
+
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          if (dragPreviewRef.current) {
+            setDragPreview(dragPreviewRef.current);
+          }
+        });
+      }
     };
 
     const handleUp = () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      const finalPos = dragPreviewRef.current;
+      dragPreviewRef.current = null;
       dragHistoryCapturedRef.current = false;
+      setDragPreview(null);
       setDragState(null);
+      if (
+        finalPos &&
+        finalPos.itemId === dragState.itemId &&
+        (finalPos.xCm !== dragState.origXCm || finalPos.yCm !== dragState.origYCm)
+      ) {
+        onMoveItem(finalPos.itemId, finalPos.xCm, finalPos.yCm);
+      }
     };
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
     return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [
-    dragState,
-    pxPerCm,
-    placedItems,
-    roll.widthCm,
-    roll.marginCm,
-    roll.gapCm,
-    sheetHeightCm,
-    onBeginDragHistory,
-    onMoveItem,
-  ]);
+  }, [dragState, pxPerCm, roll.widthCm, sheetHeightCm, onBeginDragHistory, onMoveItem]);
+
+  const handleItemPointerDown = React.useCallback(
+    (e: React.PointerEvent, item: PlacedItem, isLockedPanel: boolean) => {
+      if (e.button === 1 || isSpaceHeld) return;
+      e.stopPropagation();
+      onSelectSheet(item.sheetIndex);
+      onSelectItem(item.id);
+      if (isLockedPanel) {
+        onLockedEditAttempt(item.sheetIndex);
+        return;
+      }
+
+      const snapXs = [
+        roll.marginCm,
+        Math.max(0, roll.widthCm - roll.marginCm - item.widthCm),
+      ];
+      const snapYs = [
+        roll.marginCm,
+        Math.max(0, sheetHeightCm - roll.marginCm - item.heightCm),
+      ];
+      for (const other of placedItems) {
+        if (other.id === item.id || other.sheetIndex !== item.sheetIndex) continue;
+        snapXs.push(
+          other.xCm,
+          other.xCm + other.widthCm + roll.gapCm,
+          other.xCm - roll.gapCm - item.widthCm,
+          other.xCm + other.widthCm - item.widthCm
+        );
+        snapYs.push(
+          other.yCm,
+          other.yCm + other.heightCm + roll.gapCm,
+          other.yCm - roll.gapCm - item.heightCm,
+          other.yCm + other.heightCm - item.heightCm
+        );
+      }
+
+      dragHistoryCapturedRef.current = false;
+      dragPreviewRef.current = { itemId: item.id, xCm: item.xCm, yCm: item.yCm };
+      setDragState({
+        itemId: item.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origXCm: item.xCm,
+        origYCm: item.yCm,
+        itemWidthCm: item.widthCm,
+        itemHeightCm: item.heightCm,
+        snapXs,
+        snapYs,
+      });
+    },
+    [
+      isSpaceHeld,
+      onSelectSheet,
+      onSelectItem,
+      onLockedEditAttempt,
+      roll.marginCm,
+      roll.widthCm,
+      roll.gapCm,
+      sheetHeightCm,
+      placedItems,
+    ]
+  );
 
   const sheetBgClass =
     substrateMode === 'transparent'
@@ -732,67 +959,36 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                   </div>
 
                   {/* Top Horizontal Ruler (cm) */}
-                  <div
-                    className="ml-7 h-6 bg-[#1C1E22] border-t border-l border-r border-[#34373D] relative overflow-hidden"
-                    style={{ width: sheetPxW }}
-                  >
-                    {horizontalTicks.map((cm) => {
-                      const left = cm * pxPerCm;
-                      const isMajor = cm % 5 === 0;
-                      return (
-                        <div
-                          key={cm}
-                          className="absolute bottom-0 border-l border-slate-600/70"
-                          style={{ left, height: isMajor ? 10 : 5 }}
-                        >
-                          {isMajor && cm < roll.widthCm - 1 && (
-                            <span className="font-mono-num text-[9px] text-slate-400 absolute -top-3.5 left-1">
-                              {cm}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                    <span className="font-mono-num text-[9px] text-slate-500 absolute right-1.5 top-0.5">
-                      cm
-                    </span>
-                  </div>
+                  <HorizontalRuler
+                    ticks={horizontalTicks}
+                    pxPerCm={pxPerCm}
+                    sheetPxW={sheetPxW}
+                    rollWidthCm={roll.widthCm}
+                  />
 
                   <div className="flex items-start">
                     {/* Left Vertical Ruler (cm) */}
-                    <div
-                      className="w-7 bg-[#1C1E22] border-l border-b border-t border-[#34373D] relative overflow-hidden shrink-0"
-                      style={{ height: sheetPxH }}
-                    >
-                      {verticalTicks.map((cm) => {
-                        const top = cm * pxPerCm;
-                        const isMajor = cm % 5 === 0;
-                        return (
-                          <div
-                            key={cm}
-                            className="absolute right-0 border-t border-slate-600/70"
-                            style={{ top, width: isMajor ? 10 : 5 }}
-                          >
-                            {isMajor && cm > 0 && cm < sheetHeightCm - 1 && (
-                              <span className="font-mono-num text-[9px] text-slate-400 absolute right-3 -top-1.5">
-                                {cm}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <VerticalRuler
+                      ticks={verticalTicks}
+                      pxPerCm={pxPerCm}
+                      sheetPxH={sheetPxH}
+                      sheetHeightCm={sheetHeightCm}
+                    />
 
                     {/* PET Film Gang Sheet Artboard */}
                     <div
-                      className={`relative border shadow-2xl overflow-hidden ${sheetBgClass} ${
+                      className={`relative border shadow-lg overflow-hidden ${sheetBgClass} ${
                         isLockedPanel
                           ? 'border-amber-500/45'
                           : isFocusedPanel && sheetCount > 1
                             ? 'border-sky-500/60'
                             : 'border-[#434750]'
                       }`}
-                      style={{ width: sheetPxW, height: sheetPxH }}
+                      style={{
+                        width: sheetPxW,
+                        height: sheetPxH,
+                        contain: 'layout style paint',
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectSheet(panel.sheetIndex);
@@ -816,86 +1012,21 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       {panel.items.map((item) => {
                         const asset = assetMap.get(item.assetId);
                         if (!asset) return null;
-                        const isSelected = item.id === selectedItemId;
-
-                        const left = item.xCm * pxPerCm;
-                        const top = item.yCm * pxPerCm;
-                        const width = item.widthCm * pxPerCm;
-                        const height = item.heightCm * pxPerCm;
-
-                        const deg = item.rotationDeg || 0;
-                        const imgStyle: React.CSSProperties =
-                          deg === 90 || deg === 270
-                            ? {
-                                width: height,
-                                height: width,
-                                maxWidth: 'none',
-                                transform: `rotate(${deg}deg)`,
-                              }
-                            : deg === 180
-                              ? {
-                                  width: '100%',
-                                  height: '100%',
-                                  transform: 'rotate(180deg)',
-                                }
-                              : {
-                                  width: '100%',
-                                  height: '100%',
-                                };
-
+                        const isDragging = dragPreview?.itemId === item.id;
                         return (
-                          <div
+                          <PlacedItemNode
                             key={item.id}
-                            onPointerDown={(e) => {
-                              if (e.button === 1 || isSpaceHeld) return;
-                              e.stopPropagation();
-                              onSelectSheet(item.sheetIndex);
-                              onSelectItem(item.id);
-                              if (isLockedPanel) {
-                                onLockedEditAttempt(item.sheetIndex);
-                                return;
-                              }
-                              dragHistoryCapturedRef.current = false;
-                              setDragState({
-                                itemId: item.id,
-                                startClientX: e.clientX,
-                                startClientY: e.clientY,
-                                origXCm: item.xCm,
-                                origYCm: item.yCm,
-                              });
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                            style={{ left, top, width, height }}
-                            className={`absolute group ${
-                              isLockedPanel ? 'cursor-default' : 'cursor-move'
-                            } ${
-                              isSelected
-                                ? isLockedPanel
-                                  ? 'ring-2 ring-amber-400 z-20'
-                                  : 'ring-2 ring-sky-400 z-20'
-                                : isLockedPanel
-                                  ? 'hover:ring-1 hover:ring-amber-400/50 z-10'
-                                  : 'hover:ring-1 hover:ring-sky-400/60 z-10'
-                            }`}
-                          >
-                            {/* Rotated or upright asset preview */}
-                            <div className="w-full h-full relative overflow-hidden flex items-center justify-center">
-                              <img
-                                src={asset.previewUrl}
-                                alt={asset.name}
-                                draggable={false}
-                                style={imgStyle}
-                                className="object-fill pointer-events-none select-none"
-                              />
-
-                              {showSpotOverlayOnCanvas && (
-                                <div
-                                  aria-hidden="true"
-                                  className="absolute inset-0 pointer-events-none border border-pink-400/70 bg-pink-500/20"
-                                />
-                              )}
-                            </div>
-                          </div>
+                            item={item}
+                            asset={asset}
+                            displayXCm={isDragging ? dragPreview.xCm : item.xCm}
+                            displayYCm={isDragging ? dragPreview.yCm : item.yCm}
+                            pxPerCm={pxPerCm}
+                            isSelected={item.id === selectedItemId}
+                            isLockedPanel={isLockedPanel}
+                            isDragging={isDragging}
+                            showSpotOverlay={showSpotOverlayOnCanvas}
+                            onItemPointerDown={handleItemPointerDown}
+                          />
                         );
                       })}
                     </div>
@@ -912,6 +1043,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         const selectedAsset = assetMap.get(selectedItem.assetId);
         const selectedDpi = selectedAsset ? evaluateAssetDpi(selectedAsset) : null;
         const isItemLocked = lockedSheetIndices.includes(selectedItem.sheetIndex);
+        const shownX =
+          dragPreview?.itemId === selectedItem.id ? dragPreview.xCm : selectedItem.xCm;
+        const shownY =
+          dragPreview?.itemId === selectedItem.id ? dragPreview.yCm : selectedItem.yCm;
         return (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -929,7 +1064,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 {selectedItem.widthCm} × {selectedItem.heightCm} cm
               </span>
               <span className="text-slate-400">
-                X:{selectedItem.xCm} Y:{selectedItem.yCm} cm
+                X:{shownX} Y:{shownY} cm
               </span>
               <span className="text-slate-300">Sudut: {selectedItem.rotationDeg}°</span>
               {selectedDpi && selectedDpi.level !== 'good' && (

@@ -7,6 +7,7 @@ import { SpotWhiteInspectorView } from './components/SpotWhiteInspectorView';
 import { ExportCostView } from './components/ExportCostView';
 import { ExportModal } from './components/ExportModal';
 import { ImportPickerModal } from './components/ImportPickerModal';
+import { ProjectManagerModal } from './components/ProjectManagerModal';
 import type {
   DesignAsset,
   ExportSettings,
@@ -38,12 +39,23 @@ import {
   clearSavedHotFolderHandle,
   loadSavedHotFolderHandle,
   pickAndSaveHotFolder,
+  saveProjectFileViaDesktop,
   type HotFolderDirectoryHandle,
 } from './utils/hotFolderBridge';
 import {
   clearSavedWorkspace,
+  deleteProjectFromLibrary,
+  getTodayDateKey,
+  listSavedProjects,
+  loadProjectFromLibrary,
   loadSavedWorkspace,
+  parseProjectFile,
+  saveProjectToLibrary,
   saveWorkspaceState,
+  serializeProjectToFileContent,
+  serializeSavedProjectIdToFileContent,
+  type RestoredProjectState,
+  type SavedProjectSummary,
 } from './utils/workspaceStorage';
 
 interface HistorySnapshot {
@@ -88,8 +100,8 @@ const DEFAULT_EXPORT: ExportSettings = {
   format: 'tiff_cmyk_w1',
   dpi: 300,
   mirrorHorizontal: false,
-  includeCutMarks: true,
-  includeColorBar: false,
+  includeCutMarks: false,
+  includeColorBar: true,
   autoLockOnExport: true,
   filePrefix: 'DTF',
   repeatCount: 1,
@@ -149,6 +161,13 @@ export default function App() {
   const [isWorkspaceHydrated, setIsWorkspaceHydrated] = useState<boolean>(false);
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+
+  const [isProjectModalOpen, setIsProjectModalOpen] = useState<boolean>(false);
+  const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
+  const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(false);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeProjectName, setActiveProjectName] = useState<string>('');
+  const [activeProjectDate, setActiveProjectDate] = useState<string>(() => getTodayDateKey());
 
   const stateSnapshotRef = useRef<HistorySnapshot>({
     assets: [],
@@ -225,7 +244,7 @@ export default function App() {
       }).catch(() => {
         // Ignore silent persistence failures
       });
-    }, 550);
+    }, 1200);
     return () => window.clearTimeout(timer);
   }, [
     isWorkspaceHydrated,
@@ -698,6 +717,9 @@ export default function App() {
     setSelectedItemId(null);
     setActiveSheetIndex(0);
     setEffectiveSheetLengthCm(roll.lengthCm);
+    setActiveProjectId(null);
+    setActiveProjectName('');
+    setActiveProjectDate(getTodayDateKey());
     clearSavedWorkspace().catch(() => {});
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
@@ -965,13 +987,241 @@ export default function App() {
     return metrics.sheetCount > 1 ? 'all' : 0;
   }, [placedItems, lockedSheetIndices, metrics.sheetCount]);
 
+  const refreshSavedProjects = useCallback(async () => {
+    setIsLoadingProjects(true);
+    try {
+      const list = await listSavedProjects();
+      setSavedProjects(list);
+    } catch {
+      // Ignore storage listing errors
+    } finally {
+      setIsLoadingProjects(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isProjectModalOpen) {
+      refreshSavedProjects();
+    }
+  }, [isProjectModalOpen, refreshSavedProjects]);
+
+  const deliverProjectFile = useCallback(
+    async (filename: string, content: string) => {
+      const desktopRes = await saveProjectFileViaDesktop(filename, content);
+      if (desktopRes.handled) {
+        if (!desktopRes.canceled) {
+          showToast(`File proyek "${desktopRes.savedName || filename}" berhasil disimpan.`);
+        }
+        return;
+      }
+
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+      showToast(`File proyek "${filename}" diunduh.`);
+    },
+    [showToast]
+  );
+
+  const applyRestoredProject = useCallback(
+    (restored: RestoredProjectState) => {
+      hasUserInteractedRef.current = true;
+      if (assets.length > 0 || placedItems.length > 0) {
+        pushHistory();
+      }
+      setAssets(restored.assets);
+      setPlacedItems(restored.placedItems);
+      setLockedSheetIndices(restored.lockedSheetIndices);
+      setEffectiveSheetLengthCm(restored.effectiveSheetLengthCm);
+      setActiveSheetIndex(restored.activeSheetIndex);
+      setUnplacedCount(0);
+      setSelectedAssetId(restored.assets[0]?.id || null);
+      setSelectedItemId(null);
+      if (restored.roll) {
+        setRoll((prev) => ({ ...prev, ...restored.roll }));
+      }
+      if (restored.spotConfig) {
+        setSpotConfig((prev) => ({ ...prev, ...restored.spotConfig }));
+      }
+      if (restored.exportSettings) {
+        setExportSettings((prev) => ({ ...prev, ...restored.exportSettings }));
+      }
+      setActiveProjectId(restored.id);
+      setActiveProjectName(restored.name);
+      setActiveProjectDate(restored.projectDate);
+    },
+    [assets.length, placedItems.length, pushHistory]
+  );
+
+  const handleSaveProjectToLibrary = useCallback(
+    async (opts: { name: string; projectDate: string; overwriteId?: string }) => {
+      const summary = await saveProjectToLibrary({
+        id: opts.overwriteId,
+        name: opts.name,
+        projectDate: opts.projectDate,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+        sheetCount: metrics.sheetCount,
+        usedLengthCm: metrics.totalUsedRollLengthCm,
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      setActiveProjectId(summary.id);
+      setActiveProjectName(summary.name);
+      setActiveProjectDate(summary.projectDate);
+      await refreshSavedProjects();
+      showToast(
+        `Proyek "${summary.name}" disimpan di arsip tanggal ${summary.projectDate}.`
+      );
+    },
+    [
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      metrics.sheetCount,
+      metrics.totalUsedRollLengthCm,
+      roll,
+      spotConfig,
+      exportSettings,
+      refreshSavedProjects,
+      showToast,
+    ]
+  );
+
+  const handleExportCurrentProjectFile = useCallback(
+    async (opts: { name: string; projectDate: string }) => {
+      const { filename, content } = await serializeProjectToFileContent({
+        id: activeProjectId || undefined,
+        name: opts.name,
+        projectDate: opts.projectDate,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      await deliverProjectFile(filename, content);
+    },
+    [
+      activeProjectId,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      roll,
+      spotConfig,
+      exportSettings,
+      deliverProjectFile,
+    ]
+  );
+
+  const handleLoadSavedProject = useCallback(
+    async (id: string) => {
+      const restored = await loadProjectFromLibrary(id);
+      if (!restored) {
+        throw new Error('Data proyek tidak ditemukan atau sudah terhapus.');
+      }
+      applyRestoredProject(restored);
+      showToast(
+        `Proyek "${restored.name}" (${restored.projectDate}) dibuka dan siap cetak ulang.`
+      );
+    },
+    [applyRestoredProject, showToast]
+  );
+
+  const handleExportSavedProjectFile = useCallback(
+    async (id: string) => {
+      const res = await serializeSavedProjectIdToFileContent(id);
+      if (!res) {
+        throw new Error('Proyek tidak ditemukan untuk diekspor.');
+      }
+      await deliverProjectFile(res.filename, res.content);
+    },
+    [deliverProjectFile]
+  );
+
+  const handleImportProjectFile = useCallback(
+    async (file: File) => {
+      const restored = await parseProjectFile(file);
+      applyRestoredProject(restored);
+      const savedRoll = restored.roll || roll;
+      const savedSpot = restored.spotConfig || spotConfig;
+      const savedExport = restored.exportSettings || exportSettings;
+      const computedMetrics = calculateSheetMetrics(
+        restored.placedItems,
+        restored.assets,
+        savedRoll,
+        restored.effectiveSheetLengthCm,
+        restored.activeSheetIndex,
+        restored.lockedSheetIndices
+      );
+      await saveProjectToLibrary({
+        id: restored.id,
+        name: restored.name,
+        projectDate: restored.projectDate,
+        assets: restored.assets,
+        placedItems: restored.placedItems,
+        lockedSheetIndices: restored.lockedSheetIndices,
+        effectiveSheetLengthCm: restored.effectiveSheetLengthCm,
+        activeSheetIndex: restored.activeSheetIndex,
+        sheetCount: computedMetrics.sheetCount,
+        usedLengthCm: computedMetrics.totalUsedRollLengthCm,
+        roll: savedRoll,
+        spotConfig: savedSpot,
+        exportSettings: savedExport,
+      });
+      await refreshSavedProjects();
+      showToast(
+        `File proyek "${restored.name}" (${restored.projectDate}) berhasil dibuka.`
+      );
+    },
+    [
+      applyRestoredProject,
+      roll,
+      spotConfig,
+      exportSettings,
+      refreshSavedProjects,
+      showToast,
+    ]
+  );
+
+  const handleDeleteSavedProject = useCallback(
+    async (id: string) => {
+      await deleteProjectFromLibrary(id);
+      if (activeProjectId === id) {
+        setActiveProjectId(null);
+      }
+      await refreshSavedProjects();
+      showToast('Proyek dihapus dari daftar arsip.');
+    },
+    [activeProjectId, refreshSavedProjects, showToast]
+  );
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#1A1B1E] text-[#F1F5F9]">
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        onOpenProjects={() => setIsProjectModalOpen(true)}
         onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
         hasPlacedItems={placedItems.length > 0}
+        activeProjectName={activeProjectName}
       />
 
       <main className="flex-1 min-h-0 flex overflow-hidden">
@@ -1124,6 +1374,27 @@ export default function App() {
         session={activeImportSession}
         onConfirm={handleConfirmImportSession}
         onCancel={handleCancelImportSession}
+      />
+
+      <ProjectManagerModal
+        isOpen={isProjectModalOpen}
+        onClose={() => setIsProjectModalOpen(false)}
+        projects={savedProjects}
+        isLoadingList={isLoadingProjects}
+        activeProjectId={activeProjectId}
+        activeProjectName={activeProjectName}
+        activeProjectDate={activeProjectDate}
+        assetCount={assets.length}
+        placedCount={placedItems.length}
+        sheetCount={metrics.sheetCount}
+        usedLengthCm={metrics.totalUsedRollLengthCm}
+        rollLabel={`${roll.widthCm} × ${roll.lengthCm} cm`}
+        onSaveToLibrary={handleSaveProjectToLibrary}
+        onExportCurrentFile={handleExportCurrentProjectFile}
+        onLoadProject={handleLoadSavedProject}
+        onExportSavedProjectFile={handleExportSavedProjectFile}
+        onImportProjectFile={handleImportProjectFile}
+        onDeleteProject={handleDeleteSavedProject}
       />
 
       {toastMsg && (

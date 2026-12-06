@@ -1,18 +1,23 @@
 import React from 'react';
+import { FolderKanban } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
+  onOpenProjects: () => void;
   onOpenExport: () => void;
   hasPlacedItems: boolean;
+  activeProjectName?: string;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onTabChange,
+  onOpenProjects,
   onOpenExport,
   hasPlacedItems,
+  activeProjectName,
 }) => {
   const navItems: Array<{ id: WorkspaceTab; label: string }> = [
     { id: 'nesting', label: 'Kanvas Nesting' },
@@ -21,7 +26,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   ];
 
   return (
-    <header className="h-[52px] shrink-0 bg-[#232529] border-b border-[#34373D] px-5 flex items-center justify-between gap-8">
+    <header className="h-[52px] shrink-0 bg-[#232529] border-b border-[#34373D] px-5 flex items-center justify-between gap-6">
       {/* Zone 1: Brand wordmark only */}
       <span className="font-display text-[15px] font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
         NestPrint Studio
@@ -52,8 +57,24 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: 1 primary CTA */}
-      <div className="flex items-center shrink-0">
+      {/* Zone 3: Project Archive + Primary Export CTA */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenProjects}
+          title={
+            activeProjectName
+              ? `Proyek aktif: ${activeProjectName} — Klik untuk simpan atau buka proyek lain`
+              : 'Simpan atau buka proyek tersimpan per tanggal'
+          }
+          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-w-[190px]"
+        >
+          <FolderKanban className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="truncate">
+            {activeProjectName ? activeProjectName : 'Simpan / Proyek'}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenExport}

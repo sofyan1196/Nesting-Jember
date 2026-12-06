@@ -8,4 +8,6 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
     ipcRenderer.invoke('nestprint:validate-directory', dirPath),
   writeHotFolderFile: (dirPath, filename, bytes) =>
     ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes }),
+  saveProjectFile: (defaultFilename, content) =>
+    ipcRenderer.invoke('nestprint:save-project-file', { defaultFilename, content }),
 });

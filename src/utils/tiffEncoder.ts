@@ -356,10 +356,9 @@ export class StreamingTiffBuilder {
     ];
 
     if (isCmyk) {
-      tags.push(
-        { tag: 332, type: 3, count: 1, valueOrData: 1 }, // InkSet = CMYK
-        { tag: 334, type: 3, count: 1, valueOrData: 4 } // NumberOfInks = 4; 5th plate is ExtraSamples
-      );
+      // Keep InkSet = 1 (CMYK) and omit NumberOfInks (Tag 334): libtiff rejects
+      // NumberOfInks=4 when SamplesPerPixel=5 (4 CMYK + 1 ExtraSamples spot plate).
+      tags.push({ tag: 332, type: 3, count: 1, valueOrData: 1 });
     }
 
     tags.push(
