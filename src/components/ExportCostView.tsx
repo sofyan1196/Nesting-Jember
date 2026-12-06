@@ -16,6 +16,7 @@ import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 import { resolvePrtMetrics } from '../utils/prtEncoder';
+import { getBottomReserveCm } from '../utils/colorBarLayout';
 import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
 
 interface ExportCostViewProps {
@@ -63,6 +64,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
   const sheetBreakdown = useMemo(() => {
+    const bottomReserve = getBottomReserveCm(roll.marginCm, exportSettings.includeColorBar);
     const rows: Array<{
       sheetIndex: number;
       itemCount: number;
@@ -78,21 +80,33 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
       let area = 0;
       for (const it of items) {
         area += it.widthCm * it.heightCm;
-        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + roll.marginCm);
+        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserve);
       }
       const denom = roll.widthCm * Math.max(0.5, maxBottom);
       const eff = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       rows.push({
         sheetIndex: s,
         itemCount: items.length,
-        panelHeightCm: getPanelHeightCm(placedItems, s, roll, metrics.activeSheetHeightCm),
+        panelHeightCm: getPanelHeightCm(
+          placedItems,
+          s,
+          roll,
+          metrics.activeSheetHeightCm,
+          exportSettings.includeColorBar
+        ),
         usedLengthCm: Number(maxBottom.toFixed(1)),
         designAreaCm2: Number(area.toFixed(1)),
         efficiencyPercent: Number(eff.toFixed(1)),
       });
     }
     return rows;
-  }, [placedItems, metrics.sheetCount, metrics.activeSheetHeightCm, roll]);
+  }, [
+    placedItems,
+    metrics.sheetCount,
+    metrics.activeSheetHeightCm,
+    roll,
+    exportSettings.includeColorBar,
+  ]);
 
   const totalMeters = metrics.totalUsedRollLengthCm / 100;
   const totalMaterialCost = Math.round(
@@ -493,7 +507,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               </label>
 
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                <span>Tambahkan Color Bar C-M-Y-K-White (Strip 2 cm di bawah)</span>
+                <span>Color Bar CMYK-W Otomatis di Bawah Susunan (Strip 1.2 cm)</span>
                 <input
                   type="checkbox"
                   checked={exportSettings.includeColorBar}

@@ -15,10 +15,12 @@ interface InspectorSidebarProps {
   roll: RollConfig;
   spotConfig: SpotWhiteConfig;
   exportDpi?: 150 | 300;
+  includeColorBar?: boolean;
   colorCalibration?: ColorCalibrationConfig;
   metrics: SheetMetrics;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
+  onToggleColorBar?: (enabled: boolean) => void;
   onOpenSpotTab: () => void;
   onOpenColorCalibration: () => void;
 }
@@ -35,10 +37,12 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   roll,
   spotConfig,
   exportDpi = 300,
+  includeColorBar = true,
   colorCalibration,
   metrics,
   onUpdateRoll,
   onUpdateSpot,
+  onToggleColorBar,
   onOpenSpotTab,
   onOpenColorCalibration,
 }) => {
@@ -341,6 +345,23 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               className="accent-sky-500 w-3.5 h-3.5"
             />
           </label>
+
+          {onToggleColorBar && (
+            <label className="flex items-start justify-between gap-2 cursor-pointer text-xs text-slate-300 pt-1 border-t border-[#2C3036]">
+              <div>
+                <span className="block">Color Bar CMYK-W Otomatis di Bawah Susunan</span>
+                <span className="block text-[10px] text-slate-400">
+                  Sisihkan ruang 2 cm di bawah objek untuk strip purge C·M·Y·K·W tanpa menimpa desain
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={includeColorBar}
+                onChange={(e) => onToggleColorBar(e.target.checked)}
+                className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
+              />
+            </label>
+          )}
         </div>
       </div>
 

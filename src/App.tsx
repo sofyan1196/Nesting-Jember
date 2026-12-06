@@ -42,6 +42,7 @@ import {
   runAutoNesting,
   smartFillRemainingSpace,
 } from './utils/nestingEngine';
+import { getBottomReserveCm, getColorBarPlacementCm } from './utils/colorBarLayout';
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
 import {
   clearSavedHotFolderHandle,
@@ -528,13 +529,15 @@ export default function App() {
       targetAssets: DesignAsset[],
       targetRoll: RollConfig,
       currentPlaced: PlacedItem[] = placedItems,
-      currentLocked: number[] = lockedSheetIndices
+      currentLocked: number[] = lockedSheetIndices,
+      colorBarEnabled: boolean = exportSettings.includeColorBar
     ) => {
       const result = runAutoNesting(
         targetAssets,
         targetRoll,
         currentPlaced,
-        currentLocked
+        currentLocked,
+        colorBarEnabled
       );
       setPlacedItems(result.placedItems);
       setEffectiveSheetLengthCm(result.effectiveSheetLengthCm);
@@ -545,7 +548,7 @@ export default function App() {
       });
       setSelectedItemId(null);
     },
-    [placedItems, lockedSheetIndices]
+    [placedItems, lockedSheetIndices, exportSettings.includeColorBar]
   );
 
   const commitAssetsIncremental = useCallback(
@@ -558,7 +561,8 @@ export default function App() {
         nextAssets,
         placedItems,
         lockedSheetIndices,
-        roll
+        roll,
+        exportSettings.includeColorBar
       );
       setPlacedItems(res.placedItems);
       setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
@@ -576,7 +580,7 @@ export default function App() {
         if (msg) showToast(msg);
       }
     },
-    [placedItems, lockedSheetIndices, roll, showToast]
+    [placedItems, lockedSheetIndices, roll, exportSettings.includeColorBar, showToast]
   );
 
   const handleToggleLockSheet = useCallback(
@@ -659,7 +663,8 @@ export default function App() {
           assets,
           placedItems,
           lockedSheetIndices,
-          nextRoll
+          nextRoll,
+          exportSettings.includeColorBar
         );
         setPlacedItems(res.placedItems);
         setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
@@ -681,7 +686,16 @@ export default function App() {
         }
       }
     },
-    [roll, assets, placedItems, lockedSheetIndices, executeAutoNest, pushHistory, showToast]
+    [
+      roll,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      exportSettings.includeColorBar,
+      executeAutoNest,
+      pushHistory,
+      showToast,
+    ]
   );
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
@@ -911,24 +925,31 @@ export default function App() {
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
 
   const syncFittedSheetLength = useCallback(
-    (nextItems: PlacedItem[], targetSheetIdx: number = activeSheetIndex) => {
+    (
+      nextItems: PlacedItem[],
+      targetSheetIdx: number = activeSheetIndex,
+      colorBarEnabled: boolean = exportSettings.includeColorBar
+    ) => {
       if (!roll.fitToObjects && !roll.autoExtendLength) return;
       if (roll.fitToObjects) {
         setEffectiveSheetLengthCm(
-          getPanelHeightCm(nextItems, targetSheetIdx, roll, roll.lengthCm)
+          getPanelHeightCm(nextItems, targetSheetIdx, roll, roll.lengthCm, colorBarEnabled)
         );
         return;
       }
       const lockedSet = new Set(lockedSheetIndices);
+      const bottomReserve = getBottomReserveCm(roll.marginCm, colorBarEnabled);
       let maxB = 0;
       for (const it of nextItems) {
         if (!lockedSet.has(it.sheetIndex)) {
-          maxB = Math.max(maxB, it.yCm + it.heightCm + roll.marginCm);
+          maxB = Math.max(maxB, it.yCm + it.heightCm + bottomReserve);
         }
       }
-      setEffectiveSheetLengthCm(Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB))));
+      setEffectiveSheetLengthCm(
+        Math.max(roll.lengthCm, Math.ceil(Math.max(bottomReserve, maxB)))
+      );
     },
-    [roll, activeSheetIndex, lockedSheetIndices]
+    [roll, activeSheetIndex, lockedSheetIndices, exportSettings.includeColorBar]
   );
 
   const handleMoveItem = useCallback(
@@ -957,7 +978,13 @@ export default function App() {
       const panelLimitH = roll.fitToObjects
         ? Math.max(
             roll.lengthCm,
-            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+            getPanelHeightCm(
+              placedItems,
+              target.sheetIndex,
+              roll,
+              effectiveSheetLengthCm,
+              exportSettings.includeColorBar
+            )
           )
         : effectiveSheetLengthCm;
       const next = placedItems.map((it) => {
@@ -1002,7 +1029,13 @@ export default function App() {
       const panelLimitH = roll.fitToObjects
         ? Math.max(
             roll.lengthCm,
-            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+            getPanelHeightCm(
+              placedItems,
+              target.sheetIndex,
+              roll,
+              effectiveSheetLengthCm,
+              exportSettings.includeColorBar
+            )
           )
         : effectiveSheetLengthCm;
       const offsetX = Math.min(
@@ -1068,7 +1101,13 @@ export default function App() {
       const panelLimitH = roll.fitToObjects
         ? Math.max(
             roll.lengthCm,
-            getPanelHeightCm(placedItems, targetSheetIndex, roll, effectiveSheetLengthCm)
+            getPanelHeightCm(
+              placedItems,
+              targetSheetIndex,
+              roll,
+              effectiveSheetLengthCm,
+              exportSettings.includeColorBar
+            )
           )
         : effectiveSheetLengthCm;
       const clampedX = Math.max(
@@ -1117,7 +1156,8 @@ export default function App() {
       placedItems,
       activeSheetIndex,
       roll,
-      effectiveSheetLengthCm
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar
     );
     const beforeCount = placedItems.length;
     const filled = smartFillRemainingSpace(
@@ -1126,7 +1166,8 @@ export default function App() {
       roll,
       activeSheetIndex,
       targetPanelH,
-      selectedAssetId
+      selectedAssetId,
+      exportSettings.includeColorBar
     );
     const added = filled.length - beforeCount;
     if (added > 0) {
@@ -1167,7 +1208,13 @@ export default function App() {
       const panelLimitH = roll.fitToObjects
         ? Math.max(
             roll.lengthCm,
-            getPanelHeightCm(placedItems, target.sheetIndex, roll, effectiveSheetLengthCm)
+            getPanelHeightCm(
+              placedItems,
+              target.sheetIndex,
+              roll,
+              effectiveSheetLengthCm,
+              exportSettings.includeColorBar
+            )
           )
         : effectiveSheetLengthCm;
       const maxX = Math.max(0, roll.widthCm - target.widthCm);
@@ -1210,6 +1257,54 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assets, placedItems, roll, activeSheetIndex, effectiveSheetLengthCm, selectedAssetId, lockedSheetIndices]);
 
+  const handleUpdateExportSettings = useCallback(
+    (patch: Partial<ExportSettings>) => {
+      const prevColorBar = exportSettings.includeColorBar;
+      setExportSettings((prev) => ({ ...prev, ...patch }));
+
+      if (patch.includeColorBar !== undefined && patch.includeColorBar !== prevColorBar) {
+        const nextColorBar = patch.includeColorBar;
+        if (nextColorBar && !roll.fitToObjects && assets.length > 0) {
+          const lockedSet = new Set(lockedSheetIndices);
+          const hasOverlap = placedItems.some((it) => {
+            if (lockedSet.has(it.sheetIndex)) return false;
+            const panelH = getPanelHeightCm(
+              placedItems,
+              it.sheetIndex,
+              roll,
+              effectiveSheetLengthCm,
+              true
+            );
+            const barTop = getColorBarPlacementCm(panelH).topCm;
+            return it.yCm + it.heightCm > barTop - 0.15;
+          });
+          if (hasOverlap) {
+            pushHistory();
+            executeAutoNest(assets, roll, placedItems, lockedSheetIndices, true);
+            showToast(
+              'Layout panel terbuka dirapikan otomatis agar strip CMYK-W di bawah tidak menimpa objek.'
+            );
+            return;
+          }
+        }
+        syncFittedSheetLength(placedItems, activeSheetIndex, nextColorBar);
+      }
+    },
+    [
+      exportSettings.includeColorBar,
+      roll,
+      assets,
+      lockedSheetIndices,
+      placedItems,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      pushHistory,
+      executeAutoNest,
+      syncFittedSheetLength,
+      showToast,
+    ]
+  );
+
   const metrics = useMemo(
     () =>
       calculateSheetMetrics(
@@ -1218,7 +1313,8 @@ export default function App() {
         roll,
         effectiveSheetLengthCm,
         activeSheetIndex,
-        lockedSheetIndices
+        lockedSheetIndices,
+        exportSettings.includeColorBar
       ),
     [
       placedItems,
@@ -1227,6 +1323,7 @@ export default function App() {
       effectiveSheetLengthCm,
       activeSheetIndex,
       lockedSheetIndices,
+      exportSettings.includeColorBar,
     ]
   );
 
@@ -1687,7 +1784,8 @@ export default function App() {
         savedRoll,
         restored.effectiveSheetLengthCm,
         restored.activeSheetIndex,
-        restored.lockedSheetIndices
+        restored.lockedSheetIndices,
+        savedExport.includeColorBar
       );
       await saveProjectToLibrary({
         id: restored.id,
@@ -1802,6 +1900,7 @@ export default function App() {
               selectedItemId={selectedItemId}
               substrateMode={substrateMode}
               showSpotOverlayOnCanvas={showSpotOverlayOnCanvas}
+              includeColorBar={exportSettings.includeColorBar}
               spotConfig={spotConfig}
               unplacedCount={unplacedCount}
               lockedSheetIndices={lockedSheetIndices}
@@ -1835,10 +1934,14 @@ export default function App() {
               roll={roll}
               spotConfig={spotConfig}
               exportDpi={exportSettings.dpi}
+              includeColorBar={exportSettings.includeColorBar}
               colorCalibration={exportSettings.colorCalibration}
               metrics={metrics}
               onUpdateRoll={handleUpdateRoll}
               onUpdateSpot={handleUpdateSpot}
+              onToggleColorBar={(enabled) =>
+                handleUpdateExportSettings({ includeColorBar: enabled })
+              }
               onOpenSpotTab={() => setActiveTab('spot_white')}
               onOpenColorCalibration={() => setIsColorModalOpen(true)}
             />
@@ -1855,7 +1958,7 @@ export default function App() {
             onSelectAsset={setSelectedAssetId}
             onUpdateSpot={handleUpdateSpot}
             onUpdateExportFormat={(format) =>
-              setExportSettings((prev) => ({ ...prev, format }))
+              handleUpdateExportSettings({ format })
             }
             onLoadSamples={handleLoadSamples}
           />
@@ -1874,9 +1977,7 @@ export default function App() {
             lockedSheetIndices={lockedSheetIndices}
             onUpdateRoll={handleUpdateRoll}
             onUpdateSpot={handleUpdateSpot}
-            onUpdateExportSettings={(patch) =>
-              setExportSettings((prev) => ({ ...prev, ...patch }))
-            }
+            onUpdateExportSettings={handleUpdateExportSettings}
             onPickHotFolder={handlePickHotFolder}
             onClearHotFolder={handleClearHotFolder}
             onToggleLockSheet={handleToggleLockSheet}
@@ -1903,9 +2004,7 @@ export default function App() {
         onPickHotFolder={handlePickHotFolder}
         onClearHotFolder={handleClearHotFolder}
         onUpdateSpot={handleUpdateSpot}
-        onUpdateExportSettings={(patch) =>
-          setExportSettings((prev) => ({ ...prev, ...patch }))
-        }
+        onUpdateExportSettings={handleUpdateExportSettings}
         onLockSheets={handleLockSheets}
         onOpenColorCalibration={() => setIsColorModalOpen(true)}
         onClose={() => setIsExportModalOpen(false)}

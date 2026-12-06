@@ -22,6 +22,11 @@ import {
   resolvePrtMetrics,
   StreamingPrtBuilder,
 } from './prtEncoder';
+import {
+  buildColorBarBlocksCm,
+  getColorBarPlacementCm,
+  type ColorBarSwatchKind,
+} from './colorBarLayout';
 
 function yieldToMain(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -130,18 +135,10 @@ function drawCutMarks(
   ctx.restore();
 }
 
-const COLOR_BAR_SWATCHES = [
-  { kind: 'C', fill: '#00AEEF' },
-  { kind: 'M', fill: '#EC008C' },
-  { kind: 'Y', fill: '#FFF200' },
-  { kind: 'K', fill: '#000000' },
-  { kind: 'W', fill: '#FFFFFF' },
-] as const;
-
 interface ColorBarBlock {
   startX: number;
   endX: number;
-  kind: 'C' | 'M' | 'Y' | 'K' | 'W';
+  kind: ColorBarSwatchKind;
   fill: string;
 }
 
@@ -150,28 +147,28 @@ function buildColorBarLayout(
   marginCm: number,
   pxPerCm: number
 ): ColorBarBlock[] {
-  const marginPx = Math.round(marginCm * pxPerCm);
-  const startPx = marginPx;
-  const endPx = sheetWidthPx - marginPx;
-  const blockW = Math.max(8, Math.round(2.0 * pxPerCm));
-  const gapPx = Math.max(2, Math.round(0.2 * pxPerCm));
-  const blocks: ColorBarBlock[] = [];
+  const sheetWidthCm = sheetWidthPx / Math.max(1e-6, pxPerCm);
+  return buildColorBarBlocksCm(sheetWidthCm, marginCm).map((blk) => ({
+    startX: Math.max(0, Math.round(blk.startCm * pxPerCm)),
+    endX: Math.min(sheetWidthPx, Math.round((blk.startCm + blk.widthCm) * pxPerCm)),
+    kind: blk.kind,
+    fill: blk.fill,
+  }));
+}
 
-  let x = startPx;
-  let idx = 0;
-  while (x + 4 < endPx) {
-    const swatch = COLOR_BAR_SWATCHES[idx % COLOR_BAR_SWATCHES.length];
-    const blockEnd = Math.min(endPx, x + blockW);
-    blocks.push({
-      startX: x,
-      endX: blockEnd,
-      kind: swatch.kind,
-      fill: swatch.fill,
-    });
-    x = blockEnd + gapPx;
-    idx++;
-  }
-  return blocks;
+function getColorBarBandPx(
+  sheetHeightPx: number,
+  pxPerCm: number
+): { barTopPx: number; barBottomPx: number; barHeightPx: number } {
+  const sheetHeightCm = sheetHeightPx / Math.max(1e-6, pxPerCm);
+  const placement = getColorBarPlacementCm(sheetHeightCm);
+  const barTopPx = Math.max(0, Math.round(placement.topCm * pxPerCm));
+  const barBottomPx = Math.min(sheetHeightPx, Math.round(placement.bottomCm * pxPerCm));
+  return {
+    barTopPx,
+    barBottomPx,
+    barHeightPx: Math.max(1, barBottomPx - barTopPx),
+  };
 }
 
 function drawBottomColorBar(
@@ -181,17 +178,16 @@ function drawBottomColorBar(
   marginCm: number,
   pxPerCm: number
 ): void {
-  const barHeightPx = Math.round(2.0 * pxPerCm);
-  const barTopPx = Math.max(0, sheetHeightPx - barHeightPx);
+  const { barTopPx, barHeightPx } = getColorBarBandPx(sheetHeightPx, pxPerCm);
   const blocks = buildColorBarLayout(sheetWidthPx, marginCm, pxPerCm);
 
   ctx.save();
-  // Clear bottom 2cm band cleanly before drawing purge blocks
+  // Clear CMYK+W bar band cleanly before drawing purge blocks
   ctx.clearRect(0, barTopPx, sheetWidthPx, barHeightPx);
   for (const blk of blocks) {
     if (blk.kind === 'W') {
       // Leave alpha = 0 for White block in canvas so CMYK stays 0/0/0/0,
-      // while Spot White mask fills it with 100% white ink
+      // while Spot White mask fills it with white ink
       continue;
     }
     ctx.fillStyle = blk.fill;
@@ -210,16 +206,16 @@ function applyBottomColorBarToSpotMask(
   pxPerCm: number,
   whiteDensityPercent: number
 ): void {
-  const barHeightPx = Math.round(2.0 * pxPerCm);
-  const barTopPx = Math.max(0, sheetHeightPx - barHeightPx);
+  const { barTopPx, barBottomPx } = getColorBarBandPx(sheetHeightPx, pxPerCm);
   const bandBottomPx = bandTopPx + bandHeight;
-  if (bandBottomPx <= barTopPx) return;
+  if (bandBottomPx <= barTopPx || bandTopPx >= barBottomPx) return;
 
   const blocks = buildColorBarLayout(sheetWidthPx, marginCm, pxPerCm);
   const whiteVal = Math.min(255, Math.max(0, Math.round((whiteDensityPercent / 100) * 255)));
 
   const rowStart = Math.max(0, barTopPx - bandTopPx);
-  for (let r = rowStart; r < bandHeight; r++) {
+  const rowEnd = Math.min(bandHeight, barBottomPx - bandTopPx);
+  for (let r = rowStart; r < rowEnd; r++) {
     const rowOff = r * sheetWidthPx;
     spotMask.fill(0, rowOff, rowOff + sheetWidthPx);
     for (const blk of blocks) {
@@ -342,8 +338,10 @@ export async function exportSheetPrintFile(params: {
     if (!sCtx) throw new Error('Kanvas strip export .PRT tidak tersedia.');
 
     const totalStrips = Math.ceil(prtMetrics.heightPx / stripRowsOut);
-    const barHeight720 = Math.round(2.0 * pxPerCm720);
-    const barTop720 = Math.max(0, height720Total - barHeight720);
+    const { barTopPx: barTop720, barBottomPx: barBottom720 } = getColorBarBandPx(
+      height720Total,
+      pxPerCm720
+    );
 
     for (let s = 0; s < totalStrips; s++) {
       const yOutStart = s * stripRowsOut;
@@ -366,7 +364,9 @@ export async function exportSheetPrintFile(params: {
         return itemBot >= bandTopPx720 - 4 && itemTop <= bandTopPx720 + bandHeight720 + 4;
       });
       const bandHasColorBar =
-        exportSettings.includeColorBar && bandTopPx720 + bandHeight720 > barTop720;
+        exportSettings.includeColorBar &&
+        bandTopPx720 + bandHeight720 > barTop720 &&
+        bandTopPx720 < barBottom720;
       const bandHasCutMarks =
         exportSettings.includeCutMarks &&
         (bandTopPx720 < Math.round(1.6 * pxPerCm720) ||

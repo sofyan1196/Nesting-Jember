@@ -36,6 +36,7 @@ import {
   PRT_QUALITY_SPECS,
   resolvePrtMetrics,
 } from '../utils/prtEncoder';
+import { getColorBarPlacementCm } from '../utils/colorBarLayout';
 import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
 
 interface ExportModalProps {
@@ -153,7 +154,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         : [selectedTarget];
 
   const getPanelH = (sheetIdx: number) =>
-    getPanelHeightCm(placedItems, sheetIdx, roll, sheetHeightCm);
+    getPanelHeightCm(
+      placedItems,
+      sheetIdx,
+      roll,
+      sheetHeightCm,
+      exportSettings.includeColorBar
+    );
   const previewSheetIdx = targetList[0] ?? 0;
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
@@ -173,11 +180,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const lowDpiWarnings = collectLowDpiWarningsForSheets(assets, placedItems, targetList);
   const colorBarOverlapsItems =
     exportSettings.includeColorBar &&
-    placedItems.some(
-      (it) =>
-        targetList.includes(it.sheetIndex) &&
-        it.yCm + it.heightCm > getPanelH(it.sheetIndex) - 2.05
-    );
+    placedItems.some((it) => {
+      if (!targetList.includes(it.sheetIndex)) return false;
+      const barTop = getColorBarPlacementCm(getPanelH(it.sheetIndex)).topCm;
+      return it.yCm + it.heightCm > barTop - 0.05;
+    });
   const safeRepeatCount = Math.max(1, Math.min(9999, Math.round(exportSettings.repeatCount || 1)));
   const previewFilenames = targetList.map((idx) =>
     buildExportFilename({
@@ -712,9 +719,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </label>
             <label className="flex items-start justify-between gap-3 text-xs text-slate-300 cursor-pointer">
               <div>
-                <span className="block">Tambahkan Color Bar C-M-Y-K-White (Strip 2 cm di bawah)</span>
+                <span className="block">Color Bar CMYK-W Otomatis di Bawah Susunan (Strip 1.2 cm)</span>
                 <span className="block text-[10px] text-slate-400">
-                  Matikan centang ini jika Anda sudah memakai strip CMYK sendiri agar tidak dobel.
+                  Otomatis diberi ruang di bawah objek agar aman tanpa menimpa desain. Matikan jika memakai strip sendiri.
                 </span>
               </div>
               <input
@@ -729,7 +736,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </label>
             {colorBarOverlapsItems && (
               <p className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-600/50 rounded px-2.5 py-2 leading-snug">
-                Strip Color Bar 2 cm di bawah akan menimpa bagian bawah objek karena posisi objek masuk ke 2 cm terbawah. Matikan centang Color Bar di atas jika ingin panjang file pas objek tanpa terpotong.
+                Ada objek yang posisinya menyentuh strip Color Bar terbawah. Klik <strong>Susun Otomatis</strong> atau geser objek ke atas agar tidak tertimpa.
               </p>
             )}
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">

@@ -6,6 +6,7 @@ import type {
   RotationDeg,
   SheetMetrics,
 } from '../types/dtf';
+import { getBottomReserveCm } from './colorBarLayout';
 
 // ---------------------------------------------------------------------------
 // 1. Fast MaxRects Bin Packer (Kotak Presisi)
@@ -873,14 +874,16 @@ function runContourPackingPass(
   lockedSet: Set<number>,
   usableW: number,
   maxFixedUsableH: number,
-  uidPrefix: string
+  uidPrefix: string,
+  includeColorBar: boolean
 ): PassOutcome {
   const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
   const gap = Math.max(0, roll.gapCm);
   const isAutoExtend = Boolean(roll.autoExtendLength);
 
   if (isAutoExtend) {
-    const maxRollUsableH = Math.max(0.25, 500 - margin * 2);
+    const maxRollUsableH = Math.max(0.25, 500 - margin - bottomReserve);
     const openSheetSet = new Set<number>();
     const firstSheetIdx = getNextUnlockedSheetIndex(0, lockedSet, openSheetSet);
     openSheetSet.add(firstSheetIdx);
@@ -951,7 +954,7 @@ function runContourPackingPass(
     let totalUsedLengthCm = 0;
     for (const b of bins) {
       if (b.bin.maxInkRow > 0) {
-        const bottom = b.bin.maxInkRow * CONTOUR_CELL_CM + margin * 2;
+        const bottom = b.bin.maxInkRow * CONTOUR_CELL_CM + margin + bottomReserve;
         maxBottomCm = Math.max(maxBottomCm, bottom);
         totalUsedLengthCm += bottom;
       }
@@ -1036,12 +1039,12 @@ function runContourPackingPass(
   let totalUsedLengthCm = 0;
   for (const b of bins) {
     if (b.bin.maxInkRow > 0) {
-      totalUsedLengthCm += b.bin.maxInkRow * CONTOUR_CELL_CM + margin * 2;
+      totalUsedLengthCm += b.bin.maxInkRow * CONTOUR_CELL_CM + margin + bottomReserve;
     }
   }
 
   const effectiveSheetLengthCm = roll.fitToObjects
-    ? getPanelHeightCm(placedItems, firstSheetIdx, roll, roll.lengthCm)
+    ? getPanelHeightCm(placedItems, firstSheetIdx, roll, roll.lengthCm, includeColorBar)
     : roll.lengthCm;
 
   return {
@@ -1070,7 +1073,8 @@ export function runAutoNesting(
   assets: DesignAsset[],
   roll: RollConfig,
   existingPlaced: PlacedItem[] = [],
-  lockedSheetIndices: number[] = []
+  lockedSheetIndices: number[] = [],
+  includeColorBar: boolean = false
 ): NestingResult {
   const lockedSet = new Set(lockedSheetIndices);
   const lockedItems = existingPlaced.filter((it) => lockedSet.has(it.sheetIndex));
@@ -1081,9 +1085,10 @@ export function runAutoNesting(
   }
 
   const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
   const gap = Math.max(0, roll.gapCm);
   const usableW = Math.max(0.5, roll.widthCm - margin * 2);
-  const maxFixedUsableH = Math.max(0.25, roll.lengthCm - margin * 2);
+  const maxFixedUsableH = Math.max(0.25, roll.lengthCm - margin - bottomReserve);
 
   if (assets.length === 0) {
     return {
@@ -1175,7 +1180,8 @@ export function runAutoNesting(
         lockedSet,
         usableW,
         maxFixedUsableH,
-        `${uidPrefix}_p${p}`
+        `${uidPrefix}_p${p}`,
+        includeColorBar
       );
       if (!bestOutcome || isBetterOutcome(outcome, bestOutcome)) {
         bestOutcome = outcome;
@@ -1221,7 +1227,7 @@ export function runAutoNesting(
   const maxBoxFixedH = maxFixedUsableH + gap;
 
   if (roll.autoExtendLength) {
-    const maxRollH = Math.max(0.25, 500 - margin * 2) + gap;
+    const maxRollH = Math.max(0.25, 500 - margin - bottomReserve) + gap;
     const openSheetSet = new Set<number>();
     const firstSheetIdx = getNextUnlockedSheetIndex(0, lockedSet, openSheetSet);
     openSheetSet.add(firstSheetIdx);
@@ -1250,7 +1256,7 @@ export function runAutoNesting(
           const placedH = fit.rotated ? q.w : q.h;
           const xCm = Number((margin + fit.x).toFixed(2));
           const yCm = Number((margin + fit.y).toFixed(2));
-          entry.maxBottomCm = Math.max(entry.maxBottomCm, yCm + placedH + margin);
+          entry.maxBottomCm = Math.max(entry.maxBottomCm, yCm + placedH + bottomReserve);
 
           placedItems.push({
             id: `${uidPrefix}_${i}_${q.asset.id}`,
@@ -1284,7 +1290,7 @@ export function runAutoNesting(
           bins.push({
             sheetIndex: nextSheetIdx,
             bin: newBin,
-            maxBottomCm: yCm + placedH + margin,
+            maxBottomCm: yCm + placedH + bottomReserve,
           });
           placedItems.push({
             id: `${uidPrefix}_${i}_${q.asset.id}`,
@@ -1385,7 +1391,7 @@ export function runAutoNesting(
     placedItems,
     unplacedCount,
     effectiveSheetLengthCm: roll.fitToObjects
-      ? getPanelHeightCm(placedItems, firstSheetIdx, roll, roll.lengthCm)
+      ? getPanelHeightCm(placedItems, firstSheetIdx, roll, roll.lengthCm, includeColorBar)
       : roll.lengthCm,
   };
 }
@@ -1400,7 +1406,8 @@ export function reconcileIncrementalNesting(
   assets: DesignAsset[],
   existingPlaced: PlacedItem[],
   lockedSheetIndices: number[],
-  roll: RollConfig
+  roll: RollConfig,
+  includeColorBar: boolean = false
 ): IncrementalNestingResult {
   const lockedSet = new Set(lockedSheetIndices);
   const assetMap = new Map(assets.map((a) => [a.id, a]));
@@ -1457,19 +1464,22 @@ export function reconcileIncrementalNesting(
 
   const basePlaced = [...lockedItems, ...keptOpenItems];
 
+  const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
+
   const computeEffectiveLen = (items: PlacedItem[]): number => {
     if (!roll.fitToObjects && !roll.autoExtendLength) return roll.lengthCm;
     if (roll.fitToObjects) {
       const firstOpen = getNextUnlockedSheetIndex(0, lockedSet);
-      return getPanelHeightCm(items, firstOpen, roll, roll.lengthCm);
+      return getPanelHeightCm(items, firstOpen, roll, roll.lengthCm, includeColorBar);
     }
     let maxB = 0;
     for (const it of items) {
       if (!lockedSet.has(it.sheetIndex)) {
-        maxB = Math.max(maxB, it.yCm + it.heightCm + roll.marginCm);
+        maxB = Math.max(maxB, it.yCm + it.heightCm + bottomReserve);
       }
     }
-    return Math.max(roll.lengthCm, Math.ceil(Math.max(roll.marginCm, maxB)));
+    return Math.max(roll.lengthCm, Math.ceil(Math.max(bottomReserve, maxB)));
   };
 
   if (newQueue.length === 0) {
@@ -1488,10 +1498,9 @@ export function reconcileIncrementalNesting(
     return Math.max(b.w, b.h) - Math.max(a.w, a.h);
   });
 
-  const margin = Math.max(0, roll.marginCm);
   const gap = Math.max(0, roll.gapCm);
   const usableW = Math.max(0.5, roll.widthCm - margin * 2);
-  const usableH = Math.max(0.25, (isAutoExtend ? 500 : roll.lengthCm) - margin * 2);
+  const usableH = Math.max(0.25, (isAutoExtend ? 500 : roll.lengthCm) - margin - bottomReserve);
 
   const openSheetIndices = Array.from(
     new Set(keptOpenItems.map((it) => it.sheetIndex))
@@ -1696,7 +1705,8 @@ export function smartFillRemainingSpace(
   roll: RollConfig,
   sheetIndex: number,
   sheetHeightCm: number,
-  preferredAssetId?: string | null
+  preferredAssetId?: string | null,
+  includeColorBar: boolean = false
 ): PlacedItem[] {
   if (assets.length === 0) return existingItems;
   const candidate =
@@ -1706,9 +1716,10 @@ export function smartFillRemainingSpace(
   if (!candidate) return existingItems;
 
   const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
   const gap = Math.max(0, roll.gapCm);
   const usableW = Math.max(0.5, roll.widthCm - margin * 2);
-  const usableH = Math.max(0.25, sheetHeightCm - margin * 2);
+  const usableH = Math.max(0.25, sheetHeightCm - margin - bottomReserve);
 
   const assetMap = new Map(assets.map((a) => [a.id, a]));
   const sheetItems = existingItems.filter((it) => it.sheetIndex === sheetIndex);
@@ -1775,13 +1786,15 @@ export function getPanelHeightCm(
   placedItems: PlacedItem[],
   sheetIndex: number,
   roll: RollConfig,
-  effectiveSheetLengthCm?: number
+  effectiveSheetLengthCm?: number,
+  includeColorBar: boolean = false
 ): number {
+  const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
   if (roll.fitToObjects) {
     let maxBottom = 0;
     for (const it of placedItems) {
       if (it.sheetIndex === sheetIndex) {
-        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + roll.marginCm);
+        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserve);
       }
     }
     if (maxBottom <= 0) {
@@ -1801,8 +1814,10 @@ export function calculateSheetMetrics(
   roll: RollConfig,
   effectiveSheetLengthCm: number,
   activeSheetIndex: number,
-  lockedSheetIndices: number[] = []
+  lockedSheetIndices: number[] = [],
+  includeColorBar: boolean = false
 ): SheetMetrics {
+  const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
   const requestedCount = assets.reduce(
     (sum, a) => sum + Math.max(0, Math.round(a.quantity)),
     0
@@ -1816,7 +1831,7 @@ export function calculateSheetMetrics(
 
   const activeItems = placedItems.filter((it) => it.sheetIndex === activeSheetIndex);
   const activeMaxBottom = activeItems.reduce(
-    (maxY, it) => Math.max(maxY, it.yCm + it.heightCm + roll.marginCm),
+    (maxY, it) => Math.max(maxY, it.yCm + it.heightCm + bottomReserve),
     0
   );
 
@@ -1829,18 +1844,20 @@ export function calculateSheetMetrics(
     let sheetBottom = 0;
     for (const it of items) {
       totalDesignAreaCm2 += it.widthCm * it.heightCm;
-      sheetBottom = Math.max(sheetBottom, it.yCm + it.heightCm + roll.marginCm);
+      sheetBottom = Math.max(sheetBottom, it.yCm + it.heightCm + bottomReserve);
     }
     totalUsedLengthCm += sheetBottom;
     totalFittedFilmAreaCm2 +=
-      roll.widthCm * getPanelHeightCm(placedItems, s, roll, effectiveSheetLengthCm);
+      roll.widthCm *
+      getPanelHeightCm(placedItems, s, roll, effectiveSheetLengthCm, includeColorBar);
   }
 
   const sheetH = getPanelHeightCm(
     placedItems,
     activeSheetIndex,
     roll,
-    effectiveSheetLengthCm
+    effectiveSheetLengthCm,
+    includeColorBar
   );
   const activeUsedLengthCm =
     activeItems.length === 0

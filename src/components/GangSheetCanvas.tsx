@@ -27,6 +27,11 @@ import type {
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
+import {
+  buildColorBarBlocksCm,
+  getBottomReserveCm,
+  getColorBarPlacementCm,
+} from '../utils/colorBarLayout';
 
 interface GangSheetCanvasProps {
   assets: DesignAsset[];
@@ -38,6 +43,7 @@ interface GangSheetCanvasProps {
   selectedItemId: string | null;
   substrateMode: SubstratePreviewMode;
   showSpotOverlayOnCanvas: boolean;
+  includeColorBar?: boolean;
   spotConfig: SpotWhiteConfig;
   unplacedCount: number;
   lockedSheetIndices: number[];
@@ -249,6 +255,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   selectedItemId,
   substrateMode,
   showSpotOverlayOnCanvas,
+  includeColorBar = true,
   spotConfig,
   unplacedCount,
   lockedSheetIndices,
@@ -465,7 +472,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       placedItems,
       dragState.sheetIndex,
       roll,
-      sheetHeightCm
+      sheetHeightCm,
+      includeColorBar
     );
     const dragLimitH = roll.fitToObjects
       ? Math.max(roll.lengthCm, currentPanelH)
@@ -559,7 +567,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [dragState, pxPerCm, roll, sheetHeightCm, placedItems, onBeginDragHistory, onMoveItem]);
+  }, [dragState, pxPerCm, roll, sheetHeightCm, includeColorBar, placedItems, onBeginDragHistory, onMoveItem]);
 
   const handleItemPointerDown = React.useCallback(
     (e: React.PointerEvent, item: PlacedItem, isLockedPanel: boolean) => {
@@ -572,14 +580,21 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         return;
       }
 
-      const panelH = getPanelHeightCm(placedItems, item.sheetIndex, roll, sheetHeightCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        item.sheetIndex,
+        roll,
+        sheetHeightCm,
+        includeColorBar
+      );
+      const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
       const snapXs = [
         roll.marginCm,
         Math.max(0, roll.widthCm - roll.marginCm - item.widthCm),
       ];
       const snapYs = [
         roll.marginCm,
-        Math.max(0, panelH - roll.marginCm - item.heightCm),
+        Math.max(0, panelH - bottomReserve - item.heightCm),
       ];
       for (const other of placedItems) {
         if (other.id === item.id || other.sheetIndex !== item.sheetIndex) continue;
@@ -619,6 +634,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       onLockedEditAttempt,
       roll,
       sheetHeightCm,
+      includeColorBar,
       placedItems,
     ]
   );
@@ -638,6 +654,13 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     return ticks;
   }, [roll.widthCm]);
 
+  const colorBarBlocksCm = useMemo(
+    () => buildColorBarBlocksCm(roll.widthCm, roll.marginCm),
+    [roll.widthCm, roll.marginCm]
+  );
+
+  const bottomReserveCm = getBottomReserveCm(roll.marginCm, includeColorBar);
+
   const panelSummaries = useMemo(() => {
     return Array.from({ length: sheetCount }).map((_, idx) => {
       const items = placedItems.filter((it) => it.sheetIndex === idx);
@@ -645,7 +668,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       let area = 0;
       for (const it of items) {
         area += it.widthCm * it.heightCm;
-        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + roll.marginCm);
+        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserveCm);
       }
       const denom = roll.widthCm * Math.max(0.5, maxBottom);
       const efficiency = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
@@ -656,7 +679,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         efficiency: Number(efficiency.toFixed(1)),
       };
     });
-  }, [placedItems, sheetCount, roll.widthCm, roll.marginCm]);
+  }, [placedItems, sheetCount, roll.widthCm, bottomReserveCm]);
 
   const panelsToRender =
     panelViewMode === 'all' && sheetCount > 1
@@ -919,17 +942,19 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 placedItems,
                 panel.sheetIndex,
                 roll,
-                sheetHeightCm
+                sheetHeightCm,
+                includeColorBar
               );
               const dragBottomCm =
                 dragPreview && dragState && dragState.sheetIndex === panel.sheetIndex
-                  ? dragPreview.yCm + dragState.itemHeightCm + roll.marginCm
+                  ? dragPreview.yCm + dragState.itemHeightCm + bottomReserveCm
                   : 0;
               const panelHeightCm =
                 roll.fitToObjects && dragBottomCm > basePanelHeightCm
                   ? Math.max(0.5, Math.ceil(dragBottomCm * 10) / 10)
                   : basePanelHeightCm;
               const panelPxH = panelHeightCm * pxPerCm;
+              const colorBarPlacement = getColorBarPlacementCm(panelHeightCm);
               const panelVerticalTicks: number[] = [];
               for (let cm = 0; cm <= Math.ceil(panelHeightCm); cm++) panelVerticalTicks.push(cm);
               return (
@@ -1055,16 +1080,61 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       }}
                     >
                       {/* Margin Safe Guide */}
-                      {roll.marginCm > 0 && (
+                      {(roll.marginCm > 0 || includeColorBar) && (
                         <div
                           className="absolute pointer-events-none border border-dashed border-sky-400/35"
                           style={{
                             left: roll.marginCm * pxPerCm,
                             top: roll.marginCm * pxPerCm,
                             width: Math.max(0, (roll.widthCm - roll.marginCm * 2) * pxPerCm),
-                            height: Math.max(0, (panelHeightCm - roll.marginCm * 2) * pxPerCm),
+                            height: Math.max(
+                              0,
+                              (panelHeightCm - roll.marginCm - bottomReserveCm) * pxPerCm
+                            ),
                           }}
                         />
+                      )}
+
+                      {/* Automatic Bottom CMYK+W Purge Color Bar */}
+                      {includeColorBar && panel.items.length > 0 && (
+                        <div
+                          className="absolute left-0 right-0 pointer-events-none z-0"
+                          style={{
+                            top: colorBarPlacement.topCm * pxPerCm,
+                            height: colorBarPlacement.heightCm * pxPerCm,
+                          }}
+                        >
+                          {colorBarBlocksCm.map((blk, blkIdx) => (
+                            <div
+                              key={`${blk.kind}_${blkIdx}`}
+                              className={`absolute top-0 bottom-0 flex items-center justify-center ${
+                                blk.kind === 'W'
+                                  ? 'border border-slate-400/70'
+                                  : 'border border-black/15'
+                              }`}
+                              style={{
+                                left: blk.startCm * pxPerCm,
+                                width: blk.widthCm * pxPerCm,
+                                backgroundColor: blk.fill,
+                              }}
+                            >
+                              {blk.widthCm * pxPerCm >= 10 &&
+                                colorBarPlacement.heightCm * pxPerCm >= 8 && (
+                                  <span
+                                    className={`font-mono-num text-[8px] font-bold leading-none select-none ${
+                                      blk.kind === 'K'
+                                        ? 'text-white/70'
+                                        : blk.kind === 'W'
+                                          ? 'text-slate-600'
+                                          : 'text-black/45'
+                                    }`}
+                                  >
+                                    {blk.label}
+                                  </span>
+                                )}
+                            </div>
+                          ))}
+                        </div>
                       )}
 
                       {/* Placed Design Instances (largest-first so part-in-hole items stay clickable on top) */}
