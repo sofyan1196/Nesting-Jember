@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  CheckCircle2,
   Download,
   FolderOpen,
+  FolderPlus,
   HardDriveDownload,
   Plus,
   Save,
   Search,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +35,12 @@ interface ProjectManagerModalProps {
   sheetCount: number;
   usedLengthCm: number;
   rollLabel: string;
+  localProjectFolderName: string | null;
+  localProjectFolderError: string | null;
+  dualSaveToLocalFolder: boolean;
+  onPickLocalProjectFolder: (dateSubdir?: string) => Promise<void>;
+  onClearLocalProjectFolder: () => Promise<void>;
+  onToggleDualSaveLocal: (enabled: boolean) => void;
   onSaveToLibrary: (opts: {
     name: string;
     projectDate: string;
@@ -68,6 +77,12 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   sheetCount,
   usedLengthCm,
   rollLabel,
+  localProjectFolderName,
+  localProjectFolderError,
+  dualSaveToLocalFolder,
+  onPickLocalProjectFolder,
+  onClearLocalProjectFolder,
+  onToggleDualSaveLocal,
   onSaveToLibrary,
   onExportCurrentFile,
   onLoadProject,
@@ -318,10 +333,99 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               </div>
             </div>
 
+            {/* Dual Save: Local Folder + Auto Date Subfolder */}
+            <div className="bg-[#232529]/70 border border-[#34373D] rounded-md p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FolderPlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="text-[11px] font-semibold text-slate-200">
+                    Simpan Ganda ke Folder Lokal (Auto-Folder Tanggal)
+                  </span>
+                  {localProjectFolderName && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <CheckCircle2 className="w-2.5 h-2.5" />
+                      {localProjectFolderName}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onPickLocalProjectFolder(normalizeDateKey(dateInput));
+                    }}
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors"
+                  >
+                    <FolderOpen className="w-3 h-3 text-sky-400" />
+                    {localProjectFolderName ? 'Ganti Folder' : 'Pilih Folder Lokal'}
+                  </button>
+                  {localProjectFolderName && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onClearLocalProjectFolder();
+                      }}
+                      disabled={busyAction !== null}
+                      title="Putuskan folder lokal"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-[#1A1B1E] border border-[#34373D] text-slate-400 hover:text-red-300 hover:border-red-500/40 transition-colors"
+                    >
+                      <Unlink className="w-3 h-3" />
+                      Putus
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {localProjectFolderName ? (
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={dualSaveToLocalFolder}
+                      onChange={(e) => onToggleDualSaveLocal(e.target.checked)}
+                      className="rounded border-[#34373D] bg-[#1A1B1E] text-sky-500 focus:ring-0"
+                    />
+                    <span>
+                      Simpan ganda otomatis ke Arsip Aplikasi + Folder Lokal saat Simpan / Ctrl+S
+                    </span>
+                  </label>
+                  <p className="text-[11px] text-slate-400 font-mono truncate">
+                    Tujuan lokal:{' '}
+                    <span className="text-emerald-300">
+                      {localProjectFolderName}/{normalizeDateKey(dateInput)}/{previewFilename}
+                    </span>
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Pilih folder induk di komputer Anda. Saat menyimpan atau menekan{' '}
+                  <span className="text-slate-200 font-mono">Ctrl+S</span>, aplikasi otomatis
+                  menyimpan ke Arsip Aplikasi sekaligus membuat folder tanggal (
+                  <span className="font-mono text-slate-300">{normalizeDateKey(dateInput)}</span>) di
+                  lokasi lokal tersebut.
+                </p>
+              )}
+
+              {localProjectFolderError && (
+                <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] px-2.5 py-1.5 rounded">
+                  {localProjectFolderError}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-slate-500 font-mono truncate max-w-full sm:max-w-[300px]">
-                File: {previewFilename}
-              </span>
+              <div className="space-y-0.5 min-w-0 max-w-full sm:max-w-[320px]">
+                <span className="block text-[11px] text-slate-500 font-mono truncate">
+                  File: {previewFilename}
+                </span>
+                <span className="block text-[10px] text-slate-500">
+                  Tip: <span className="font-mono text-slate-400">Ctrl+S</span> langsung update
+                  proyek aktif · <span className="font-mono text-slate-400">Ctrl+Shift+S</span>{' '}
+                  Simpan Baru.
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -367,7 +471,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {busyAction === 'save_new' ? 'Menyimpan...' : 'Simpan ke Arsip Proyek'}
+                    {busyAction === 'save_new' ? 'Menyimpan...' : 'Simpan Proyek'}
                   </button>
                 )}
               </div>

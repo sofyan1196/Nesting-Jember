@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FolderOutput, Lock, Unlock } from 'lucide-react';
+import { Download, FolderOutput, Lock, Sliders, Unlock } from 'lucide-react';
 import type {
   DesignAsset,
   ExportSettings,
@@ -15,6 +15,8 @@ import { getPanelHeightCm } from '../utils/nestingEngine';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
+import { PRT_QUALITY_SPECS, resolvePrtMetrics } from '../utils/prtEncoder';
+import type { PrtQualityMode } from '../types/dtf';
 
 interface ExportCostViewProps {
   assets: DesignAsset[];
@@ -33,6 +35,7 @@ interface ExportCostViewProps {
   onClearHotFolder: () => void;
   onToggleLockSheet: (sheetIndex: number) => void;
   onTriggerExport: (target: number | 'all') => void;
+  onOpenColorCalibration: () => void;
 }
 
 export const ExportCostView: React.FC<ExportCostViewProps> = ({
@@ -52,6 +55,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   onClearHotFolder,
   onToggleLockSheet,
   onTriggerExport,
+  onOpenColorCalibration,
 }) => {
   const [inkAndPowderCostPerMeter, setInkAndPowderCostPerMeter] = useState<number>(25000);
   const [sellPricePerMeter, setSellPricePerMeter] = useState<number>(95000);
@@ -97,8 +101,17 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   const totalRevenue = Math.round(totalMeters * sellPricePerMeter);
   const estimatedProfit = totalRevenue - totalMaterialCost;
 
-  const estWidthPx = Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
-  const estHeightPx = Math.round((metrics.activeSheetHeightCm / 2.54) * exportSettings.dpi);
+  const isHosonPrt = exportSettings.format === 'hoson_prt';
+  const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const prtMetrics = isHosonPrt
+    ? resolvePrtMetrics(roll.widthCm, metrics.activeSheetHeightCm, prtQualityMode)
+    : null;
+  const estWidthPx = prtMetrics
+    ? prtMetrics.widthPx
+    : Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
+  const estHeightPx = prtMetrics
+    ? prtMetrics.heightPx
+    : Math.round((metrics.activeSheetHeightCm / 2.54) * exportSettings.dpi);
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
 
   return (
@@ -374,27 +387,53 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                   TIFF CMYK + Spot {safeSpotName} (FlexiPRINT Titan / Maintop / AI)
                 </option>
                 <option value="tiff_rgb_w1">TIFF RGB + Spot {safeSpotName} (Standar RIP)</option>
+                <option value="hoson_prt">
+                  PRT Langsung Mesin (.prt · TT-HS4720-WV-Mini · Beta)
+                </option>
                 <option value="png_rgba">PNG Transparan Resolusi Penuh</option>
                 <option value="pdf_print">PDF Vektor/Raster Skala Fisik (cm)</option>
                 <option value="w1_mask_png">PNG Masker Spot {safeSpotName} Terpisah</option>
               </select>
             </label>
 
-            <label className="block">
-              <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak (DPI)</span>
-              <select
-                value={exportSettings.dpi}
-                onChange={(e) =>
-                  onUpdateExportSettings({
-                    dpi: parseInt(e.target.value, 10) as 150 | 300,
-                  })
-                }
-                className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
-              >
-                <option value={300}>300 DPI — Standar Produksi Tajam</option>
-                <option value={150}>150 DPI — Ekspor Cepat / Uji Cetak</option>
-              </select>
-            </label>
+            {isHosonPrt ? (
+              <label className="block">
+                <span className="block text-[11px] text-slate-400 mb-1">
+                  Resolusi &amp; Pass .PRT (Hoson KCMYW 2-bit)
+                </span>
+                <select
+                  value={prtQualityMode}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      prtQualityMode: e.target.value as PrtQualityMode,
+                    })
+                  }
+                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  {Object.values(PRT_QUALITY_SPECS).map((spec) => (
+                    <option key={spec.id} value={spec.id}>
+                      {spec.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="block">
+                <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak (DPI)</span>
+                <select
+                  value={exportSettings.dpi}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      dpi: parseInt(e.target.value, 10) as 150 | 300,
+                    })
+                  }
+                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  <option value={300}>300 DPI — Standar Produksi Tajam</option>
+                  <option value={150}>150 DPI — Ekspor Cepat / Uji Cetak</option>
+                </select>
+              </label>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
@@ -518,6 +557,28 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                 <dt className="text-slate-400">Choke Spot ({safeSpotName})</dt>
                 <dd className="font-mono-num text-sky-300">
                   {resolveChokePx(spotConfig, exportSettings.dpi)} px ({resolveChokeMm(spotConfig, exportSettings.dpi).toFixed(2)} mm) · {spotConfig.whiteDensityPercent}%
+                </dd>
+              </div>
+              <div className="flex justify-between items-center pt-1">
+                <dt className="text-slate-400">Warna &amp; Profil ICC</dt>
+                <dd className="flex items-center gap-2">
+                  <span className="font-mono-num text-slate-200">
+                    {exportSettings.colorCalibration?.enabled ? 'Terkalibrasi' : 'Netral'} ·{' '}
+                    {exportSettings.colorCalibration?.iccMode === 'custom_icc' &&
+                    exportSettings.colorCalibration.customIccMeta
+                      ? exportSettings.colorCalibration.customIccMeta.colorSpace
+                      : exportSettings.colorCalibration?.iccMode === 'none'
+                        ? 'Tanpa ICC'
+                        : 'sRGB'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenColorCalibration}
+                    className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 underline"
+                  >
+                    <Sliders className="w-3 h-3" />
+                    <span>Atur</span>
+                  </button>
                 </dd>
               </div>
             </dl>

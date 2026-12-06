@@ -1,0 +1,409 @@
+import type {
+  ColorCalibrationConfig,
+  ColorCalibrationPresetId,
+} from '../types/dtf';
+
+export const DEFAULT_COLOR_CALIBRATION: ColorCalibrationConfig = {
+  enabled: false,
+  preset: 'neutral',
+  brightness: 0,
+  contrast: 0,
+  gamma: 1,
+  saturation: 0,
+  cyanOffset: 0,
+  magentaOffset: 0,
+  yellowOffset: 0,
+  blackOffset: 0,
+  blueDePurple: 0,
+  totalInkLimitPercent: 400,
+  iccMode: 'built_in_srgb',
+  customIccMeta: null,
+};
+
+export const COLOR_CALIBRATION_PRESETS: Record<
+  Exclude<ColorCalibrationPresetId, 'custom'>,
+  {
+    label: string;
+    description: string;
+    patch: Omit<ColorCalibrationConfig, 'iccMode' | 'customIccMeta'>;
+  }
+> = {
+  neutral: {
+    label: 'Netral (Asli Desain)',
+    description: 'Warna persis seperti file desain asli tanpa modifikasi.',
+    patch: {
+      enabled: false,
+      preset: 'neutral',
+      brightness: 0,
+      contrast: 0,
+      gamma: 1,
+      saturation: 0,
+      cyanOffset: 0,
+      magentaOffset: 0,
+      yellowOffset: 0,
+      blackOffset: 0,
+      blueDePurple: 0,
+      totalInkLimitPercent: 400,
+    },
+  },
+  dtf_vivid: {
+    label: 'DTF Vivid & Biru Anti-Ungu',
+    description:
+      'Menajamkan kontras & saturasi serta mengurangi Magenta di warna biru tua agar biru tidak tercetak ungu.',
+    patch: {
+      enabled: true,
+      preset: 'dtf_vivid',
+      brightness: 2,
+      contrast: 6,
+      gamma: 1.04,
+      saturation: 12,
+      cyanOffset: 2,
+      magentaOffset: -4,
+      yellowOffset: 0,
+      blackOffset: -2,
+      blueDePurple: 45,
+      totalInkLimitPercent: 290,
+    },
+  },
+  dtf_bright_skin: {
+    label: 'DTF Terang & Skin Tone Aman',
+    description:
+      'Mengangkat midtone & menjaga batas tinta (TIL 265%) agar foto, wajah, dan area gelap tidak kusam/ngeblok.',
+    patch: {
+      enabled: true,
+      preset: 'dtf_bright_skin',
+      brightness: 6,
+      contrast: 2,
+      gamma: 1.12,
+      saturation: 4,
+      cyanOffset: -3,
+      magentaOffset: 0,
+      yellowOffset: 2,
+      blackOffset: -8,
+      blueDePurple: 30,
+      totalInkLimitPercent: 265,
+    },
+  },
+};
+
+export function normalizeColorCalibration(
+  cfg?: ColorCalibrationConfig | null
+): ColorCalibrationConfig {
+  return {
+    ...DEFAULT_COLOR_CALIBRATION,
+    ...(cfg || {}),
+  };
+}
+
+export function isColorAdjustmentActive(cfg?: ColorCalibrationConfig | null): boolean {
+  if (!cfg || !cfg.enabled) return false;
+  return (
+    cfg.brightness !== 0 ||
+    cfg.contrast !== 0 ||
+    Math.abs(cfg.gamma - 1) > 0.005 ||
+    cfg.saturation !== 0 ||
+    cfg.cyanOffset !== 0 ||
+    cfg.magentaOffset !== 0 ||
+    cfg.yellowOffset !== 0 ||
+    cfg.blackOffset !== 0 ||
+    cfg.blueDePurple > 0 ||
+    cfg.totalInkLimitPercent < 399
+  );
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function clamp255(v: number): number {
+  const n = Math.round(v);
+  return n < 0 ? 0 : n > 255 ? 255 : n;
+}
+
+/**
+ * Applies brightness, contrast, gamma, saturation, CMYK balance simulation,
+ * and blue anti-purple compensation in RGB [0..255] space.
+ */
+export function calibrateRgbTuple(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  cfg: ColorCalibrationConfig
+): [number, number, number] {
+  let r = rIn / 255;
+  let g = gIn / 255;
+  let b = bIn / 255;
+
+  // 1. Brightness (-30..+30 -> -0.18..+0.18)
+  if (cfg.brightness !== 0) {
+    const bShift = (cfg.brightness / 30) * 0.16;
+    r += bShift;
+    g += bShift;
+    b += bShift;
+  }
+
+  // 2. Gamma / Midtone
+  const safeGamma = Math.max(0.5, Math.min(1.8, cfg.gamma || 1));
+  if (Math.abs(safeGamma - 1) > 0.005) {
+    const invGamma = 1 / safeGamma;
+    r = Math.pow(clamp01(r), invGamma);
+    g = Math.pow(clamp01(g), invGamma);
+    b = Math.pow(clamp01(b), invGamma);
+  } else {
+    r = clamp01(r);
+    g = clamp01(g);
+    b = clamp01(b);
+  }
+
+  // 3. Contrast (-30..+30)
+  if (cfg.contrast !== 0) {
+    const factor = 1 + (cfg.contrast / 30) * 0.45;
+    r = clamp01((r - 0.5) * factor + 0.5);
+    g = clamp01((g - 0.5) * factor + 0.5);
+    b = clamp01((b - 0.5) * factor + 0.5);
+  }
+
+  // 4. Saturation (-40..+40)
+  if (cfg.saturation !== 0) {
+    const satScale = 1 + cfg.saturation / 55;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = clamp01(lum + (r - lum) * satScale);
+    g = clamp01(lum + (g - lum) * satScale);
+    b = clamp01(lum + (b - lum) * satScale);
+  }
+
+  // 5. Blue Anti-Purple Compensation (pulls purplish royal blue toward true cyan-blue)
+  if (cfg.blueDePurple > 0) {
+    const blueDominance = b - Math.max(r, g);
+    if (blueDominance > 0.03) {
+      const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDominance * 2.1);
+      // Lifting green slightly and reducing red contamination eliminates purple cast
+      r = clamp01(r * (1 - 0.28 * strength));
+      g = clamp01(g + (b - g) * (0.24 * strength));
+    }
+  }
+
+  // 6. Complementary CMYK Channel Offsets
+  if (cfg.cyanOffset !== 0) {
+    r = clamp01(r - (cfg.cyanOffset / 100) * 0.75);
+  }
+  if (cfg.magentaOffset !== 0) {
+    g = clamp01(g - (cfg.magentaOffset / 100) * 0.75);
+  }
+  if (cfg.yellowOffset !== 0) {
+    b = clamp01(b - (cfg.yellowOffset / 100) * 0.75);
+  }
+  if (cfg.blackOffset !== 0) {
+    const kShift = (cfg.blackOffset / 100) * 0.65;
+    r = clamp01(r - kShift);
+    g = clamp01(g - kShift);
+    b = clamp01(b - kShift);
+  }
+
+  return [clamp255(r * 255), clamp255(g * 255), clamp255(b * 255)];
+}
+
+/**
+ * Converts sRGB [0..255] to calibrated DTF CMYK [0..255] applying
+ * tonal curve, C/M/Y/K channel balance, anti-purple blue trim, and Total Ink Limit (TIL).
+ */
+export function calibrateRgbToCmyk(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  cfg?: ColorCalibrationConfig | null
+): [number, number, number, number] {
+  const active = isColorAdjustmentActive(cfg);
+  let r = rIn;
+  let g = gIn;
+  let b = bIn;
+
+  if (active && cfg) {
+    // Apply tone + saturation in RGB first (without double-applying CMYK offsets)
+    const toneOnly: ColorCalibrationConfig = {
+      ...cfg,
+      cyanOffset: 0,
+      magentaOffset: 0,
+      yellowOffset: 0,
+      blackOffset: 0,
+      blueDePurple: 0,
+    };
+    [r, g, b] = calibrateRgbTuple(rIn, gIn, bIn, toneOnly);
+  }
+
+  const rf = r / 255;
+  const gf = g / 255;
+  const bf = b / 255;
+
+  let k = 1 - Math.max(rf, gf, bf);
+  let c = 0;
+  let m = 0;
+  let y = 0;
+
+  if (k < 0.996) {
+    const invK = 1 - k;
+    c = (1 - rf - k) / invK;
+    m = (1 - gf - k) / invK;
+    y = (1 - bf - k) / invK;
+  } else {
+    k = 1;
+  }
+
+  if (active && cfg) {
+    // Blue Anti-Purple directly trims Magenta inside blue-dominant shades
+    if (cfg.blueDePurple > 0) {
+      const blueDom = bf - Math.max(rf, gf);
+      if (blueDom > 0.03) {
+        const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDom * 2.1);
+        m = clamp01(m * (1 - 0.42 * strength));
+        c = clamp01(c + 0.06 * strength);
+      }
+    }
+
+    // Channel Balance offsets (-30..+30%) scaled proportionally where ink is present (plus light floor)
+    const applyInkOffset = (ink: number, offsetPct: number) => {
+      if (offsetPct === 0) return ink;
+      if (offsetPct > 0) {
+        return clamp01(ink + (offsetPct / 100) * (0.35 + 0.65 * ink));
+      }
+      return clamp01(ink * (1 + offsetPct / 100));
+    };
+
+    c = applyInkOffset(c, cfg.cyanOffset);
+    m = applyInkOffset(m, cfg.magentaOffset);
+    y = applyInkOffset(y, cfg.yellowOffset);
+    k = applyInkOffset(k, cfg.blackOffset);
+
+    // Total Ink Limit (TIL): 220%..400% -> 2.20..4.00
+    const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
+    const totalInk = c + m + y + k;
+    if (totalInk > tilLimit && totalInk > 0.001) {
+      const cmySum = c + m + y;
+      const maxCmyAllowed = Math.max(0, tilLimit - k);
+      if (cmySum > maxCmyAllowed && cmySum > 0.001) {
+        const cmyScale = maxCmyAllowed / cmySum;
+        c *= cmyScale;
+        m *= cmyScale;
+        y *= cmyScale;
+      }
+      const afterTotal = c + m + y + k;
+      if (afterTotal > tilLimit) {
+        const allScale = tilLimit / afterTotal;
+        c *= allScale;
+        m *= allScale;
+        y *= allScale;
+        k *= allScale;
+      }
+    }
+  }
+
+  return [
+    clamp255(c * 255),
+    clamp255(m * 255),
+    clamp255(y * 255),
+    clamp255(k * 255),
+  ];
+}
+
+export function calibrateRgbToCmykWithIcc(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  cfg: ColorCalibrationConfig | null | undefined,
+  iccSample: (r: number, g: number, b: number) => [number, number, number, number]
+): [number, number, number, number] {
+  const active = isColorAdjustmentActive(cfg);
+  let r = rIn;
+  let g = gIn;
+  let b = bIn;
+
+  if (active && cfg) {
+    const toneOnly: ColorCalibrationConfig = {
+      ...cfg,
+      cyanOffset: 0,
+      magentaOffset: 0,
+      yellowOffset: 0,
+      blackOffset: 0,
+      blueDePurple: 0,
+    };
+    [r, g, b] = calibrateRgbTuple(rIn, gIn, bIn, toneOnly);
+  }
+
+  const [cRaw, mRaw, yRaw, kRaw] = iccSample(r, g, b);
+  if (!active || !cfg) {
+    return [cRaw, mRaw, yRaw, kRaw];
+  }
+
+  let c = cRaw / 255;
+  let m = mRaw / 255;
+  let y = yRaw / 255;
+  let k = kRaw / 255;
+
+  if (cfg.blueDePurple > 0) {
+    const rf = r / 255;
+    const gf = g / 255;
+    const bf = b / 255;
+    const blueDom = bf - Math.max(rf, gf);
+    if (blueDom > 0.03) {
+      const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDom * 2.1);
+      m = clamp01(m * (1 - 0.42 * strength));
+      c = clamp01(c + 0.06 * strength);
+    }
+  }
+
+  const applyInkOffset = (ink: number, offsetPct: number) => {
+    if (offsetPct === 0) return ink;
+    if (offsetPct > 0) {
+      return clamp01(ink + (offsetPct / 100) * (0.35 + 0.65 * ink));
+    }
+    return clamp01(ink * (1 + offsetPct / 100));
+  };
+
+  c = applyInkOffset(c, cfg.cyanOffset);
+  m = applyInkOffset(m, cfg.magentaOffset);
+  y = applyInkOffset(y, cfg.yellowOffset);
+  k = applyInkOffset(k, cfg.blackOffset);
+
+  const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
+  const totalInk = c + m + y + k;
+  if (totalInk > tilLimit && totalInk > 0.001) {
+    const cmySum = c + m + y;
+    const maxCmyAllowed = Math.max(0, tilLimit - k);
+    if (cmySum > maxCmyAllowed && cmySum > 0.001) {
+      const cmyScale = maxCmyAllowed / cmySum;
+      c *= cmyScale;
+      m *= cmyScale;
+      y *= cmyScale;
+    }
+    const afterTotal = c + m + y + k;
+    if (afterTotal > tilLimit) {
+      const allScale = tilLimit / afterTotal;
+      c *= allScale;
+      m *= allScale;
+      y *= allScale;
+      k *= allScale;
+    }
+  }
+
+  return [
+    clamp255(c * 255),
+    clamp255(m * 255),
+    clamp255(y * 255),
+    clamp255(k * 255),
+  ];
+}
+
+export function applyColorCalibrationToImageData(
+  data: Uint8ClampedArray,
+  cfg?: ColorCalibrationConfig | null
+): void {
+  if (!cfg || !isColorAdjustmentActive(cfg)) return;
+  const len = data.length;
+  for (let i = 0; i < len; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const [r, g, b] = calibrateRgbTuple(data[i], data[i + 1], data[i + 2], cfg);
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}

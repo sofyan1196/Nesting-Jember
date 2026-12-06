@@ -84,15 +84,53 @@ export interface SpotWhiteConfig {
   spotDisplayColor?: SpotDisplayColorMode;
 }
 
+export type ColorCalibrationPresetId =
+  | 'neutral'
+  | 'dtf_vivid'
+  | 'dtf_bright_skin'
+  | 'custom';
+
+export type IccProfileMode = 'none' | 'built_in_srgb' | 'custom_icc';
+
+export interface CustomIccMetadata {
+  fileName: string;
+  description: string;
+  colorSpace: 'RGB' | 'CMYK' | 'GRAY' | 'OTHER';
+  deviceClass: string;
+  version: string;
+  sizeBytes: number;
+}
+
+export interface ColorCalibrationConfig {
+  enabled: boolean;
+  preset: ColorCalibrationPresetId;
+  brightness: number;
+  contrast: number;
+  gamma: number;
+  saturation: number;
+  cyanOffset: number;
+  magentaOffset: number;
+  yellowOffset: number;
+  blackOffset: number;
+  blueDePurple: number;
+  totalInkLimitPercent: number;
+  iccMode: IccProfileMode;
+  customIccMeta?: CustomIccMetadata | null;
+}
+
+export type PrtQualityMode = '720x2400_8p' | '720x1800_6p' | '720x1200_4p';
+
 export interface ExportSettings {
-  format: 'tiff_cmyk_w1' | 'tiff_rgb_w1' | 'png_rgba' | 'pdf_print' | 'w1_mask_png';
+  format: 'tiff_cmyk_w1' | 'tiff_rgb_w1' | 'hoson_prt' | 'png_rgba' | 'pdf_print' | 'w1_mask_png';
   dpi: 150 | 300;
+  prtQualityMode?: PrtQualityMode;
   mirrorHorizontal: boolean;
   includeCutMarks: boolean;
   includeColorBar: boolean;
   autoLockOnExport: boolean;
   filePrefix: string;
   repeatCount: number;
+  colorCalibration?: ColorCalibrationConfig;
 }
 
 export interface SheetMetrics {

@@ -545,9 +545,11 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
             <div className="flex justify-between">
               <dt className="text-slate-400">Susunan Channel</dt>
               <dd className="font-mono-num text-slate-200">
-                {exportFormat === 'tiff_cmyk_w1'
-                  ? `C, M, Y, K + ${safeSpotName} (5-Ch)`
-                  : `R, G, B + ${safeSpotName} (4-Ch)`}
+                {exportFormat === 'hoson_prt'
+                  ? 'K, C, M, Y, W (5-Ch 2-bit .PRT)'
+                  : exportFormat === 'tiff_cmyk_w1'
+                    ? `C, M, Y, K + ${safeSpotName} (5-Ch)`
+                    : `R, G, B + ${safeSpotName} (4-Ch)`}
               </dd>
             </div>
             <div className="flex justify-between">

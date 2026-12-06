@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type {
+  ColorCalibrationConfig,
   RipPresetId,
   RollConfig,
   SheetMetrics,
@@ -8,15 +9,18 @@ import type {
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
+import { Sliders } from 'lucide-react';
 
 interface InspectorSidebarProps {
   roll: RollConfig;
   spotConfig: SpotWhiteConfig;
   exportDpi?: 150 | 300;
+  colorCalibration?: ColorCalibrationConfig;
   metrics: SheetMetrics;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onOpenSpotTab: () => void;
+  onOpenColorCalibration: () => void;
 }
 
 const ROLL_PRESETS = [
@@ -31,10 +35,12 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   roll,
   spotConfig,
   exportDpi = 300,
+  colorCalibration,
   metrics,
   onUpdateRoll,
   onUpdateSpot,
   onOpenSpotTab,
+  onOpenColorCalibration,
 }) => {
   const chokePx = resolveChokePx(spotConfig, exportDpi);
   const chokeMm = resolveChokeMm(spotConfig, exportDpi);
@@ -90,6 +96,31 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
   return (
     <aside className="w-[300px] shrink-0 bg-[#232529] border-l border-[#34373D] flex flex-col h-full overflow-y-auto divide-y divide-[#34373D]">
+      {/* Quick Color & ICC Action Bar */}
+      <div className="px-4 py-2.5 bg-[#1E2024]">
+        <button
+          type="button"
+          onClick={onOpenColorCalibration}
+          className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded border text-xs transition-colors ${
+            colorCalibration?.enabled
+              ? 'border-sky-500/60 bg-sky-600/15 text-sky-100 hover:bg-sky-600/25'
+              : 'border-[#34373D] bg-[#181A1E] text-slate-200 hover:border-sky-500/60'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Kalibrasi Warna &amp; ICC</span>
+          </span>
+          <span
+            className={`font-mono-num text-[10px] ${
+              colorCalibration?.enabled ? 'text-sky-300' : 'text-slate-400'
+            }`}
+          >
+            {colorCalibration?.enabled ? 'Aktif' : 'Netral'}
+          </span>
+        </button>
+      </div>
+
       {/* Roll & Nesting Settings */}
       <div className="p-4 space-y-3">
         <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
@@ -420,6 +451,22 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             }
             className="w-full studio-slider"
           />
+          <div className="flex items-center justify-between gap-1 mt-1.5">
+            {[60, 65, 70, 75, 100].map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => onUpdateSpot({ whiteDensityPercent: pct })}
+                className={`flex-1 py-0.5 font-mono-num text-[10px] rounded border transition-colors ${
+                  spotConfig.whiteDensityPercent === pct
+                    ? 'border-sky-500/60 bg-sky-600/20 text-sky-300 font-medium'
+                    : 'border-[#34373D] bg-[#1A1B1E] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {pct}%
+              </button>
+            ))}
+          </div>
         </div>
 
         <div>

@@ -162,10 +162,17 @@ function createWindow() {
   });
 }
 
-ipcMain.handle('nestprint:pick-directory', async () => {
+ipcMain.handle('nestprint:pick-directory', async (_event, options) => {
+  const opts = options && typeof options === 'object' ? options : {};
   const result = await dialog.showOpenDialog(mainWindow || undefined, {
-    title: 'Pilih Folder Tujuan Cetak (Hot Folder FlexiPRINT)',
-    buttonLabel: 'Pilih Folder Ini',
+    title:
+      typeof opts.title === 'string' && opts.title.trim()
+        ? opts.title
+        : 'Pilih Folder Tujuan Cetak (Hot Folder FlexiPRINT)',
+    buttonLabel:
+      typeof opts.buttonLabel === 'string' && opts.buttonLabel.trim()
+        ? opts.buttonLabel
+        : 'Pilih Folder Ini',
     properties: ['openDirectory', 'createDirectory'],
   });
 
@@ -206,6 +213,51 @@ ipcMain.handle('nestprint:write-file', async (_event, payload) => {
     ? bytes
     : Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes);
   await fs.promises.writeFile(targetPath, buffer);
+  return { ok: true, filePath: targetPath };
+});
+
+function resolveSafeSubdirPath(dirPath, subDir) {
+  const resolvedDir = path.resolve(String(dirPath || ''));
+  if (!authorizedDirs.has(resolvedDir) || !isExistingDirectory(resolvedDir)) {
+    throw new Error('Folder proyek lokal belum dipilih atau tidak lagi tersedia.');
+  }
+  const safeSub = String(subDir || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .trim();
+  if (!safeSub || safeSub === '.' || safeSub === '..') {
+    return resolvedDir;
+  }
+  const targetSub = path.resolve(resolvedDir, safeSub);
+  if (path.dirname(targetSub) !== resolvedDir) {
+    throw new Error('Nama subfolder tanggal tidak valid.');
+  }
+  return targetSub;
+}
+
+ipcMain.handle('nestprint:ensure-subdir', async (_event, payload) => {
+  const { dirPath, subDir } = payload || {};
+  const targetSub = resolveSafeSubdirPath(dirPath, subDir);
+  await fs.promises.mkdir(targetSub, { recursive: true });
+  return { ok: true, subPath: targetSub };
+});
+
+ipcMain.handle('nestprint:write-subdir-file', async (_event, payload) => {
+  const { dirPath, subDir, filename, content } = payload || {};
+  const targetSub = resolveSafeSubdirPath(dirPath, subDir);
+  await fs.promises.mkdir(targetSub, { recursive: true });
+
+  const baseName = path
+    .basename(String(filename || 'proyek.nestprint'))
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .trim();
+  if (!baseName || baseName === '.' || baseName === '..') {
+    throw new Error('Nama file proyek tidak valid.');
+  }
+  const targetPath = path.resolve(targetSub, baseName);
+  if (path.dirname(targetPath) !== targetSub) {
+    throw new Error('Jalur penulisan proyek di luar folder yang dipilih.');
+  }
+  await fs.promises.writeFile(targetPath, String(content || ''), 'utf8');
   return { ok: true, filePath: targetPath };
 });
 

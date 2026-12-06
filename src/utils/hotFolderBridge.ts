@@ -19,13 +19,20 @@ export interface HotFolderDirectoryHandle {
   desktopPath?: string;
   queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  getDirectoryHandle?: (
+    name: string,
+    options?: { create?: boolean }
+  ) => Promise<HotFolderDirectoryHandle>;
   getFileHandle: (name: string, options?: { create?: boolean }) => Promise<HotFolderFileHandle>;
 }
 
 interface NestPrintDesktopBridge {
   isElectron: boolean;
   platform: string;
-  pickHotFolder: () => Promise<{
+  pickHotFolder: (options?: {
+    title?: string;
+    buttonLabel?: string;
+  }) => Promise<{
     canceled: boolean;
     dirPath: string | null;
     name: string | null;
@@ -39,6 +46,16 @@ interface NestPrintDesktopBridge {
     dirPath: string,
     filename: string,
     bytes: Uint8Array
+  ) => Promise<{ ok: boolean; filePath: string }>;
+  ensureSubdir?: (
+    dirPath: string,
+    subDir: string
+  ) => Promise<{ ok: boolean; subPath?: string }>;
+  writeSubdirFile?: (
+    dirPath: string,
+    subDir: string,
+    filename: string,
+    content: string
   ) => Promise<{ ok: boolean; filePath: string }>;
   saveProjectFile?: (
     defaultFilename: string,
@@ -61,6 +78,8 @@ const DB_NAME = 'nestprint_hotfolder_db';
 const STORE_NAME = 'handles';
 const HANDLE_KEY = 'flexiprint_titan';
 const DESKTOP_HOTFOLDER_KEY = 'nestprint_desktop_hotfolder_v1';
+const PROJECT_HANDLE_KEY = 'project_local_folder';
+const DESKTOP_PROJECT_FOLDER_KEY = 'nestprint_desktop_project_folder_v1';
 
 function getDesktopBridge(): NestPrintDesktopBridge | null {
   if (typeof window === 'undefined') return null;
@@ -326,3 +345,233 @@ export async function writeBlobToHotFolder(
   await writable.write(blob);
   await writable.close();
 }
+
+function sanitizeSubdirName(subDir: string): string {
+  const cleaned = String(subDir || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return cleaned;
+}
+
+async function saveProjectFolderHandle(handle: HotFolderDirectoryHandle): Promise<void> {
+  if (handle.desktopPath) {
+    try {
+      localStorage.setItem(
+        DESKTOP_PROJECT_FOLDER_KEY,
+        JSON.stringify({ dirPath: handle.desktopPath, name: handle.name })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openHandleDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(handle, PROJECT_HANDLE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function loadSavedProjectFolderHandle(): Promise<HotFolderDirectoryHandle | null> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    try {
+      const raw = localStorage.getItem(DESKTOP_PROJECT_FOLDER_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { dirPath?: string; name?: string };
+      if (!parsed.dirPath) return null;
+      const check = await desktop.validateHotFolder(parsed.dirPath);
+      if (!check.valid) {
+        localStorage.removeItem(DESKTOP_PROJECT_FOLDER_KEY);
+        return null;
+      }
+      return createDesktopFolderHandle(
+        check.dirPath || parsed.dirPath,
+        check.name || parsed.name || parsed.dirPath
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openHandleDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(PROJECT_HANDLE_KEY);
+      req.onsuccess = () => resolve((req.result as HotFolderDirectoryHandle) || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function clearSavedProjectFolderHandle(): Promise<void> {
+  try {
+    localStorage.removeItem(DESKTOP_PROJECT_FOLDER_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openHandleDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(PROJECT_HANDLE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function ensureProjectDateSubdir(
+  handle: HotFolderDirectoryHandle,
+  dateSubdir: string
+): Promise<boolean> {
+  const safeSubdir = sanitizeSubdirName(dateSubdir);
+  const desktop = getDesktopBridge();
+  if (desktop && handle.desktopPath) {
+    if (typeof desktop.ensureSubdir !== 'function') return false;
+    try {
+      const res = await desktop.ensureSubdir(handle.desktopPath, safeSubdir);
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const allowed = await ensureHotFolderPermission(handle);
+    if (!allowed || typeof handle.getDirectoryHandle !== 'function') return false;
+    await handle.getDirectoryHandle(safeSubdir, { create: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function pickAndSaveProjectFolder(initialDateSubdir?: string): Promise<{
+  handle: HotFolderDirectoryHandle | null;
+  error?: string;
+  createdSubdir?: boolean;
+}> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    try {
+      const picked = await desktop.pickHotFolder({
+        title: 'Pilih Folder Proyek Lokal (Otomatis Buat Folder Tanggal)',
+        buttonLabel: 'Pilih Folder Proyek',
+      });
+      if (picked.canceled || !picked.dirPath) {
+        return { handle: null };
+      }
+      const handle = createDesktopFolderHandle(
+        picked.dirPath,
+        picked.name || picked.dirPath
+      );
+      await saveProjectFolderHandle(handle);
+      let createdSubdir = false;
+      if (initialDateSubdir) {
+        createdSubdir = await ensureProjectDateSubdir(handle, initialDateSubdir);
+      }
+      return { handle, createdSubdir };
+    } catch (err) {
+      return {
+        handle: null,
+        error: err instanceof Error ? err.message : 'Gagal memilih folder proyek lokal di Windows.',
+      };
+    }
+  }
+
+  if (!isHotFolderApiSupported()) {
+    return {
+      handle: null,
+      error:
+        'Browser ini belum mendukung akses folder langsung. Gunakan Chrome/Edge, pasang Desktop PWA, atau gunakan aplikasi versi .exe Windows.',
+    };
+  }
+
+  try {
+    const picker = (window as unknown as PickerWindow).showDirectoryPicker!;
+    const handle = await picker({
+      id: 'sofnest_project_local_folder',
+      mode: 'readwrite',
+      startIn: 'documents',
+    });
+    await saveProjectFolderHandle(handle);
+    let createdSubdir = false;
+    if (initialDateSubdir) {
+      createdSubdir = await ensureProjectDateSubdir(handle, initialDateSubdir);
+    }
+    return { handle, createdSubdir };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { handle: null };
+    }
+    if (err instanceof DOMException && err.name === 'SecurityError') {
+      return {
+        handle: null,
+        error:
+          'Akses folder lokal langsung diblokir oleh mode pratinjau tersemat. Pasang sebagai Desktop App (Install PWA), buka di tab browser penuh, atau gunakan versi .exe Windows.',
+      };
+    }
+    return {
+      handle: null,
+      error: err instanceof Error ? err.message : 'Gagal memilih Folder Proyek Lokal.',
+    };
+  }
+}
+
+export async function writeProjectToLocalFolder(
+  handle: HotFolderDirectoryHandle,
+  dateSubdir: string,
+  filename: string,
+  content: string
+): Promise<void> {
+  const safeSubdir = sanitizeSubdirName(dateSubdir);
+  const desktop = getDesktopBridge();
+  if (desktop && handle.desktopPath) {
+    if (typeof desktop.writeSubdirFile !== 'function') {
+      throw new Error('Bridge desktop belum mendukung penulisan subfolder proyek.');
+    }
+    await desktop.writeSubdirFile(handle.desktopPath, safeSubdir, filename, content);
+    return;
+  }
+
+  const allowed = await ensureHotFolderPermission(handle);
+  if (!allowed) {
+    throw new Error(
+      'Izin tulis ke Folder Proyek Lokal belum aktif. Buka menu Simpan/Proyek lalu pilih ulang folder lokal.'
+    );
+  }
+  if (typeof handle.getDirectoryHandle !== 'function') {
+    throw new Error('Browser ini tidak mendukung pembuatan subfolder tanggal otomatis.');
+  }
+  const subHandle = await handle.getDirectoryHandle(safeSubdir, { create: true });
+  const fileHandle = await subHandle.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(new Blob([content], { type: 'application/json' }));
+  await writable.close();
+}
+

@@ -89,8 +89,14 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         keys: ['Ctrl', 'S'],
-        label: 'Simpan / Arsip Proyek',
-        description: 'Membuka jendela Simpan Proyek & Arsip per Tanggal.',
+        label: 'Simpan Cepat / Update Proyek',
+        description:
+          'Langsung update proyek aktif (Arsip + Folder Lokal); jika belum tersimpan akan meminta Simpan Baru.',
+      },
+      {
+        keys: ['Ctrl', 'Shift', 'S'],
+        label: 'Simpan Baru / Arsip Proyek',
+        description: 'Membuka jendela Simpan Baru, atur Folder Lokal & Arsip per Tanggal.',
       },
       {
         keys: ['Ctrl', 'E'],

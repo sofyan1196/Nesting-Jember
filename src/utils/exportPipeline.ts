@@ -8,6 +8,20 @@ import type {
 } from '../types/dtf';
 import { computeSpotWhiteMask, resolveChokeRadiusPx } from './spotWhiteEngine';
 import { sanitizeSpotChannelName, StreamingTiffBuilder } from './tiffEncoder';
+import {
+  applyColorCalibrationToImageData,
+  isColorAdjustmentActive,
+} from './colorCalibration';
+import {
+  buildRgbToCmykLutFromIcc,
+  createBuiltInSrgbIccProfile,
+} from './iccProfile';
+import {
+  PRT_MAX_SAFE_BYTES,
+  PRT_QUALITY_SPECS,
+  resolvePrtMetrics,
+  StreamingPrtBuilder,
+} from './prtEncoder';
 
 function yieldToMain(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -38,6 +52,8 @@ export function buildExportFilename(params: {
     case 'tiff_cmyk_w1':
     case 'tiff_rgb_w1':
       return `${stem}.tiff`;
+    case 'hoson_prt':
+      return `${stem}.prt`;
     case 'w1_mask_png':
       return `${stem}_MASK.png`;
     case 'pdf_print':
@@ -214,6 +230,29 @@ function applyBottomColorBarToSpotMask(
   }
 }
 
+function resolveTiffIccProfileBytes(
+  exportSettings: ExportSettings,
+  colorMode: 'cmyk_w1' | 'rgb_w1',
+  customIccBytes?: Uint8Array | null
+): Uint8Array | null {
+  const cal = exportSettings.colorCalibration;
+  const iccMode = cal?.iccMode ?? 'built_in_srgb';
+  if (iccMode === 'none') return null;
+
+  if (iccMode === 'custom_icc' && customIccBytes && customIccBytes.byteLength > 0) {
+    const cs = cal?.customIccMeta?.colorSpace;
+    if (colorMode === 'cmyk_w1' && cs === 'CMYK') return customIccBytes;
+    if (colorMode === 'rgb_w1' && cs === 'RGB') return customIccBytes;
+    // Incompatible ICC space with TIFF photometric mode: fall back cleanly
+    return colorMode === 'rgb_w1' ? createBuiltInSrgbIccProfile() : null;
+  }
+
+  if (colorMode === 'rgb_w1' && iccMode === 'built_in_srgb') {
+    return createBuiltInSrgbIccProfile();
+  }
+  return null;
+}
+
 export async function exportSheetPrintFile(params: {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
@@ -222,6 +261,7 @@ export async function exportSheetPrintFile(params: {
   sheetHeightCm: number;
   spotConfig: SpotWhiteConfig;
   exportSettings: ExportSettings;
+  customIccBytes?: Uint8Array | null;
   onProgress: (percent: number, label: string) => void;
 }): Promise<{ blob: Blob; filename: string; pixelWidth: number; pixelHeight: number }> {
   const {
@@ -232,6 +272,7 @@ export async function exportSheetPrintFile(params: {
     sheetHeightCm,
     spotConfig,
     exportSettings,
+    customIccBytes,
     onProgress,
   } = params;
 
@@ -251,10 +292,187 @@ export async function exportSheetPrintFile(params: {
     format: exportSettings.format,
   });
 
+  if (exportSettings.format === 'hoson_prt') {
+    const qualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+    const qualitySpec = PRT_QUALITY_SPECS[qualityMode] ?? PRT_QUALITY_SPECS['720x2400_8p'];
+    const prtMetrics = resolvePrtMetrics(roll.widthCm, sheetHeightCm, qualityMode);
+
+    if (prtMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES) {
+      const estGb = (prtMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2);
+      throw new Error(
+        `Ukuran file .PRT (${estGb} GB) melebihi batas aman memori (1.85 GB). Turunkan ke 720×1200 4Pass atau pecah panel lebih pendek.`
+      );
+    }
+
+    onProgress(2, 'Menyiapkan encoder Hoson .PRT & tabel warna...');
+    await yieldToMain();
+
+    const iccLut =
+      exportSettings.colorCalibration?.iccMode === 'custom_icc' && customIccBytes
+        ? buildRgbToCmykLutFromIcc(customIccBytes)
+        : null;
+
+    const xDpi = prtMetrics.xDpi; // 720
+    const yDpi = prtMetrics.yDpi; // 2400 | 1800 | 1200
+    const pxPerCm720 = xDpi / 2.54;
+    const width720 = prtMetrics.widthPx;
+    const height720Total = Math.max(1, Math.round(sheetHeightCm * pxPerCm720));
+    const padRows720 = Math.ceil(resolveChokeRadiusPx(spotConfig, xDpi, dpi || 300)) + 4;
+    const stripRowsOut = 256;
+
+    const prtBuilder = new StreamingPrtBuilder({
+      widthPx: prtMetrics.widthPx,
+      heightPx: prtMetrics.heightPx,
+      xDpi,
+      yDpi,
+      passes: qualitySpec.passes,
+      colorCalibration: exportSettings.colorCalibration,
+      iccLut,
+    });
+
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = width720;
+    const sCtx = stripCanvas.getContext('2d', { willReadFrequently: true });
+    if (!sCtx) throw new Error('Kanvas strip export .PRT tidak tersedia.');
+
+    const totalStrips = Math.ceil(prtMetrics.heightPx / stripRowsOut);
+    const barHeight720 = Math.round(2.0 * pxPerCm720);
+    const barTop720 = Math.max(0, height720Total - barHeight720);
+
+    for (let s = 0; s < totalStrips; s++) {
+      const yOutStart = s * stripRowsOut;
+      const rowsOut = Math.min(stripRowsOut, prtMetrics.heightPx - yOutStart);
+      const y720Start = Math.floor((yOutStart * xDpi) / yDpi);
+      const y720End = Math.min(
+        height720Total - 1,
+        Math.floor(((yOutStart + rowsOut - 1) * xDpi) / yDpi)
+      );
+      const rows720 = Math.max(1, y720End - y720Start + 1);
+
+      const padTop = Math.min(padRows720, y720Start);
+      const padBottom = Math.min(padRows720, Math.max(0, height720Total - (y720Start + rows720)));
+      const bandHeight720 = padTop + rows720 + padBottom;
+      const bandTopPx720 = y720Start - padTop;
+
+      const bandHasItems = sheetItems.some((item) => {
+        const itemTop = item.yCm * pxPerCm720;
+        const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
+        return itemBot >= bandTopPx720 - 4 && itemTop <= bandTopPx720 + bandHeight720 + 4;
+      });
+      const bandHasColorBar =
+        exportSettings.includeColorBar && bandTopPx720 + bandHeight720 > barTop720;
+      const bandHasCutMarks =
+        exportSettings.includeCutMarks &&
+        (bandTopPx720 < Math.round(1.6 * pxPerCm720) ||
+          bandTopPx720 + bandHeight720 > height720Total - Math.round(1.6 * pxPerCm720));
+
+      if (!bandHasItems && !bandHasColorBar && !bandHasCutMarks) {
+        prtBuilder.appendEmptyRows(rowsOut);
+      } else {
+        stripCanvas.height = bandHeight720;
+        sCtx.clearRect(0, 0, width720, bandHeight720);
+        sCtx.save();
+        sCtx.translate(0, -bandTopPx720);
+
+        for (const item of sheetItems) {
+          const asset = assetMap.get(item.assetId);
+          if (!asset) continue;
+          const itemTop = item.yCm * pxPerCm720;
+          const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
+          if (itemBot < bandTopPx720 - 4 || itemTop > bandTopPx720 + bandHeight720 + 4) {
+            continue;
+          }
+          drawPlacedItemToContext(
+            sCtx,
+            item,
+            asset,
+            pxPerCm720,
+            roll.widthCm,
+            exportSettings.mirrorHorizontal
+          );
+        }
+
+        if (exportSettings.includeCutMarks) {
+          drawCutMarks(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
+        }
+        if (exportSettings.includeColorBar) {
+          drawBottomColorBar(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
+        }
+        sCtx.restore();
+
+        const bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
+        const fullSpotMask = computeSpotWhiteMask(
+          bandImg.data,
+          width720,
+          bandHeight720,
+          spotConfig,
+          xDpi,
+          dpi || 300
+        );
+
+        if (exportSettings.includeColorBar) {
+          applyBottomColorBarToSpotMask(
+            fullSpotMask,
+            bandTopPx720,
+            bandHeight720,
+            width720,
+            height720Total,
+            roll.marginCm,
+            pxPerCm720,
+            spotConfig.whiteDensityPercent
+          );
+        }
+
+        const slicePxStart = padTop * width720;
+        const slicePxCount = rows720 * width720;
+        const stripRgba = bandImg.data.subarray(
+          slicePxStart * 4,
+          (slicePxStart + slicePxCount) * 4
+        );
+        const stripWhite = fullSpotMask.subarray(slicePxStart, slicePxStart + slicePxCount);
+
+        prtBuilder.appendStripFrom720(
+          stripRgba,
+          stripWhite,
+          rows720,
+          y720Start,
+          yOutStart,
+          rowsOut
+        );
+      }
+
+      if (s % 2 === 0 || s === totalStrips - 1) {
+        const pct = Math.max(3, Math.round(((s + 1) / totalStrips) * 95));
+        onProgress(
+          pct,
+          `Merender halftone 2-bit KCMYW .PRT (${s + 1}/${totalStrips})...`
+        );
+        await yieldToMain();
+      }
+    }
+
+    onProgress(98, 'Menyusun header biner 48-byte & file .PRT...');
+    await yieldToMain();
+    const blob = prtBuilder.buildBlob();
+    onProgress(100, 'File .PRT siap mesin selesai dibuat.');
+
+    return {
+      blob,
+      filename: resolvedFilename,
+      pixelWidth: prtMetrics.widthPx,
+      pixelHeight: prtMetrics.heightPx,
+    };
+  }
+
   if (exportSettings.format === 'tiff_cmyk_w1' || exportSettings.format === 'tiff_rgb_w1') {
     const colorMode = exportSettings.format === 'tiff_cmyk_w1' ? 'cmyk_w1' : 'rgb_w1';
     const stripRows = 256;
     const padRows = Math.ceil(resolveChokeRadiusPx(spotConfig, dpi, dpi)) + 4;
+    const iccProfileBytes = resolveTiffIccProfileBytes(
+      exportSettings,
+      colorMode,
+      customIccBytes
+    );
 
     const builder = new StreamingTiffBuilder({
       width: widthPx,
@@ -265,6 +483,8 @@ export async function exportSheetPrintFile(params: {
       spotPolarity: spotConfig.spotPolarity ?? 'photoshop_inverted',
       spotDisplayColor: spotConfig.spotDisplayColor ?? 'cmyk_100',
       stripRows,
+      colorCalibration: exportSettings.colorCalibration,
+      iccProfileBytes,
     });
 
     const stripCanvas = document.createElement('canvas');
@@ -399,6 +619,14 @@ export async function exportSheetPrintFile(params: {
       );
       await yieldToMain();
     }
+  }
+
+  if (isColorAdjustmentActive(exportSettings.colorCalibration) && exportSettings.format !== 'w1_mask_png') {
+    onProgress(68, 'Menerapkan kalibrasi warna DTF...');
+    await yieldToMain();
+    const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
+    applyColorCalibrationToImageData(imgData.data, exportSettings.colorCalibration);
+    ctx.putImageData(imgData, 0, 0);
   }
 
   if (exportSettings.includeCutMarks) {

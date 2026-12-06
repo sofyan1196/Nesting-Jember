@@ -107,6 +107,244 @@ function parseSvgPhysicalDimensionsCm(svgText: string): { widthCm: number; heigh
   return null;
 }
 
+export type RasterImportDpiMode = 'auto_300' | 'auto_600' | 'force_600';
+
+export interface ParseDesignFileOptions {
+  dpiMode?: RasterImportDpiMode;
+}
+
+function isValidDpiValue(dpi: number): boolean {
+  return Number.isFinite(dpi) && dpi >= 24 && dpi <= 4800;
+}
+
+function parseTiffExifDpi(tiffBytes: Uint8Array): { dpiX: number; dpiY: number } | null {
+  if (tiffBytes.length < 14) return null;
+  const view = new DataView(tiffBytes.buffer, tiffBytes.byteOffset, tiffBytes.byteLength);
+  const b0 = tiffBytes[0];
+  const b1 = tiffBytes[1];
+  let littleEndian: boolean;
+  if (b0 === 0x49 && b1 === 0x49) {
+    littleEndian = true; // II
+  } else if (b0 === 0x4d && b1 === 0x4d) {
+    littleEndian = false; // MM
+  } else {
+    return null;
+  }
+
+  if (view.getUint16(2, littleEndian) !== 42) return null;
+  const ifd0Offset = view.getUint32(4, littleEndian);
+  if (ifd0Offset + 2 > tiffBytes.length) return null;
+
+  const entryCount = view.getUint16(ifd0Offset, littleEndian);
+  let xResRaw: number | null = null;
+  let yResRaw: number | null = null;
+  let unit = 2; // EXIF default: inches
+
+  const readRational = (valOffset: number): number | null => {
+    if (valOffset + 8 > tiffBytes.length) return null;
+    const num = view.getUint32(valOffset, littleEndian);
+    const den = view.getUint32(valOffset + 4, littleEndian);
+    if (den === 0) return null;
+    return num / den;
+  };
+
+  for (let i = 0; i < entryCount; i++) {
+    const entryPos = ifd0Offset + 2 + i * 12;
+    if (entryPos + 12 > tiffBytes.length) break;
+    const tag = view.getUint16(entryPos, littleEndian);
+    const type = view.getUint16(entryPos + 2, littleEndian);
+    const count = view.getUint32(entryPos + 4, littleEndian);
+
+    if (tag === 0x011a && type === 5 && count >= 1) {
+      xResRaw = readRational(view.getUint32(entryPos + 8, littleEndian));
+    } else if (tag === 0x011b && type === 5 && count >= 1) {
+      yResRaw = readRational(view.getUint32(entryPos + 8, littleEndian));
+    } else if (tag === 0x0128 && type === 3 && count >= 1) {
+      unit = view.getUint16(entryPos + 8, littleEndian);
+    }
+  }
+
+  const xVal = xResRaw ?? yResRaw;
+  const yVal = yResRaw ?? xResRaw;
+  if (!xVal || !yVal) return null;
+
+  // unit 3 = centimeters, unit 2 = inches (default)
+  const factor = unit === 3 ? 2.54 : 1;
+  const dpiX = Math.round(xVal * factor);
+  const dpiY = Math.round(yVal * factor);
+  if (isValidDpiValue(dpiX) && isValidDpiValue(dpiY)) {
+    return { dpiX, dpiY };
+  }
+  return null;
+}
+
+function extractPngDpi(bytes: Uint8Array): { dpiX: number; dpiY: number } | null {
+  if (
+    bytes.length < 24 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47
+  ) {
+    return null;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 8;
+  let exifFallback: { dpiX: number; dpiY: number } | null = null;
+
+  while (pos + 12 <= bytes.length) {
+    const len = view.getUint32(pos, false);
+    const type = String.fromCharCode(
+      bytes[pos + 4],
+      bytes[pos + 5],
+      bytes[pos + 6],
+      bytes[pos + 7]
+    );
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > bytes.length) break;
+
+    if (type === 'pHYs' && len >= 9) {
+      const ppux = view.getUint32(dataStart, false);
+      const ppuy = view.getUint32(dataStart + 4, false);
+      const unit = bytes[dataStart + 8];
+      if (unit === 1 && ppux > 0 && ppuy > 0) {
+        const dpiX = Math.round(ppux * 0.0254);
+        const dpiY = Math.round(ppuy * 0.0254);
+        if (isValidDpiValue(dpiX) && isValidDpiValue(dpiY)) {
+          return { dpiX, dpiY };
+        }
+      }
+    } else if (type === 'eXIf' && len >= 14 && !exifFallback) {
+      const slice = bytes.subarray(dataStart, dataEnd);
+      exifFallback = parseTiffExifDpi(slice);
+    }
+
+    if (type === 'IEND') break;
+    pos = dataEnd + 4;
+  }
+
+  return exifFallback;
+}
+
+function extractJpegDpi(bytes: Uint8Array): { dpiX: number; dpiY: number } | null {
+  if (bytes.length < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 2;
+  let jfifCandidate: { dpiX: number; dpiY: number } | null = null;
+  let exifCandidate: { dpiX: number; dpiY: number } | null = null;
+
+  while (pos + 4 <= bytes.length) {
+    if (bytes[pos] !== 0xff) break;
+    while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos++];
+    if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (pos + 2 > bytes.length) break;
+
+    const segLen = view.getUint16(pos, false);
+    if (segLen < 2 || pos + segLen > bytes.length) break;
+    const dataStart = pos + 2;
+    const dataLen = segLen - 2;
+
+    if (
+      marker === 0xe0 &&
+      dataLen >= 12 &&
+      bytes[dataStart] === 0x4a &&
+      bytes[dataStart + 1] === 0x46 &&
+      bytes[dataStart + 2] === 0x49 &&
+      bytes[dataStart + 3] === 0x46 &&
+      bytes[dataStart + 4] === 0x00
+    ) {
+      const units = bytes[dataStart + 7];
+      const xDen = view.getUint16(dataStart + 8, false);
+      const yDen = view.getUint16(dataStart + 10, false);
+      if (units === 1 && isValidDpiValue(xDen) && isValidDpiValue(yDen)) {
+        jfifCandidate = { dpiX: xDen, dpiY: yDen };
+      } else if (units === 2 && xDen > 0 && yDen > 0) {
+        const dpiX = Math.round(xDen * 2.54);
+        const dpiY = Math.round(yDen * 2.54);
+        if (isValidDpiValue(dpiX) && isValidDpiValue(dpiY)) {
+          jfifCandidate = { dpiX, dpiY };
+        }
+      }
+    } else if (
+      marker === 0xe1 &&
+      dataLen >= 18 &&
+      bytes[dataStart] === 0x45 &&
+      bytes[dataStart + 1] === 0x78 &&
+      bytes[dataStart + 2] === 0x69 &&
+      bytes[dataStart + 3] === 0x66 &&
+      bytes[dataStart + 4] === 0x00 &&
+      bytes[dataStart + 5] === 0x00
+    ) {
+      exifCandidate = parseTiffExifDpi(bytes.subarray(dataStart + 6, dataStart + dataLen));
+    }
+
+    pos += segLen;
+  }
+
+  if (exifCandidate && jfifCandidate) {
+    // Prefer EXIF unless EXIF is 72/96 placeholder while JFIF carries print DPI
+    if (exifCandidate.dpiX <= 96 && jfifCandidate.dpiX >= 150) {
+      return jfifCandidate;
+    }
+    return exifCandidate;
+  }
+  return exifCandidate || jfifCandidate;
+}
+
+function extractWebpDpi(bytes: Uint8Array): { dpiX: number; dpiY: number } | null {
+  if (
+    bytes.length < 20 ||
+    String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'RIFF' ||
+    String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) !== 'WEBP'
+  ) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 12;
+  while (pos + 8 <= bytes.length) {
+    const fourCC = String.fromCharCode(
+      bytes[pos],
+      bytes[pos + 1],
+      bytes[pos + 2],
+      bytes[pos + 3]
+    );
+    const size = view.getUint32(pos + 4, true);
+    const dataStart = pos + 8;
+    const dataEnd = dataStart + size;
+    if (dataEnd > bytes.length) break;
+    if (fourCC === 'EXIF' && size >= 14) {
+      const hasExifHeader =
+        bytes[dataStart] === 0x45 &&
+        bytes[dataStart + 1] === 0x78 &&
+        bytes[dataStart + 2] === 0x69 &&
+        bytes[dataStart + 3] === 0x66 &&
+        bytes[dataStart + 4] === 0x00 &&
+        bytes[dataStart + 5] === 0x00;
+      const tiffSlice = bytes.subarray(hasExifHeader ? dataStart + 6 : dataStart, dataEnd);
+      const parsed = parseTiffExifDpi(tiffSlice);
+      if (parsed) return parsed;
+    }
+    pos = dataEnd + (size % 2);
+  }
+  return null;
+}
+
+export function extractRasterDpiFromBytes(
+  bytes: Uint8Array,
+  ext: string
+): { dpiX: number; dpiY: number } | null {
+  const lower = ext.toLowerCase();
+  if (lower === 'png') return extractPngDpi(bytes);
+  if (lower === 'jpg' || lower === 'jpeg') return extractJpegDpi(bytes);
+  if (lower === 'webp') return extractWebpDpi(bytes);
+  return null;
+}
+
 function buildImportCandidate(params: {
   label: string;
   kind: ImportCandidate['kind'];
@@ -287,7 +525,7 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
 
     const hRes = psd.imageResources?.resolutionInfo?.horizontalResolution;
     const dpi = hRes && hRes >= 36 && hRes <= 1200 ? Math.round(hRes) : 300;
-    const maxPx = 2800;
+    const maxPx = 4096;
     const scale = Math.min(1, maxPx / Math.max(1, Math.max(psd.width, psd.height)));
     const effectiveDpi = Math.round(dpi * scale);
 
@@ -431,7 +669,10 @@ export function splitDesignAsset(asset: DesignAsset, mergeGapMm = 4): DesignAsse
   }));
 }
 
-export async function parseDesignFile(file: File): Promise<DesignAsset> {
+export async function parseDesignFile(
+  file: File,
+  options?: ParseDesignFileOptions
+): Promise<DesignAsset> {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
   if (ext === 'svg') {
@@ -476,6 +717,28 @@ export async function parseDesignFile(file: File): Promise<DesignAsset> {
   }
 
   if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp') {
+    const dpiMode: RasterImportDpiMode = options?.dpiMode || 'auto_300';
+    const rawBytes = new Uint8Array(await file.arrayBuffer());
+    const detectedDpi = extractRasterDpiFromBytes(rawBytes, ext);
+
+    let resolvedDpiX: number;
+    let resolvedDpiY: number;
+    let hasExplicitDpi = false;
+
+    if (dpiMode === 'force_600') {
+      resolvedDpiX = 600;
+      resolvedDpiY = 600;
+      hasExplicitDpi = true;
+    } else if (detectedDpi) {
+      resolvedDpiX = detectedDpi.dpiX;
+      resolvedDpiY = detectedDpi.dpiY;
+      hasExplicitDpi = true;
+    } else {
+      const fallback = dpiMode === 'auto_600' ? 600 : 300;
+      resolvedDpiX = fallback;
+      resolvedDpiY = fallback;
+    }
+
     const url = URL.createObjectURL(file);
     try {
       const img = await loadImageElement(url);
@@ -485,17 +748,24 @@ export async function parseDesignFile(file: File): Promise<DesignAsset> {
       const ctx = canvas.getContext('2d');
       ctx?.drawImage(img, 0, 0);
 
-      const defaultDpi = 300;
-      let widthCm = (canvas.width / defaultDpi) * 2.54;
-      let heightCm = (canvas.height / defaultDpi) * 2.54;
-      if (widthCm < 4) {
-        const scale = 15 / widthCm;
-        widthCm *= scale;
-        heightCm *= scale;
-      } else if (widthCm > 54) {
-        const scale = 28 / widthCm;
-        widthCm *= scale;
-        heightCm *= scale;
+      let widthCm = (canvas.width / resolvedDpiX) * 2.54;
+      let heightCm = (canvas.height / resolvedDpiY) * 2.54;
+
+      // Only apply safety auto-scaling when file has NO embedded DPI metadata
+      // and lands at an extreme size (e.g. stripped 72 DPI banner or tiny icon)
+      if (!hasExplicitDpi) {
+        if (widthCm < 2) {
+          const scale = 15 / widthCm;
+          widthCm *= scale;
+          heightCm *= scale;
+        } else if (widthCm > 56) {
+          const scale = 28 / widthCm;
+          widthCm *= scale;
+          heightCm *= scale;
+        }
+      } else {
+        widthCm = Math.max(0.5, widthCm);
+        heightCm = Math.max(0.5, heightCm);
       }
 
       return {
@@ -504,7 +774,7 @@ export async function parseDesignFile(file: File): Promise<DesignAsset> {
         sourceFormat: ext === 'png' ? 'png' : 'jpg',
         pixelWidth: canvas.width,
         pixelHeight: canvas.height,
-        sourceDpi: defaultDpi,
+        sourceDpi: Math.round(Math.min(resolvedDpiX, resolvedDpiY)),
         widthCm: Number(widthCm.toFixed(2)),
         heightCm: Number(heightCm.toFixed(2)),
         lockAspect: true,

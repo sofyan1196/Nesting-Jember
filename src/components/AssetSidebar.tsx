@@ -15,6 +15,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { DesignAsset } from '../types/dtf';
+import type { RasterImportDpiMode } from '../utils/fileParsers';
 import { PWAInstallButton } from './PWAInstallButton';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
 
@@ -23,6 +24,8 @@ interface AssetSidebarProps {
   selectedAssetId: string | null;
   isParsing: boolean;
   parseError: string | null;
+  rasterImportDpiMode: RasterImportDpiMode;
+  onChangeRasterImportDpiMode: (mode: RasterImportDpiMode) => void;
   onFilesSelected: (files: FileList | File[]) => void;
   onLoadSamples: () => void;
   onSelectAsset: (assetId: string) => void;
@@ -40,6 +43,8 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   selectedAssetId,
   isParsing,
   parseError,
+  rasterImportDpiMode,
+  onChangeRasterImportDpiMode,
   onFilesSelected,
   onLoadSamples,
   onSelectAsset,
@@ -188,6 +193,25 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
           <span>Muat Contoh Desain DTF</span>
         </button>
 
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <span
+            className="text-[11px] text-slate-400 whitespace-nowrap"
+            title="Otomatis membaca DPI asli file (seperti 600 DPI). Gunakan Default/Paksa 600 DPI jika metadata DPI terhapus."
+          >
+            DPI Import
+          </span>
+          <select
+            aria-label="Mode DPI Import Gambar"
+            value={rasterImportDpiMode}
+            onChange={(e) => onChangeRasterImportDpiMode(e.target.value as RasterImportDpiMode)}
+            className="flex-1 min-w-0 h-7 px-2 text-[11px] bg-[#1D1F23] border border-[#34373D] rounded text-slate-200 focus:outline-none focus:border-sky-500"
+          >
+            <option value="auto_300">Auto Baca File (Default 300)</option>
+            <option value="auto_600">Auto Baca File (Default 600)</option>
+            <option value="force_600">Paksa 600 DPI (PNG/JPG)</option>
+          </select>
+        </div>
+
         {parseError && (
           <div className="rounded-md bg-red-950/60 border border-red-800/60 p-2.5 text-[11px] text-red-200 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
@@ -323,16 +347,16 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 </div>
 
                 <div
-                  className="mt-2.5 flex items-center justify-between gap-2"
+                  className="mt-2.5 flex items-center justify-between gap-1.5"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="flex items-center border border-[#34373D] rounded bg-[#1A1B1E]">
+                  <div className="flex items-center border border-[#34373D] rounded bg-[#1A1B1E] shrink-0">
                     <button
                       type="button"
                       onClick={() =>
                         onUpdateAsset(asset.id, { quantity: Math.max(0, asset.quantity - 1) })
                       }
-                      className="px-2 py-1 text-slate-400 hover:text-white transition-colors"
+                      className="px-1.5 py-1 text-slate-400 hover:text-white transition-colors"
                       aria-label="Kurangi jumlah"
                     >
                       <Minus className="w-3 h-3" />
@@ -347,12 +371,12 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                           quantity: Math.max(0, parseInt(e.target.value || '0', 10)),
                         })
                       }
-                      className="w-10 text-center font-mono-num text-xs bg-transparent text-slate-100 focus:outline-none"
+                      className="w-8 text-center font-mono-num text-xs bg-transparent text-slate-100 focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => onUpdateAsset(asset.id, { quantity: asset.quantity + 1 })}
-                      className="px-2 py-1 text-slate-400 hover:text-white transition-colors"
+                      className="px-1.5 py-1 text-slate-400 hover:text-white transition-colors"
                       aria-label="Tambah jumlah"
                     >
                       <Plus className="w-3 h-3" />

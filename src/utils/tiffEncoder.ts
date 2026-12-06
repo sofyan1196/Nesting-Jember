@@ -1,8 +1,14 @@
 import type {
+  ColorCalibrationConfig,
   RipPresetId,
   SpotChannelPolarity,
   SpotDisplayColorMode,
 } from '../types/dtf';
+import {
+  calibrateRgbToCmyk,
+  calibrateRgbTuple,
+  isColorAdjustmentActive,
+} from './colorCalibration';
 
 /**
  * Binary TIFF 6.0 Encoder tailored for Adobe Illustrator, Adobe Photoshop,
@@ -28,6 +34,8 @@ export interface TiffEncodeOptions {
   spotPolarity?: SpotChannelPolarity;
   spotDisplayColor?: SpotDisplayColorMode;
   stripRows?: number;
+  colorCalibration?: ColorCalibrationConfig;
+  iccProfileBytes?: Uint8Array | null;
 }
 
 const RESERVED_PROCESS_NAMES = new Set([
@@ -227,7 +235,10 @@ export function rgbToDtfCmyk(
 }
 
 export class StreamingTiffBuilder {
-  private readonly opts: Required<TiffEncodeOptions>;
+  private readonly opts: Omit<Required<TiffEncodeOptions>, 'colorCalibration' | 'iccProfileBytes'> & {
+    colorCalibration?: ColorCalibrationConfig;
+    iccProfileBytes?: Uint8Array | null;
+  };
   private readonly stripBuffers: Uint8Array[] = [];
   private readonly samplesPerPixel: number;
 
@@ -247,6 +258,8 @@ export class StreamingTiffBuilder {
     const buf = new Uint8Array(pixelCount * this.samplesPerPixel);
     const isCmyk = this.opts.colorMode === 'cmyk_w1';
     const invertSpot = this.opts.spotPolarity === 'photoshop_inverted';
+    const calCfg = this.opts.colorCalibration;
+    const calActive = isColorAdjustmentActive(calCfg);
 
     if (isCmyk) {
       for (let i = 0; i < pixelCount; i++) {
@@ -260,7 +273,9 @@ export class StreamingTiffBuilder {
           buf[dIdx + 4] = spotByte;
           continue;
         }
-        const [c, m, y, k] = rgbToDtfCmyk(rgba[sIdx], rgba[sIdx + 1], rgba[sIdx + 2]);
+        const [c, m, y, k] = calActive
+          ? calibrateRgbToCmyk(rgba[sIdx], rgba[sIdx + 1], rgba[sIdx + 2], calCfg)
+          : rgbToDtfCmyk(rgba[sIdx], rgba[sIdx + 1], rgba[sIdx + 2]);
         const alphaScale = a / 255;
         buf[dIdx] = Math.round(c * alphaScale);
         buf[dIdx + 1] = Math.round(m * alphaScale);
@@ -282,17 +297,27 @@ export class StreamingTiffBuilder {
           buf[dIdx + 1] = 255;
           buf[dIdx + 2] = 255;
           buf[dIdx + 3] = spotByte;
-        } else if (a === 255) {
-          buf[dIdx] = rgba[sIdx];
-          buf[dIdx + 1] = rgba[sIdx + 1];
-          buf[dIdx + 2] = rgba[sIdx + 2];
+          continue;
+        }
+
+        let rr = rgba[sIdx];
+        let gg = rgba[sIdx + 1];
+        let bb = rgba[sIdx + 2];
+        if (calActive && calCfg) {
+          [rr, gg, bb] = calibrateRgbTuple(rr, gg, bb, calCfg);
+        }
+
+        if (a === 255) {
+          buf[dIdx] = rr;
+          buf[dIdx + 1] = gg;
+          buf[dIdx + 2] = bb;
           buf[dIdx + 3] = spotByte;
         } else {
           const alpha = a / 255;
           const inv = 255 * (1 - alpha);
-          buf[dIdx] = Math.round(rgba[sIdx] * alpha + inv);
-          buf[dIdx + 1] = Math.round(rgba[sIdx + 1] * alpha + inv);
-          buf[dIdx + 2] = Math.round(rgba[sIdx + 2] * alpha + inv);
+          buf[dIdx] = Math.round(rr * alpha + inv);
+          buf[dIdx + 1] = Math.round(gg * alpha + inv);
+          buf[dIdx + 2] = Math.round(bb * alpha + inv);
           buf[dIdx + 3] = spotByte;
         }
       }
@@ -310,6 +335,7 @@ export class StreamingTiffBuilder {
       spotChannelName,
       spotDisplayColor,
       stripRows,
+      iccProfileBytes,
     } = this.opts;
     const isCmyk = colorMode === 'cmyk_w1';
     const spp = this.samplesPerPixel;
@@ -317,7 +343,7 @@ export class StreamingTiffBuilder {
     const numStrips = this.stripBuffers.length;
 
     const safeSpotName = sanitizeSpotChannelName(spotChannelName);
-    const softwareBytes = new TextEncoder().encode('NestPrint Studio DTF\0');
+    const softwareBytes = new TextEncoder().encode('SofNest Studio DTF\0');
     const photoshopResources = buildPhotoshopImageResources(
       [safeSpotName],
       baseChannels,
@@ -327,7 +353,7 @@ export class StreamingTiffBuilder {
 
     interface TagSpec {
       tag: number;
-      type: number; // 1=BYTE, 2=ASCII, 3=SHORT, 4=LONG, 5=RATIONAL
+      type: number; // 1=BYTE, 2=ASCII, 3=SHORT, 4=LONG, 5=RATIONAL, 7=UNDEFINED
       count: number;
       valueOrData: number | Uint8Array;
     }
@@ -380,6 +406,16 @@ export class StreamingTiffBuilder {
       { tag: 338, type: 3, count: 1, valueOrData: 0 }, // ExtraSamples = Unspecified (Spot Color)
       { tag: 34377, type: 1, count: photoshopResources.length, valueOrData: photoshopResources }
     );
+
+    if (iccProfileBytes && iccProfileBytes.byteLength > 0) {
+      // TIFF Tag 34675 (InterColorProfile)
+      tags.push({
+        tag: 34675,
+        type: 7,
+        count: iccProfileBytes.byteLength,
+        valueOrData: iccProfileBytes,
+      });
+    }
 
     tags.sort((a, b) => a.tag - b.tag);
 

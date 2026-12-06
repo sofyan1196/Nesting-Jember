@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderKanban, Info, Keyboard } from 'lucide-react';
+import { FolderKanban, Info, Keyboard, Sliders } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
 import { BRANDING } from '../config/branding';
 import { BrandLogo } from './BrandLogo';
@@ -11,6 +11,8 @@ interface TopBarProps {
   onOpenExport: () => void;
   onOpenAbout: () => void;
   onOpenShortcuts: () => void;
+  onOpenColorCalibration: () => void;
+  isColorCalibrationActive?: boolean;
   hasPlacedItems: boolean;
   activeProjectName?: string;
 }
@@ -22,6 +24,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenExport,
   onOpenAbout,
   onOpenShortcuts,
+  onOpenColorCalibration,
+  isColorCalibrationActive,
   hasPlacedItems,
   activeProjectName,
 }) => {
@@ -75,8 +79,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: Shortcuts + About + Project Archive + Primary Export CTA */}
+      {/* Zone 3: Color & ICC + Shortcuts + About + Project Archive + Primary Export CTA */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenColorCalibration}
+          title="Kalibrasi Warna DTF & Profil ICC"
+          aria-label="Kalibrasi Warna DTF & Profil ICC"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+            isColorCalibrationActive
+              ? 'bg-sky-600/20 border-sky-500/60 text-sky-200 hover:bg-sky-600/30'
+              : 'bg-[#1A1B1E] border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-white'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>Warna &amp; ICC</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenShortcuts}
@@ -104,7 +123,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenProjects}
           title={
             activeProjectName
-              ? `Proyek aktif: ${activeProjectName} — Simpan / Buka Proyek (Ctrl+S)`
+              ? `Proyek aktif: ${activeProjectName} — Ctrl+S: Update Cepat · Klik / Ctrl+Shift+S: Arsip & Simpan Baru`
               : 'Simpan atau buka proyek tersimpan per tanggal (Ctrl+S)'
           }
           className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-w-[190px]"

@@ -83,7 +83,7 @@ const HorizontalRuler = React.memo<{
           className="absolute bottom-0 border-l border-slate-600/70"
           style={{ left, height: isMajor ? 10 : 5 }}
         >
-          {isMajor && cm < rollWidthCm - 1 && (
+          {isMajor && cm < rollWidthCm - (pxPerCm < 5.5 ? 5 : 2) && (
             <span className="font-mono-num text-[9px] text-slate-400 absolute -top-3.5 left-1">
               {cm}
             </span>
@@ -946,16 +946,16 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 >
                   {/* Per-Panel Header Bar */}
                   <div
-                    className={`ml-7 mb-2 px-3 py-1.5 rounded border flex items-center justify-between gap-3 text-xs transition-colors ${
+                    className={`ml-7 mb-2 px-3 py-1.5 rounded border flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs transition-colors ${
                       isLockedPanel
                         ? 'bg-[#26221B] border-amber-500/45 text-slate-100'
                         : isFocusedPanel
                           ? 'bg-[#232529] border-sky-500/40 text-slate-100'
                           : 'bg-[#1C1E22] border-[#34373D] text-slate-300'
                     }`}
-                    style={{ width: sheetPxW }}
+                    style={{ width: Math.max(sheetPxW, 280) }}
                   >
-                    <div className="flex items-center gap-2.5 font-mono-num text-[11px] min-w-0 truncate">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[11px] min-w-0">
                       <span className="font-sans font-semibold text-slate-100 whitespace-nowrap">
                         Panel {panel.sheetIndex + 1}
                       </span>
@@ -977,7 +977,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 ml-auto">
                       <button
                         type="button"
                         onClick={(e) => {

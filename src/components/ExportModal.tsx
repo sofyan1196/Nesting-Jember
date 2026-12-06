@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   AlertTriangle,
+  Sliders,
 } from 'lucide-react';
 import type {
   DesignAsset,
@@ -30,6 +31,12 @@ import {
 } from '../utils/hotFolderBridge';
 import { collectLowDpiWarningsForSheets } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
+import {
+  PRT_MAX_SAFE_BYTES,
+  PRT_QUALITY_SPECS,
+  resolvePrtMetrics,
+} from '../utils/prtEncoder';
+import type { PrtQualityMode } from '../types/dtf';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -44,11 +51,13 @@ interface ExportModalProps {
   hotFolderHandle: HotFolderDirectoryHandle | null;
   hotFolderError: string | null;
   lockedSheetIndices: number[];
+  customIccBytes?: Uint8Array | null;
   onPickHotFolder: () => void;
   onClearHotFolder: () => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onUpdateExportSettings: (patch: Partial<ExportSettings>) => void;
   onLockSheets: (sheetIndices: number[]) => void;
+  onOpenColorCalibration?: () => void;
   onClose: () => void;
   onExportSuccess: (message: string) => void;
 }
@@ -77,11 +86,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   hotFolderHandle,
   hotFolderError,
   lockedSheetIndices,
+  customIccBytes,
   onPickHotFolder,
   onClearHotFolder,
   onUpdateSpot,
   onUpdateExportSettings,
   onLockSheets,
+  onOpenColorCalibration,
   onClose,
   onExportSuccess,
 }) => {
@@ -144,8 +155,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const getPanelH = (sheetIdx: number) =>
     getPanelHeightCm(placedItems, sheetIdx, roll, sheetHeightCm);
   const previewSheetIdx = targetList[0] ?? 0;
-  const estW = Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
-  const estH = Math.round((getPanelH(previewSheetIdx) / 2.54) * exportSettings.dpi);
+  const isHosonPrt = exportSettings.format === 'hoson_prt';
+  const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
+  const prtPreviewMetrics = isHosonPrt
+    ? resolvePrtMetrics(roll.widthCm, getPanelH(previewSheetIdx), prtQualityMode)
+    : null;
+  const estW = prtPreviewMetrics
+    ? prtPreviewMetrics.widthPx
+    : Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
+  const estH = prtPreviewMetrics
+    ? prtPreviewMetrics.heightPx
+    : Math.round((getPanelH(previewSheetIdx) / 2.54) * exportSettings.dpi);
+  const prtExceedsSafeLimit = Boolean(
+    prtPreviewMetrics && prtPreviewMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES
+  );
 
   const lowDpiWarnings = collectLowDpiWarningsForSheets(assets, placedItems, targetList);
   const colorBarOverlapsItems =
@@ -201,6 +224,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           sheetHeightCm: panelSheetHeightCm,
           spotConfig,
           exportSettings,
+          customIccBytes,
           onProgress: (pct, lbl) => {
             const overall = Math.round(((i + pct / 100) / targetList.length) * 100);
             setProgress(overall);
@@ -450,12 +474,47 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               >
                 <option value="tiff_cmyk_w1">TIFF CMYK + {safeSpotName}</option>
                 <option value="tiff_rgb_w1">TIFF RGB + {safeSpotName}</option>
+                <option value="hoson_prt">PRT Langsung Mesin (.prt · TT-HS4720-WV-Mini · Beta)</option>
                 <option value="png_rgba">PNG Transparan</option>
                 <option value="pdf_print">PDF Skala Fisik (cm)</option>
                 <option value="w1_mask_png">PNG Masker {safeSpotName}</option>
               </select>
             </label>
           </div>
+
+          {isHosonPrt && prtPreviewMetrics && (
+            <div className="bg-sky-950/30 border border-sky-700/40 rounded p-3 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-sky-200">
+                  Direct RIP Mode: Hoson TT-HS4720-WV-Mini (.PRT)
+                </span>
+                <span className="font-mono-num text-sky-300">
+                  5-Ch KCMYW · 2-bit · ~{(prtPreviewMetrics.estimatedBytes / (1024 * 1024)).toFixed(0)} MB
+                </span>
+              </div>
+              <p className="text-slate-300 leading-snug">
+                Menghasilkan file biner <strong className="text-slate-100">.prt</strong> langsung (header 48-byte <span className="font-mono-num">0x5555</span>, urutan <span className="font-mono-num">K·C·M·Y·W</span>, halftone 2-bit Stochastic). Uji 1 strip pendek di PrintExp sebelum produksi massal.
+              </p>
+              {!exportSettings.mirrorHorizontal && (
+                <div className="flex items-center justify-between gap-2 bg-amber-950/40 border border-amber-700/40 rounded px-2.5 py-1.5 text-amber-200">
+                  <span>PrintExp mencetak .PRT apa adanya — aktifkan Mirror Horizontal agar hasil press tidak terbalik.</span>
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => onUpdateExportSettings({ mirrorHorizontal: true })}
+                    className="px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/20 border border-amber-500/40 text-amber-100 hover:bg-amber-500/30 whitespace-nowrap shrink-0"
+                  >
+                    Aktifkan Mirror
+                  </button>
+                </div>
+              )}
+              {prtExceedsSafeLimit && (
+                <p className="text-red-300 bg-red-950/50 border border-red-700/50 rounded px-2.5 py-1.5">
+                  Ukuran .PRT (~{(prtPreviewMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2)} GB) melewati batas aman 1.85 GB. Pilih mode <strong>720×1200 4 Pass</strong> atau perpendek panjang panel.
+                </p>
+              )}
+            </div>
+          )}
 
           {(exportSettings.format === 'tiff_cmyk_w1' ||
             exportSettings.format === 'tiff_rgb_w1' ||
@@ -617,22 +676,44 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak</span>
-              <select
-                value={exportSettings.dpi}
-                disabled={isExporting}
-                onChange={(e) =>
-                  onUpdateExportSettings({
-                    dpi: parseInt(e.target.value, 10) as 150 | 300,
-                  })
-                }
-                className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
-              >
-                <option value={300}>300 DPI (Produksi)</option>
-                <option value={150}>150 DPI (Cepat / Ringan)</option>
-              </select>
-            </label>
+            {isHosonPrt ? (
+              <label className="block">
+                <span className="block text-[11px] text-slate-400 mb-1">Resolusi &amp; Pass .PRT</span>
+                <select
+                  value={prtQualityMode}
+                  disabled={isExporting}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      prtQualityMode: e.target.value as PrtQualityMode,
+                    })
+                  }
+                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  {Object.values(PRT_QUALITY_SPECS).map((spec) => (
+                    <option key={spec.id} value={spec.id}>
+                      {spec.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label className="block">
+                <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak</span>
+                <select
+                  value={exportSettings.dpi}
+                  disabled={isExporting}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      dpi: parseInt(e.target.value, 10) as 150 | 300,
+                    })
+                  }
+                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  <option value={300}>300 DPI (Produksi)</option>
+                  <option value={150}>150 DPI (Cepat / Ringan)</option>
+                </select>
+              </label>
+            )}
 
             <div className="bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2">
               <span className="block text-[10px] text-slate-400">
@@ -730,6 +811,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <span className="text-slate-400">Densitas Tinta Putih:</span>
               <span className="font-mono-num">{spotConfig.whiteDensityPercent}%</span>
             </div>
+            <div className="flex justify-between items-center pt-1 border-t border-[#2A2D33]">
+              <span className="text-slate-400">Kalibrasi Warna &amp; ICC:</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="font-mono-num text-slate-200">
+                  {exportSettings.colorCalibration?.enabled ? 'Terkalibrasi' : 'Netral'} ·{' '}
+                  {exportSettings.colorCalibration?.iccMode === 'custom_icc' &&
+                  exportSettings.colorCalibration.customIccMeta
+                    ? exportSettings.colorCalibration.customIccMeta.description
+                    : exportSettings.colorCalibration?.iccMode === 'none'
+                      ? 'Tanpa ICC'
+                      : 'sRGB'}
+                </span>
+                {onOpenColorCalibration && (
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={onOpenColorCalibration}
+                    className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 underline disabled:opacity-40"
+                  >
+                    <Sliders className="w-3 h-3" />
+                    <span>Edit</span>
+                  </button>
+                )}
+              </span>
+            </div>
             {(exportSettings.format === 'tiff_cmyk_w1' ||
               exportSettings.format === 'tiff_rgb_w1') && (
               <p className="text-[10px] text-slate-400 pt-1 border-t border-[#2A2D33] leading-snug">
@@ -809,7 +915,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isExporting}
+            disabled={isExporting || prtExceedsSafeLimit}
             onClick={handleStartExport}
             className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 whitespace-nowrap"
           >

@@ -10,9 +10,11 @@ import { ImportPickerModal } from './components/ImportPickerModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { AboutModal } from './components/AboutModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { ColorCalibrationModal } from './components/ColorCalibrationModal';
 import { SplashScreen } from './components/SplashScreen';
 import { BRANDING } from './config/branding';
 import type {
+  CustomIccMetadata,
   DesignAsset,
   ExportSettings,
   ImportCandidate,
@@ -31,6 +33,7 @@ import {
   parseDesignFile,
   splitDesignAsset,
   trimDesignAsset,
+  type RasterImportDpiMode,
 } from './utils/fileParsers';
 import {
   calculateSheetMetrics,
@@ -42,11 +45,15 @@ import {
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
 import {
   clearSavedHotFolderHandle,
+  clearSavedProjectFolderHandle,
   loadSavedHotFolderHandle,
+  loadSavedProjectFolderHandle,
   pickAndSaveHotFolder,
+  pickAndSaveProjectFolder,
   saveProjectFileViaDesktop,
   subscribeDesktopOpenAbout,
   subscribeDesktopOpenShortcuts,
+  writeProjectToLocalFolder,
   type HotFolderDirectoryHandle,
 } from './utils/hotFolderBridge';
 import {
@@ -64,6 +71,12 @@ import {
   type RestoredProjectState,
   type SavedProjectSummary,
 } from './utils/workspaceStorage';
+import { DEFAULT_COLOR_CALIBRATION } from './utils/colorCalibration';
+import {
+  clearCustomIccBytes,
+  loadCustomIccBytes,
+  saveCustomIccBytes,
+} from './utils/iccProfile';
 
 interface HistorySnapshot {
   assets: DesignAsset[];
@@ -113,6 +126,7 @@ const DEFAULT_EXPORT: ExportSettings = {
   autoLockOnExport: true,
   filePrefix: 'DTF',
   repeatCount: 1,
+  colorCalibration: DEFAULT_COLOR_CALIBRATION,
 };
 
 const MIGRATION_KEY_POLARITY = 'nestprint_polarity_v3_migrated';
@@ -132,6 +146,10 @@ function loadSavedPrefs(): {
     const mergedExport: ExportSettings = {
       ...DEFAULT_EXPORT,
       ...(parsed.exportSettings || {}),
+      colorCalibration: {
+        ...DEFAULT_COLOR_CALIBRATION,
+        ...(parsed.exportSettings?.colorCalibration || {}),
+      },
       repeatCount: 1,
     };
     if (!localStorage.getItem(MIGRATION_KEY_POLARITY)) {
@@ -188,6 +206,8 @@ export default function App() {
   const [isProjectModalOpen, setIsProjectModalOpen] = useState<boolean>(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
+  const [isColorModalOpen, setIsColorModalOpen] = useState<boolean>(false);
+  const [customIccBytes, setCustomIccBytes] = useState<Uint8Array | null>(null);
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const globalImportInputRef = useRef<HTMLInputElement>(null);
   const nudgeBurstActiveRef = useRef<boolean>(false);
@@ -197,6 +217,28 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeProjectName, setActiveProjectName] = useState<string>('');
   const [activeProjectDate, setActiveProjectDate] = useState<string>(() => getTodayDateKey());
+  const [localProjectFolderHandle, setLocalProjectFolderHandle] =
+    useState<HotFolderDirectoryHandle | null>(null);
+  const [localProjectFolderError, setLocalProjectFolderError] = useState<string | null>(null);
+  const [dualSaveToLocalFolder, setDualSaveToLocalFolder] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sofnest_dual_save_local_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [rasterImportDpiMode, setRasterImportDpiMode] = useState<RasterImportDpiMode>(() => {
+    try {
+      const savedMode = localStorage.getItem('sofnest_raster_import_dpi_v1');
+      if (savedMode === 'auto_300' || savedMode === 'auto_600' || savedMode === 'force_600') {
+        return savedMode;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'auto_300';
+  });
+  const isQuickSavingRef = useRef<boolean>(false);
 
   const stateSnapshotRef = useRef<HistorySnapshot>({
     assets: [],
@@ -243,7 +285,28 @@ export default function App() {
     loadSavedHotFolderHandle().then((h) => {
       if (h) setHotFolderHandle(h);
     });
+    loadSavedProjectFolderHandle().then((h) => {
+      if (h) setLocalProjectFolderHandle(h);
+    });
+    loadCustomIccBytes().then((bytes) => {
+      if (bytes) setCustomIccBytes(bytes);
+    });
   }, []);
+
+  const handleUploadCustomIcc = useCallback(
+    async (bytes: Uint8Array, meta: CustomIccMetadata) => {
+      await saveCustomIccBytes(bytes);
+      setCustomIccBytes(bytes);
+      showToast(`Profil ICC "${meta.description}" (${meta.colorSpace}) dimuat.`);
+    },
+    [showToast]
+  );
+
+  const handleRemoveCustomIcc = useCallback(async () => {
+    await clearCustomIccBytes();
+    setCustomIccBytes(null);
+    showToast('Profil ICC kustom dihapus.');
+  }, [showToast]);
 
   // Restore saved workspace from IndexedDB on initial load
   useEffect(() => {
@@ -414,6 +477,47 @@ export default function App() {
     setHotFolderError(null);
     showToast('Koneksi Hot Folder FlexiPRINT Titan diputuskan.');
   }, [showToast]);
+
+  const handlePickLocalProjectFolder = useCallback(
+    async (dateSubdir?: string) => {
+      setLocalProjectFolderError(null);
+      const targetSubdir = dateSubdir || activeProjectDate || getTodayDateKey();
+      const res = await pickAndSaveProjectFolder(targetSubdir);
+      if (res.handle) {
+        setLocalProjectFolderHandle(res.handle);
+        setDualSaveToLocalFolder(true);
+        try {
+          localStorage.setItem('sofnest_dual_save_local_v1', 'true');
+        } catch {
+          // Ignore storage errors
+        }
+        showToast(
+          res.createdSubdir
+            ? `Folder proyek lokal "${res.handle.name}" terhubung (folder ${targetSubdir} siap).`
+            : `Folder proyek lokal "${res.handle.name}" terhubung.`
+        );
+      } else if (res.error) {
+        setLocalProjectFolderError(res.error);
+      }
+    },
+    [activeProjectDate, showToast]
+  );
+
+  const handleClearLocalProjectFolder = useCallback(async () => {
+    await clearSavedProjectFolderHandle();
+    setLocalProjectFolderHandle(null);
+    setLocalProjectFolderError(null);
+    showToast('Koneksi Folder Proyek Lokal diputuskan.');
+  }, [showToast]);
+
+  const handleToggleDualSaveLocal = useCallback((enabled: boolean) => {
+    setDualSaveToLocalFolder(enabled);
+    try {
+      localStorage.setItem('sofnest_dual_save_local_v1', enabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const executeAutoNest = useCallback(
     (
@@ -598,7 +702,7 @@ export default function App() {
             sessionsToPick.push(session);
           }
         } else {
-          const parsed = await parseDesignFile(f);
+          const parsed = await parseDesignFile(f, { dpiMode: rasterImportDpiMode });
           newlyAdded.push(parsed);
         }
       } catch (err) {
@@ -1141,6 +1245,132 @@ export default function App() {
     return metrics.sheetCount > 1 ? 'all' : 0;
   }, [placedItems, lockedSheetIndices, metrics.sheetCount]);
 
+  const refreshSavedProjects = useCallback(async () => {
+    setIsLoadingProjects(true);
+    try {
+      const list = await listSavedProjects();
+      setSavedProjects(list);
+    } catch {
+      // Ignore storage listing errors
+    } finally {
+      setIsLoadingProjects(false);
+    }
+  }, []);
+
+  const handleSaveProjectToLibrary = useCallback(
+    async (opts: { name: string; projectDate: string; overwriteId?: string }) => {
+      const summary = await saveProjectToLibrary({
+        id: opts.overwriteId,
+        name: opts.name,
+        projectDate: opts.projectDate,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+        sheetCount: metrics.sheetCount,
+        usedLengthCm: metrics.totalUsedRollLengthCm,
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      setActiveProjectId(summary.id);
+      setActiveProjectName(summary.name);
+      setActiveProjectDate(summary.projectDate);
+      await refreshSavedProjects();
+
+      if (dualSaveToLocalFolder && localProjectFolderHandle) {
+        try {
+          setLocalProjectFolderError(null);
+          const { filename, content } = await serializeProjectToFileContent({
+            id: summary.id,
+            name: summary.name,
+            projectDate: summary.projectDate,
+            assets,
+            placedItems,
+            lockedSheetIndices,
+            effectiveSheetLengthCm,
+            activeSheetIndex,
+            roll,
+            spotConfig,
+            exportSettings,
+          });
+          await writeProjectToLocalFolder(
+            localProjectFolderHandle,
+            summary.projectDate,
+            filename,
+            content
+          );
+          showToast(
+            `Proyek "${summary.name}" tersimpan (Arsip + ${localProjectFolderHandle.name}/${summary.projectDate}).`
+          );
+          return;
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : 'Gagal menulis ke folder lokal.';
+          setLocalProjectFolderError(msg);
+          showToast(
+            `Arsip aplikasi tersimpan, namun gagal menulis ke folder lokal: ${msg}`
+          );
+          return;
+        }
+      }
+
+      showToast(
+        `Proyek "${summary.name}" disimpan di arsip tanggal ${summary.projectDate}.`
+      );
+    },
+    [
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      metrics.sheetCount,
+      metrics.totalUsedRollLengthCm,
+      roll,
+      spotConfig,
+      exportSettings,
+      dualSaveToLocalFolder,
+      localProjectFolderHandle,
+      refreshSavedProjects,
+      showToast,
+    ]
+  );
+
+  const handleQuickSaveShortcut = useCallback(async () => {
+    if (assets.length === 0) {
+      showToast('Tambahkan minimal 1 desain di kanvas sebelum menyimpan proyek.');
+      return;
+    }
+    if (!activeProjectId) {
+      setIsProjectModalOpen(true);
+      return;
+    }
+    if (isQuickSavingRef.current) return;
+    isQuickSavingRef.current = true;
+    try {
+      const targetDate = activeProjectDate || getTodayDateKey();
+      const targetName = activeProjectName.trim() || `Order DTF ${targetDate}`;
+      await handleSaveProjectToLibrary({
+        name: targetName,
+        projectDate: targetDate,
+        overwriteId: activeProjectId,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal update proyek.');
+    } finally {
+      isQuickSavingRef.current = false;
+    }
+  }, [
+    assets.length,
+    activeProjectId,
+    activeProjectName,
+    activeProjectDate,
+    handleSaveProjectToLibrary,
+    showToast,
+  ]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -1156,13 +1386,19 @@ export default function App() {
         isExportModalOpen ||
         isProjectModalOpen ||
         isAboutModalOpen ||
+        isColorModalOpen ||
         activeImportSession !== null;
 
       const modKey = e.ctrlKey || e.metaKey;
       const keyLower = e.key.toLowerCase();
 
-      // Prevent browser native save/open/bookmark/export dialogs inside studio
-      if (modKey && ['s', 'o', 'e', 'd'].includes(keyLower) && !isTyping) {
+      // Prevent browser native save dialog even when typing inside modal inputs
+      if (modKey && keyLower === 's') {
+        e.preventDefault();
+      }
+
+      // Prevent browser native open/bookmark/export dialogs inside studio
+      if (modKey && ['o', 'e', 'd'].includes(keyLower) && !isTyping) {
         e.preventDefault();
       }
 
@@ -1201,7 +1437,11 @@ export default function App() {
       }
 
       if (modKey && keyLower === 's') {
-        setIsProjectModalOpen(true);
+        if (e.shiftKey) {
+          setIsProjectModalOpen(true);
+        } else {
+          void handleQuickSaveShortcut();
+        }
         return;
       }
 
@@ -1294,6 +1534,7 @@ export default function App() {
     isExportModalOpen,
     isProjectModalOpen,
     isAboutModalOpen,
+    isColorModalOpen,
     isShortcutsModalOpen,
     activeImportSession,
     activeTab,
@@ -1310,19 +1551,8 @@ export default function App() {
     handleDeleteItem,
     handleRotateItem,
     handleNudgeItem,
+    handleQuickSaveShortcut,
   ]);
-
-  const refreshSavedProjects = useCallback(async () => {
-    setIsLoadingProjects(true);
-    try {
-      const list = await listSavedProjects();
-      setSavedProjects(list);
-    } catch {
-      // Ignore storage listing errors
-    } finally {
-      setIsLoadingProjects(false);
-    }
-  }, []);
 
   useEffect(() => {
     if (isProjectModalOpen) {
@@ -1382,47 +1612,6 @@ export default function App() {
       setActiveProjectDate(restored.projectDate);
     },
     [assets.length, placedItems.length, pushHistory]
-  );
-
-  const handleSaveProjectToLibrary = useCallback(
-    async (opts: { name: string; projectDate: string; overwriteId?: string }) => {
-      const summary = await saveProjectToLibrary({
-        id: opts.overwriteId,
-        name: opts.name,
-        projectDate: opts.projectDate,
-        assets,
-        placedItems,
-        lockedSheetIndices,
-        effectiveSheetLengthCm,
-        activeSheetIndex,
-        sheetCount: metrics.sheetCount,
-        usedLengthCm: metrics.totalUsedRollLengthCm,
-        roll,
-        spotConfig,
-        exportSettings,
-      });
-      setActiveProjectId(summary.id);
-      setActiveProjectName(summary.name);
-      setActiveProjectDate(summary.projectDate);
-      await refreshSavedProjects();
-      showToast(
-        `Proyek "${summary.name}" disimpan di arsip tanggal ${summary.projectDate}.`
-      );
-    },
-    [
-      assets,
-      placedItems,
-      lockedSheetIndices,
-      effectiveSheetLengthCm,
-      activeSheetIndex,
-      metrics.sheetCount,
-      metrics.totalUsedRollLengthCm,
-      roll,
-      spotConfig,
-      exportSettings,
-      refreshSavedProjects,
-      showToast,
-    ]
   );
 
   const handleExportCurrentProjectFile = useCallback(
@@ -1544,7 +1733,7 @@ export default function App() {
         ref={globalImportInputRef}
         type="file"
         multiple
-        accept=".png,.svg,.pdf,.ai,.psd,image/png,image/svg+xml,application/pdf"
+        accept=".png,.svg,.pdf,.ai,.psd,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -1561,6 +1750,8 @@ export default function App() {
         onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
         onOpenAbout={() => setIsAboutModalOpen(true)}
         onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
+        onOpenColorCalibration={() => setIsColorModalOpen(true)}
+        isColorCalibrationActive={Boolean(exportSettings.colorCalibration?.enabled)}
         hasPlacedItems={placedItems.length > 0}
         activeProjectName={activeProjectName}
       />
@@ -1573,6 +1764,15 @@ export default function App() {
               selectedAssetId={selectedAssetId}
               isParsing={isParsing}
               parseError={parseError}
+              rasterImportDpiMode={rasterImportDpiMode}
+              onChangeRasterImportDpiMode={(mode) => {
+                setRasterImportDpiMode(mode);
+                try {
+                  localStorage.setItem('sofnest_raster_import_dpi_v1', mode);
+                } catch {
+                  // Ignore storage errors
+                }
+              }}
               onFilesSelected={handleFilesSelected}
               onLoadSamples={handleLoadSamples}
               onSelectAsset={(id) => setSelectedAssetId(id)}
@@ -1631,10 +1831,12 @@ export default function App() {
               roll={roll}
               spotConfig={spotConfig}
               exportDpi={exportSettings.dpi}
+              colorCalibration={exportSettings.colorCalibration}
               metrics={metrics}
               onUpdateRoll={handleUpdateRoll}
               onUpdateSpot={handleUpdateSpot}
               onOpenSpotTab={() => setActiveTab('spot_white')}
+              onOpenColorCalibration={() => setIsColorModalOpen(true)}
             />
           </>
         )}
@@ -1675,6 +1877,7 @@ export default function App() {
             onClearHotFolder={handleClearHotFolder}
             onToggleLockSheet={handleToggleLockSheet}
             onTriggerExport={openExportForTarget}
+            onOpenColorCalibration={() => setIsColorModalOpen(true)}
           />
         )}
       </main>
@@ -1692,6 +1895,7 @@ export default function App() {
         hotFolderHandle={hotFolderHandle}
         hotFolderError={hotFolderError}
         lockedSheetIndices={lockedSheetIndices}
+        customIccBytes={customIccBytes}
         onPickHotFolder={handlePickHotFolder}
         onClearHotFolder={handleClearHotFolder}
         onUpdateSpot={handleUpdateSpot}
@@ -1699,8 +1903,22 @@ export default function App() {
           setExportSettings((prev) => ({ ...prev, ...patch }))
         }
         onLockSheets={handleLockSheets}
+        onOpenColorCalibration={() => setIsColorModalOpen(true)}
         onClose={() => setIsExportModalOpen(false)}
         onExportSuccess={(msg) => showToast(msg)}
+      />
+
+      <ColorCalibrationModal
+        isOpen={isColorModalOpen}
+        assets={assets}
+        selectedAssetId={selectedAssetId}
+        exportSettings={exportSettings}
+        onUpdateExportSettings={(patch) =>
+          setExportSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onUploadCustomIcc={handleUploadCustomIcc}
+        onRemoveCustomIcc={handleRemoveCustomIcc}
+        onClose={() => setIsColorModalOpen(false)}
       />
 
       <ImportPickerModal
@@ -1722,6 +1940,12 @@ export default function App() {
         sheetCount={metrics.sheetCount}
         usedLengthCm={metrics.totalUsedRollLengthCm}
         rollLabel={`${roll.widthCm} × ${roll.lengthCm} cm`}
+        localProjectFolderName={localProjectFolderHandle?.name || null}
+        localProjectFolderError={localProjectFolderError}
+        dualSaveToLocalFolder={dualSaveToLocalFolder}
+        onPickLocalProjectFolder={handlePickLocalProjectFolder}
+        onClearLocalProjectFolder={handleClearLocalProjectFolder}
+        onToggleDualSaveLocal={handleToggleDualSaveLocal}
         onSaveToLibrary={handleSaveProjectToLibrary}
         onExportCurrentFile={handleExportCurrentProjectFile}
         onLoadProject={handleLoadSavedProject}
