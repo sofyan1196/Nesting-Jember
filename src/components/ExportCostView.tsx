@@ -15,8 +15,8 @@ import { getPanelHeightCm } from '../utils/nestingEngine';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
-import { PRT_QUALITY_SPECS, resolvePrtMetrics } from '../utils/prtEncoder';
-import type { PrtQualityMode } from '../types/dtf';
+import { resolvePrtMetrics } from '../utils/prtEncoder';
+import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
 
 interface ExportCostViewProps {
   assets: DesignAsset[];
@@ -396,28 +396,17 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               </select>
             </label>
 
-            {isHosonPrt ? (
-              <label className="block">
-                <span className="block text-[11px] text-slate-400 mb-1">
-                  Resolusi &amp; Pass .PRT (Hoson KCMYW 2-bit)
-                </span>
-                <select
-                  value={prtQualityMode}
-                  onChange={(e) =>
-                    onUpdateExportSettings({
-                      prtQualityMode: e.target.value as PrtQualityMode,
-                    })
-                  }
-                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
-                >
-                  {Object.values(PRT_QUALITY_SPECS).map((spec) => (
-                    <option key={spec.id} value={spec.id}>
-                      {spec.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
+            <FlexiPrintRipPanel
+              exportSettings={exportSettings}
+              spotConfig={spotConfig}
+              rollWidthCm={roll.widthCm}
+              previewHeightCm={metrics.activeSheetHeightCm}
+              onUpdateExportSettings={onUpdateExportSettings}
+              onUpdateSpot={onUpdateSpot}
+              onOpenColorCalibration={onOpenColorCalibration}
+            />
+
+            {!isHosonPrt && (
               <label className="block">
                 <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak (DPI)</span>
                 <select
@@ -491,18 +480,6 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
             </p>
 
             <div className="space-y-2.5 pt-1">
-              <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                <span>Mirror Horizontal (Flip Transfer DTF)</span>
-                <input
-                  type="checkbox"
-                  checked={exportSettings.mirrorHorizontal}
-                  onChange={(e) =>
-                    onUpdateExportSettings({ mirrorHorizontal: e.target.checked })
-                  }
-                  className="accent-sky-500 w-3.5 h-3.5"
-                />
-              </label>
-
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
                 <span>Sertakan Tanda Potong Sudut (Crop Marks)</span>
                 <input

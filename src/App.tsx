@@ -120,6 +120,10 @@ const DEFAULT_SPOT: SpotWhiteConfig = {
 const DEFAULT_EXPORT: ExportSettings = {
   format: 'tiff_rgb_w1',
   dpi: 300,
+  prtQualityMode: '720x2400_8p',
+  prtColorCorrection: 'use_icc',
+  prtDitherMode: 'stochastic_fs',
+  prtSmoothGradients: false,
   mirrorHorizontal: false,
   includeCutMarks: false,
   includeColorBar: true,

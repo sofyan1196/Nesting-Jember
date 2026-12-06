@@ -36,7 +36,7 @@ import {
   PRT_QUALITY_SPECS,
   resolvePrtMetrics,
 } from '../utils/prtEncoder';
-import type { PrtQualityMode } from '../types/dtf';
+import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -482,37 +482,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </label>
           </div>
 
+          <FlexiPrintRipPanel
+            exportSettings={exportSettings}
+            spotConfig={spotConfig}
+            rollWidthCm={roll.widthCm}
+            previewHeightCm={getPanelH(previewSheetIdx)}
+            disabled={isExporting}
+            onUpdateExportSettings={onUpdateExportSettings}
+            onUpdateSpot={onUpdateSpot}
+            onOpenColorCalibration={onOpenColorCalibration}
+          />
+
           {isHosonPrt && prtPreviewMetrics && (
-            <div className="bg-sky-950/30 border border-sky-700/40 rounded p-3 space-y-2 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-sky-200">
-                  Direct RIP Mode: Hoson TT-HS4720-WV-Mini (.PRT)
-                </span>
-                <span className="font-mono-num text-sky-300">
-                  5-Ch KCMYW · 2-bit · ~{(prtPreviewMetrics.estimatedBytes / (1024 * 1024)).toFixed(0)} MB
-                </span>
-              </div>
-              <p className="text-slate-300 leading-snug">
-                Menghasilkan file biner <strong className="text-slate-100">.prt</strong> langsung (header 48-byte <span className="font-mono-num">0x5555</span>, urutan <span className="font-mono-num">K·C·M·Y·W</span>, halftone 2-bit Stochastic). Uji 1 strip pendek di PrintExp sebelum produksi massal.
-              </p>
-              {!exportSettings.mirrorHorizontal && (
-                <div className="flex items-center justify-between gap-2 bg-amber-950/40 border border-amber-700/40 rounded px-2.5 py-1.5 text-amber-200">
-                  <span>PrintExp mencetak .PRT apa adanya — aktifkan Mirror Horizontal agar hasil press tidak terbalik.</span>
-                  <button
-                    type="button"
-                    disabled={isExporting}
-                    onClick={() => onUpdateExportSettings({ mirrorHorizontal: true })}
-                    className="px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/20 border border-amber-500/40 text-amber-100 hover:bg-amber-500/30 whitespace-nowrap shrink-0"
-                  >
-                    Aktifkan Mirror
-                  </button>
-                </div>
-              )}
-              {prtExceedsSafeLimit && (
-                <p className="text-red-300 bg-red-950/50 border border-red-700/50 rounded px-2.5 py-1.5">
-                  Ukuran .PRT (~{(prtPreviewMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2)} GB) melewati batas aman 1.85 GB. Pilih mode <strong>720×1200 4 Pass</strong> atau perpendek panjang panel.
-                </p>
-              )}
+            <div className="bg-sky-950/30 border border-sky-700/40 rounded px-3 py-2 text-[11px] text-slate-300 leading-snug">
+              Mode Langsung Mesin <strong className="text-sky-200">.PRT (TT-HS4720-WV-Mini)</strong>: header 48-byte <span className="font-mono-num">0x5555</span>, urutan <span className="font-mono-num">K·C·M·Y·W</span>, halftone 2-bit Stochastic. Uji 1 strip pendek di PrintExp sebelum produksi massal.
             </div>
           )}
 
@@ -677,25 +660,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             {isHosonPrt ? (
-              <label className="block">
-                <span className="block text-[11px] text-slate-400 mb-1">Resolusi &amp; Pass .PRT</span>
-                <select
-                  value={prtQualityMode}
-                  disabled={isExporting}
-                  onChange={(e) =>
-                    onUpdateExportSettings({
-                      prtQualityMode: e.target.value as PrtQualityMode,
-                    })
-                  }
-                  className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
-                >
-                  {Object.values(PRT_QUALITY_SPECS).map((spec) => (
-                    <option key={spec.id} value={spec.id}>
-                      {spec.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2">
+                <span className="block text-[10px] text-slate-400">
+                  Resolusi RIP .PRT Aktif
+                </span>
+                <span className="font-mono-num text-xs text-sky-300 mt-0.5 block truncate">
+                  {PRT_QUALITY_SPECS[prtQualityMode].xDpi}×{PRT_QUALITY_SPECS[prtQualityMode].yDpi} · {PRT_QUALITY_SPECS[prtQualityMode].passes} Pass
+                </span>
+              </div>
             ) : (
               <label className="block">
                 <span className="block text-[11px] text-slate-400 mb-1">Resolusi Cetak</span>
@@ -726,23 +698,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           <div className="space-y-2 pt-1">
-            <label className="flex items-start justify-between gap-3 text-xs text-slate-300 cursor-pointer">
-              <div>
-                <span className="block">Mirror Horizontal (Flip Transfer DTF)</span>
-                <span className="block text-[10px] text-slate-400">
-                  Centang jika RIP tidak auto-mirror agar sisi film bening / hasil press tidak terbalik.
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                disabled={isExporting}
-                checked={exportSettings.mirrorHorizontal}
-                onChange={(e) =>
-                  onUpdateExportSettings({ mirrorHorizontal: e.target.checked })
-                }
-                className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
-              />
-            </label>
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
               <span>Tambahkan Tanda Potong Sudut (Crop Marks)</span>
               <input

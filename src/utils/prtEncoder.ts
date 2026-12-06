@@ -1,4 +1,8 @@
-import type { ColorCalibrationConfig, PrtQualityMode } from '../types/dtf';
+import type {
+  ColorCalibrationConfig,
+  PrtDitherMode,
+  PrtQualityMode,
+} from '../types/dtf';
 import {
   calibrateRgbToCmyk,
   calibrateRgbToCmykWithIcc,
@@ -24,21 +28,21 @@ export const PRT_QUALITY_SPECS: Record<PrtQualityMode, PrtQualitySpec> = {
     xDpi: 720,
     yDpi: 2400,
     passes: 8,
-    label: '720×2400 DPI · 8 Pass (Kualitas Tinggi · FlexiPRINT)',
+    label: 'V720×2400 8Pass DPI (Kualitas Tinggi · FlexiPRINT)',
   },
   '720x1800_6p': {
     id: '720x1800_6p',
     xDpi: 720,
     yDpi: 1800,
     passes: 6,
-    label: '720×1800 DPI · 6 Pass (Produksi Seimbang)',
+    label: 'V720×1800 6Pass DPI (Produksi Seimbang)',
   },
   '720x1200_4p': {
     id: '720x1200_4p',
     xDpi: 720,
     yDpi: 1200,
     passes: 4,
-    label: '720×1200 DPI · 4 Pass (Cepat & File Ringan)',
+    label: 'V720×1200 4Pass DPI (Cepat & File Ringan)',
   },
 };
 
@@ -86,6 +90,9 @@ export interface PrtEncodeOptions {
   xDpi: number;
   yDpi: number;
   passes: number;
+  useColorCorrection?: boolean;
+  ditherMode?: PrtDitherMode;
+  smoothGradients?: boolean;
   colorCalibration?: ColorCalibrationConfig;
   iccLut?: BakedRgbToCmykLut | null;
 }
@@ -205,12 +212,16 @@ export class StreamingPrtBuilder {
     const bpl = this.bytesPerLine;
     const xDpi = this.opts.xDpi;
     const yDpi = this.opts.yDpi;
-    const calCfg = this.opts.colorCalibration;
-    const calActive = isColorAdjustmentActive(calCfg);
-    const iccLut = this.opts.iccLut ?? null;
+    const useColorCorrection = this.opts.useColorCorrection !== false;
+    const calCfg = useColorCorrection ? this.opts.colorCalibration : undefined;
+    const calActive = useColorCorrection && isColorAdjustmentActive(calCfg);
+    const iccLut = useColorCorrection ? (this.opts.iccLut ?? null) : null;
     const iccSample = iccLut
       ? (r: number, g: number, b: number) => sampleBakedRgbToCmykLut(iccLut, r, g, b)
       : null;
+    const smoothStrength =
+      (this.opts.smoothGradients ? 3.5 : 0) +
+      (this.opts.ditherMode === 'smooth_stochastic' ? 2.5 : 0);
 
     // Step 1: Precompute continuous-tone [K, C, M, Y, W] per 720-DPI source row once
     const srcKCMYW = new Uint8Array(rows720 * w * 5);
@@ -241,11 +252,13 @@ export class StreamingPrtBuilder {
           const gg = rgba720[sIdx + 1];
           const bb = rgba720[sIdx + 2];
 
-          const [c, m, y, k] = iccSample
-            ? calibrateRgbToCmykWithIcc(rr, gg, bb, calCfg, iccSample)
-            : calActive
-              ? calibrateRgbToCmyk(rr, gg, bb, calCfg)
-              : rgbToDtfCmyk(rr, gg, bb);
+          const [c, m, y, k] = !useColorCorrection
+            ? rgbToDtfCmyk(rr, gg, bb)
+            : iccSample
+              ? calibrateRgbToCmykWithIcc(rr, gg, bb, calCfg, iccSample)
+              : calActive
+                ? calibrateRgbToCmyk(rr, gg, bb, calCfg)
+                : rgbToDtfCmyk(rr, gg, bb);
 
           if (a === 255) {
             srcKCMYW[dIdx] = k;
@@ -321,6 +334,10 @@ export class StreamingPrtBuilder {
             }
 
             let target = val + ec[errIdx];
+            if (smoothStrength > 0 && val >= 8 && val <= 247) {
+              const h = (((x * 73856093) ^ (globalYOut * 19349663) ^ (ch * 83492791)) >>> 0) & 1023;
+              target += ((h / 1023) - 0.5) * 2 * smoothStrength;
+            }
             if (target < 0) target = 0;
             else if (target > 255) target = 255;
 
@@ -346,6 +363,10 @@ export class StreamingPrtBuilder {
             }
 
             let target = val + ec[errIdx];
+            if (smoothStrength > 0 && val >= 8 && val <= 247) {
+              const h = (((x * 73856093) ^ (globalYOut * 19349663) ^ (ch * 83492791)) >>> 0) & 1023;
+              target += ((h / 1023) - 0.5) * 2 * smoothStrength;
+            }
             if (target < 0) target = 0;
             else if (target > 255) target = 255;
 

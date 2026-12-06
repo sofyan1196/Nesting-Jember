@@ -119,11 +119,17 @@ export interface ColorCalibrationConfig {
 }
 
 export type PrtQualityMode = '720x2400_8p' | '720x1800_6p' | '720x1200_4p';
+export type PrtColorCorrectionMode = 'use_icc' | 'none';
+export type PrtDitherMode = 'stochastic_fs' | 'smooth_stochastic';
 
 export interface ExportSettings {
   format: 'tiff_cmyk_w1' | 'tiff_rgb_w1' | 'hoson_prt' | 'png_rgba' | 'pdf_print' | 'w1_mask_png';
   dpi: 150 | 300;
   prtQualityMode?: PrtQualityMode;
+  prtColorCorrection?: PrtColorCorrectionMode;
+  prtMediaName?: string;
+  prtDitherMode?: PrtDitherMode;
+  prtSmoothGradients?: boolean;
   mirrorHorizontal: boolean;
   includeCutMarks: boolean;
   includeColorBar: boolean;

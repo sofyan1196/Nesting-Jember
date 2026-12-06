@@ -307,8 +307,11 @@ export async function exportSheetPrintFile(params: {
     onProgress(2, 'Menyiapkan encoder Hoson .PRT & tabel warna...');
     await yieldToMain();
 
+    const useColorCorrection = (exportSettings.prtColorCorrection ?? 'use_icc') !== 'none';
     const iccLut =
-      exportSettings.colorCalibration?.iccMode === 'custom_icc' && customIccBytes
+      useColorCorrection &&
+      exportSettings.colorCalibration?.iccMode === 'custom_icc' &&
+      customIccBytes
         ? buildRgbToCmykLutFromIcc(customIccBytes)
         : null;
 
@@ -326,6 +329,9 @@ export async function exportSheetPrintFile(params: {
       xDpi,
       yDpi,
       passes: qualitySpec.passes,
+      useColorCorrection,
+      ditherMode: exportSettings.prtDitherMode ?? 'stochastic_fs',
+      smoothGradients: Boolean(exportSettings.prtSmoothGradients),
       colorCalibration: exportSettings.colorCalibration,
       iccLut,
     });
