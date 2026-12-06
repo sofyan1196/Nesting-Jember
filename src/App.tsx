@@ -1,0 +1,1098 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TopBar } from './components/TopBar';
+import { AssetSidebar } from './components/AssetSidebar';
+import { GangSheetCanvas } from './components/GangSheetCanvas';
+import { InspectorSidebar } from './components/InspectorSidebar';
+import { SpotWhiteInspectorView } from './components/SpotWhiteInspectorView';
+import { ExportCostView } from './components/ExportCostView';
+import { ExportModal } from './components/ExportModal';
+import { ImportPickerModal } from './components/ImportPickerModal';
+import type {
+  DesignAsset,
+  ExportSettings,
+  ImportCandidate,
+  ImportSession,
+  PlacedItem,
+  RollConfig,
+  RotationDeg,
+  SpotWhiteConfig,
+  SubstratePreviewMode,
+  WorkspaceTab,
+} from './types/dtf';
+import {
+  candidatesToDesignAssets,
+  createSampleDesignAssets,
+  extractImportSession,
+  parseDesignFile,
+  splitDesignAsset,
+  trimDesignAsset,
+} from './utils/fileParsers';
+import {
+  calculateSheetMetrics,
+  reconcileIncrementalNesting,
+  runAutoNesting,
+  smartFillRemainingSpace,
+} from './utils/nestingEngine';
+import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
+import {
+  clearSavedHotFolderHandle,
+  loadSavedHotFolderHandle,
+  pickAndSaveHotFolder,
+  type HotFolderDirectoryHandle,
+} from './utils/hotFolderBridge';
+import {
+  clearSavedWorkspace,
+  loadSavedWorkspace,
+  saveWorkspaceState,
+} from './utils/workspaceStorage';
+
+interface HistorySnapshot {
+  assets: DesignAsset[];
+  placedItems: PlacedItem[];
+  lockedSheetIndices: number[];
+  effectiveSheetLengthCm: number;
+  unplacedCount: number;
+  activeSheetIndex: number;
+}
+
+const MAX_HISTORY_STEPS = 25;
+
+const STORAGE_KEY_PREFS = 'nestprint_studio_prefs_v1';
+
+const DEFAULT_ROLL: RollConfig = {
+  presetName: '57x100',
+  widthCm: 57,
+  lengthCm: 100,
+  autoExtendLength: false,
+  marginCm: 1.0,
+  gapCm: 0.5,
+  allowRotation: true,
+  packingMode: 'contour',
+  pricePerMeterIdr: 35000,
+};
+
+const DEFAULT_SPOT: SpotWhiteConfig = {
+  mode: 'all_opaque',
+  chokeMm: 0.15,
+  alphaThreshold: 30,
+  whiteDensityPercent: 100,
+  ripPreset: 'flexiprint_titan',
+  spotChannelName: 'Spot_White',
+};
+
+const DEFAULT_EXPORT: ExportSettings = {
+  format: 'tiff_cmyk_w1',
+  dpi: 300,
+  mirrorHorizontal: false,
+  includeCutMarks: true,
+  includeColorBar: false,
+  autoLockOnExport: true,
+  filePrefix: 'DTF',
+  repeatCount: 1,
+};
+
+function loadSavedPrefs(): { roll: RollConfig; spot: SpotWhiteConfig } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_PREFS);
+    if (!raw) return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
+    const parsed = JSON.parse(raw);
+    return {
+      roll: { ...DEFAULT_ROLL, ...(parsed.roll || {}) },
+      spot: { ...DEFAULT_SPOT, ...(parsed.spot || {}) },
+    };
+  } catch {
+    return { roll: DEFAULT_ROLL, spot: DEFAULT_SPOT };
+  }
+}
+
+export default function App() {
+  const saved = useMemo(() => loadSavedPrefs(), []);
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('nesting');
+  const [assets, setAssets] = useState<DesignAsset[]>([]);
+  const [placedItems, setPlacedItems] = useState<PlacedItem[]>([]);
+  const [effectiveSheetLengthCm, setEffectiveSheetLengthCm] = useState<number>(saved.roll.lengthCm);
+  const [unplacedCount, setUnplacedCount] = useState<number>(0);
+
+  const [roll, setRoll] = useState<RollConfig>(saved.roll);
+  const [spotConfig, setSpotConfig] = useState<SpotWhiteConfig>(saved.spot);
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT);
+
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [activeSheetIndex, setActiveSheetIndex] = useState<number>(0);
+
+  const [substrateMode, setSubstrateMode] = useState<SubstratePreviewMode>('transparent');
+  const [showSpotOverlayOnCanvas, setShowSpotOverlayOnCanvas] = useState<boolean>(false);
+
+  const [isParsing, setIsParsing] = useState<boolean>(false);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [exportTarget, setExportTarget] = useState<number | 'all' | 'unlocked'>(0);
+  const [importQueue, setImportQueue] = useState<ImportSession[]>([]);
+  const [lockedSheetIndices, setLockedSheetIndices] = useState<number[]>([]);
+  const [hotFolderHandle, setHotFolderHandle] = useState<HotFolderDirectoryHandle | null>(null);
+  const [hotFolderError, setHotFolderError] = useState<string | null>(null);
+  const [isWorkspaceHydrated, setIsWorkspaceHydrated] = useState<boolean>(false);
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+
+  const stateSnapshotRef = useRef<HistorySnapshot>({
+    assets: [],
+    placedItems: [],
+    lockedSheetIndices: [],
+    effectiveSheetLengthCm: saved.roll.lengthCm,
+    unplacedCount: 0,
+    activeSheetIndex: 0,
+  });
+
+  stateSnapshotRef.current = {
+    assets,
+    placedItems,
+    lockedSheetIndices,
+    effectiveSheetLengthCm,
+    unplacedCount,
+    activeSheetIndex,
+  };
+
+  const hasUserInteractedRef = useRef<boolean>(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 3800);
+  }, []);
+
+  useEffect(() => {
+    loadSavedHotFolderHandle().then((h) => {
+      if (h) setHotFolderHandle(h);
+    });
+  }, []);
+
+  // Restore saved workspace from IndexedDB on initial load
+  useEffect(() => {
+    let active = true;
+    loadSavedWorkspace()
+      .then((restored) => {
+        if (!active || hasUserInteractedRef.current) return;
+        if (restored && restored.assets.length > 0) {
+          setAssets(restored.assets);
+          setPlacedItems(restored.placedItems);
+          setLockedSheetIndices(restored.lockedSheetIndices);
+          setEffectiveSheetLengthCm(restored.effectiveSheetLengthCm);
+          setActiveSheetIndex(restored.activeSheetIndex);
+          setSelectedAssetId(restored.assets[0].id);
+          showToast(
+            `Proyek terakhir (${restored.assets.length} desain) dipulihkan otomatis.`
+          );
+        }
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability
+      })
+      .finally(() => {
+        if (active) setIsWorkspaceHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showToast]);
+
+  // Debounced auto-save to IndexedDB whenever project state changes
+  useEffect(() => {
+    if (!isWorkspaceHydrated) return;
+    const timer = window.setTimeout(() => {
+      saveWorkspaceState({
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+      }).catch(() => {
+        // Ignore silent persistence failures
+      });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [
+    isWorkspaceHydrated,
+    assets,
+    placedItems,
+    lockedSheetIndices,
+    effectiveSheetLengthCm,
+    activeSheetIndex,
+  ]);
+
+  // Persist operator defaults (57x100cm, FlexiPRINT Titan preset, choke, film price)
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify({ roll, spot: spotConfig }));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [roll, spotConfig]);
+
+  const cloneSnapshot = useCallback((snap: HistorySnapshot): HistorySnapshot => {
+    return {
+      assets: snap.assets.map((a) => ({ ...a })),
+      placedItems: snap.placedItems.map((it) => ({ ...it })),
+      lockedSheetIndices: [...snap.lockedSheetIndices],
+      effectiveSheetLengthCm: snap.effectiveSheetLengthCm,
+      unplacedCount: snap.unplacedCount,
+      activeSheetIndex: snap.activeSheetIndex,
+    };
+  }, []);
+
+  const pushHistory = useCallback(() => {
+    hasUserInteractedRef.current = true;
+    const snap = cloneSnapshot(stateSnapshotRef.current);
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_STEPS - 1)), snap]);
+    setRedoStack([]);
+  }, [cloneSnapshot]);
+
+  const applySnapshot = useCallback((snap: HistorySnapshot) => {
+    setAssets(snap.assets);
+    setPlacedItems(snap.placedItems);
+    setLockedSheetIndices(snap.lockedSheetIndices);
+    setEffectiveSheetLengthCm(snap.effectiveSheetLengthCm);
+    setUnplacedCount(snap.unplacedCount);
+    setActiveSheetIndex(snap.activeSheetIndex);
+    setSelectedItemId((prev) =>
+      prev && snap.placedItems.some((it) => it.id === prev) ? prev : null
+    );
+    setSelectedAssetId((prev) =>
+      prev && snap.assets.some((a) => a.id === prev)
+        ? prev
+        : snap.assets[0]?.id || null
+    );
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const prevSnap = undoStack[undoStack.length - 1];
+    const currentSnap = cloneSnapshot(stateSnapshotRef.current);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY_STEPS - 1)), currentSnap]);
+    applySnapshot(prevSnap);
+  }, [undoStack, cloneSnapshot, applySnapshot]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1];
+    const currentSnap = cloneSnapshot(stateSnapshotRef.current);
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY_STEPS - 1)), currentSnap]);
+    applySnapshot(nextSnap);
+  }, [redoStack, cloneSnapshot, applySnapshot]);
+
+  const handleUpdateSpot = useCallback((patch: Partial<SpotWhiteConfig>) => {
+    setSpotConfig((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.ripPreset && patch.spotChannelName === undefined) {
+        next.spotChannelName = getDefaultSpotChannelForRip(patch.ripPreset);
+      }
+      return next;
+    });
+  }, []);
+
+  const handlePickHotFolder = useCallback(async () => {
+    setHotFolderError(null);
+    const res = await pickAndSaveHotFolder();
+    if (res.handle) {
+      setHotFolderHandle(res.handle);
+      showToast(`Hot Folder "${res.handle.name}" terhubung untuk FlexiPRINT Titan.`);
+    } else if (res.error) {
+      setHotFolderError(res.error);
+    }
+  }, [showToast]);
+
+  const handleClearHotFolder = useCallback(async () => {
+    await clearSavedHotFolderHandle();
+    setHotFolderHandle(null);
+    setHotFolderError(null);
+    showToast('Koneksi Hot Folder FlexiPRINT Titan diputuskan.');
+  }, [showToast]);
+
+  const executeAutoNest = useCallback(
+    (
+      targetAssets: DesignAsset[],
+      targetRoll: RollConfig,
+      currentPlaced: PlacedItem[] = placedItems,
+      currentLocked: number[] = lockedSheetIndices
+    ) => {
+      const result = runAutoNesting(
+        targetAssets,
+        targetRoll,
+        currentPlaced,
+        currentLocked
+      );
+      setPlacedItems(result.placedItems);
+      setEffectiveSheetLengthCm(result.effectiveSheetLengthCm);
+      setUnplacedCount(result.unplacedCount);
+      setActiveSheetIndex((prev) => {
+        const maxSheet = result.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex), 0);
+        return Math.min(prev, maxSheet);
+      });
+      setSelectedItemId(null);
+    },
+    [placedItems, lockedSheetIndices]
+  );
+
+  const commitAssetsIncremental = useCallback(
+    (
+      nextAssets: DesignAsset[],
+      options?: { focusLanded?: boolean; toastBuilder?: (landed: number[]) => string | null }
+    ) => {
+      setAssets(nextAssets);
+      const res = reconcileIncrementalNesting(
+        nextAssets,
+        placedItems,
+        lockedSheetIndices,
+        roll
+      );
+      setPlacedItems(res.placedItems);
+      setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
+      setUnplacedCount(res.unplacedCount);
+
+      if (nextAssets.length === 0 && res.placedItems.length === 0) {
+        setLockedSheetIndices([]);
+        setActiveSheetIndex(0);
+      } else if (options?.focusLanded !== false && res.landedSheetIndices.length > 0) {
+        setActiveSheetIndex(res.landedSheetIndices[0]);
+      }
+
+      if (options?.toastBuilder) {
+        const msg = options.toastBuilder(res.landedSheetIndices);
+        if (msg) showToast(msg);
+      }
+    },
+    [placedItems, lockedSheetIndices, roll, showToast]
+  );
+
+  const handleToggleLockSheet = useCallback(
+    (sheetIndex: number) => {
+      pushHistory();
+      setLockedSheetIndices((prev) => {
+        const exists = prev.includes(sheetIndex);
+        const next = exists
+          ? prev.filter((i) => i !== sheetIndex)
+          : [...prev, sheetIndex].sort((a, b) => a - b);
+        showToast(
+          exists
+            ? `Kunci Panel ${sheetIndex + 1} dibuka. Panel kini bisa diedit atau ditambah desain.`
+            : `Panel ${sheetIndex + 1} dikunci (Sudah Print). File tambahan tidak akan masuk ke panel ini.`
+        );
+        return next;
+      });
+    },
+    [pushHistory, showToast]
+  );
+
+  const handleLockSheets = useCallback(
+    (sheetIndices: number[]) => {
+      pushHistory();
+      setLockedSheetIndices((prev) => {
+        const merged = new Set([...prev, ...sheetIndices]);
+        return Array.from(merged).sort((a, b) => a - b);
+      });
+    },
+    [pushHistory]
+  );
+
+  const handleLockedEditAttempt = useCallback(
+    (sheetIndex: number) => {
+      showToast(
+        `Panel ${sheetIndex + 1} terkunci (Sudah Print). Klik "Buka Kunci" di header panel untuk mengedit.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleUpdateRoll = useCallback(
+    (patch: Partial<RollConfig>) => {
+      const nextRoll = { ...roll, ...patch };
+      const geometryChanged =
+        (patch.widthCm !== undefined && patch.widthCm !== roll.widthCm) ||
+        (patch.lengthCm !== undefined && patch.lengthCm !== roll.lengthCm) ||
+        (patch.marginCm !== undefined && patch.marginCm !== roll.marginCm) ||
+        (patch.gapCm !== undefined && patch.gapCm !== roll.gapCm) ||
+        (patch.allowRotation !== undefined && patch.allowRotation !== roll.allowRotation) ||
+        (patch.packingMode !== undefined && patch.packingMode !== roll.packingMode) ||
+        (patch.autoExtendLength !== undefined &&
+          patch.autoExtendLength !== roll.autoExtendLength);
+
+      if (geometryChanged && assets.length > 0) {
+        pushHistory();
+      }
+      setRoll(nextRoll);
+
+      if (geometryChanged) {
+        executeAutoNest(assets, nextRoll, placedItems, lockedSheetIndices);
+        if (
+          lockedSheetIndices.length > 0 &&
+          ((patch.widthCm !== undefined && patch.widthCm !== roll.widthCm) ||
+            (patch.lengthCm !== undefined && patch.lengthCm !== roll.lengthCm))
+        ) {
+          showToast(
+            `Ukuran panel diubah; ${lockedSheetIndices.length} panel terkunci tetap dipertahankan.`
+          );
+        }
+      }
+    },
+    [roll, assets, placedItems, lockedSheetIndices, executeAutoNest, pushHistory, showToast]
+  );
+
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setIsParsing(true);
+    setParseError(null);
+    const newlyAdded: DesignAsset[] = [];
+    const sessionsToPick: ImportSession[] = [];
+
+    for (const f of files) {
+      const ext = f.name.split('.').pop()?.toLowerCase() || '';
+      try {
+        if (ext === 'ai' || ext === 'pdf' || ext === 'psd') {
+          const session = await extractImportSession(f);
+          // For single-layer flattened PSD with only 1 item and no groups, still allow quick pick or direct add
+          if (ext === 'psd' && session.candidates.length === 1) {
+            const direct = candidatesToDesignAssets(session.candidates, session.fileName);
+            newlyAdded.push(...direct);
+          } else {
+            sessionsToPick.push(session);
+          }
+        } else {
+          const parsed = await parseDesignFile(f);
+          newlyAdded.push(parsed);
+        }
+      } catch (err) {
+        setParseError(
+          err instanceof Error ? err.message : `Gagal memproses file "${f.name}".`
+        );
+      }
+    }
+
+    if (newlyAdded.length > 0) {
+      pushHistory();
+      const nextAssets = [...assets, ...newlyAdded];
+      setSelectedAssetId(newlyAdded[0].id);
+      commitAssetsIncremental(nextAssets, {
+        toastBuilder: (landed) => {
+          const targetTxt =
+            landed.length > 0
+              ? `Panel ${landed.map((idx) => idx + 1).join(', ')}`
+              : 'kanvas';
+          return lockedSheetIndices.length > 0
+            ? `${newlyAdded.length} desain ditambahkan ke ${targetTxt} (panel terkunci tetap aman).`
+            : `${newlyAdded.length} desain berhasil dimuat ke ${targetTxt}.`;
+        },
+      });
+    }
+    if (sessionsToPick.length > 0) {
+      setImportQueue((prev) => [...prev, ...sessionsToPick]);
+    }
+    setIsParsing(false);
+  };
+
+  const activeImportSession = importQueue[0] || null;
+
+  const handleConfirmImportSession = (selectedCandidates: ImportCandidate[]) => {
+    if (!activeImportSession) return;
+    const created = candidatesToDesignAssets(
+      selectedCandidates,
+      activeImportSession.fileName
+    );
+    if (created.length > 0) {
+      pushHistory();
+      const nextAssets = [...assets, ...created];
+      setSelectedAssetId(created[0].id);
+      commitAssetsIncremental(nextAssets, {
+        toastBuilder: (landed) => {
+          const targetTxt =
+            landed.length > 0
+              ? `Panel ${landed.map((idx) => idx + 1).join(', ')}`
+              : 'antrean';
+          return `${created.length} desain dari "${activeImportSession.fileName}" dimasukkan ke ${targetTxt}.`;
+        },
+      });
+    }
+    setImportQueue((prev) => prev.slice(1));
+  };
+
+  const handleCancelImportSession = () => {
+    setImportQueue((prev) => prev.slice(1));
+  };
+
+  const handleTrimAsset = (assetId: string) => {
+    let message: string | null = null;
+    let changed = false;
+    const nextAssets = assets.map((a) => {
+      if (a.id !== assetId) return a;
+      const trimmed = trimDesignAsset(a);
+      if (trimmed === a) {
+        message = `"${a.name}" sudah pas tanpa tepi transparan kosong.`;
+      } else {
+        changed = true;
+        message = `"${a.name}" dipotong ke ${trimmed.widthCm} × ${trimmed.heightCm} cm.`;
+      }
+      return trimmed;
+    });
+    if (!changed) {
+      if (message) showToast(message);
+      return;
+    }
+    pushHistory();
+    commitAssetsIncremental(nextAssets, {
+      focusLanded: false,
+      toastBuilder: () => message,
+    });
+  };
+
+  const handleSplitAsset = (assetId: string) => {
+    const target = assets.find((a) => a.id === assetId);
+    if (!target) return;
+    const lockedPanels = Array.from(
+      new Set(
+        placedItems
+          .filter((it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex))
+          .map((it) => it.sheetIndex)
+      )
+    );
+    if (lockedPanels.length > 0) {
+      showToast(
+        `Desain "${target.name}" ada di Panel ${lockedPanels.map((i) => i + 1).join(', ')} yang terkunci. Buka kunci dulu untuk memecah objek.`
+      );
+      return;
+    }
+
+    const parts = splitDesignAsset(target, 4);
+    if (parts.length <= 1) {
+      showToast(`"${target.name}" hanya berisi 1 objek desain utuh.`);
+      return;
+    }
+    const idx = assets.findIndex((a) => a.id === assetId);
+    if (idx === -1) return;
+    pushHistory();
+    const nextAssets = [...assets];
+    nextAssets.splice(idx, 1, ...parts);
+    setSelectedAssetId(parts[0].id);
+    commitAssetsIncremental(nextAssets, {
+      toastBuilder: () =>
+        `"${target.name}" dipecah menjadi ${parts.length} desain terpisah.`,
+    });
+  };
+
+  const handleLoadSamples = () => {
+    pushHistory();
+    const samples = createSampleDesignAssets();
+    const nextAssets = [...assets, ...samples];
+    setSelectedAssetId(samples[0].id);
+    setParseError(null);
+    commitAssetsIncremental(nextAssets, {
+      toastBuilder: (landed) =>
+        landed.length > 0 && lockedSheetIndices.length > 0
+          ? `4 contoh desain ditambahkan ke Panel ${landed.map((i) => i + 1).join(', ')}.`
+          : `4 contoh desain DTF dimuat ke roll ${roll.widthCm} × ${roll.lengthCm} cm.`,
+    });
+  };
+
+  const handleUpdateAsset = (assetId: string, patch: Partial<DesignAsset>) => {
+    const lockedCount = placedItems.filter(
+      (it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex)
+    ).length;
+
+    let safePatch = patch;
+    if (patch.quantity !== undefined && patch.quantity < lockedCount) {
+      safePatch = { ...patch, quantity: lockedCount };
+      showToast(
+        `Minimal qty ${lockedCount} karena sudah terpasang di panel terkunci (Sudah Print).`
+      );
+    }
+
+    pushHistory();
+    const nextAssets = assets.map((a) =>
+      a.id === assetId ? { ...a, ...safePatch } : a
+    );
+    const onlyLockAspect =
+      Object.keys(safePatch).length === 1 && safePatch.lockAspect !== undefined;
+
+    if (onlyLockAspect) {
+      setAssets(nextAssets);
+      return;
+    }
+
+    commitAssetsIncremental(nextAssets, {
+      focusLanded: patch.quantity !== undefined,
+    });
+  };
+
+  const handleRemoveAsset = (assetId: string) => {
+    const lockedPanels = Array.from(
+      new Set(
+        placedItems
+          .filter((it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex))
+          .map((it) => it.sheetIndex)
+      )
+    ).sort((a, b) => a - b);
+
+    if (lockedPanels.length > 0) {
+      showToast(
+        `Desain masih berada di Panel ${lockedPanels.map((i) => i + 1).join(', ')} yang terkunci (Sudah Print). Buka kunci dulu untuk menghapus.`
+      );
+      return;
+    }
+
+    pushHistory();
+    const nextAssets = assets.filter((a) => a.id !== assetId);
+    if (selectedAssetId === assetId) setSelectedAssetId(null);
+    commitAssetsIncremental(nextAssets, { focusLanded: false });
+  };
+
+  const handleResetWorkspace = useCallback(() => {
+    if (assets.length === 0 && placedItems.length === 0) return;
+    pushHistory();
+    setAssets([]);
+    setPlacedItems([]);
+    setLockedSheetIndices([]);
+    setUnplacedCount(0);
+    setSelectedAssetId(null);
+    setSelectedItemId(null);
+    setActiveSheetIndex(0);
+    setEffectiveSheetLengthCm(roll.lengthCm);
+    clearSavedWorkspace().catch(() => {});
+    showToast('Kanvas dibersihkan untuk roll produksi baru.');
+  }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
+
+  const handleMoveItem = useCallback(
+    (itemId: string, xCm: number, yCm: number) => {
+      setPlacedItems((prev) =>
+        prev.map((it) => {
+          if (it.id !== itemId) return it;
+          if (lockedSheetIndices.includes(it.sheetIndex)) return it;
+          return { ...it, xCm, yCm };
+        })
+      );
+    },
+    [lockedSheetIndices]
+  );
+
+  const handleRotateItem = useCallback(
+    (itemId: string) => {
+      const target = placedItems.find((it) => it.id === itemId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      pushHistory();
+      setPlacedItems((prev) =>
+        prev.map((it) => {
+          if (it.id !== itemId) return it;
+          const nextDeg = (((it.rotationDeg || 0) + 90) % 360) as RotationDeg;
+          const nextW = it.heightCm;
+          const nextH = it.widthCm;
+          const clampedX = Math.min(it.xCm, Math.max(0, roll.widthCm - nextW));
+          const clampedY = Math.min(it.yCm, Math.max(0, effectiveSheetLengthCm - nextH));
+          return {
+            ...it,
+            widthCm: nextW,
+            heightCm: nextH,
+            xCm: Number(clampedX.toFixed(2)),
+            yCm: Number(clampedY.toFixed(2)),
+            rotationDeg: nextDeg,
+          };
+        })
+      );
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll.widthCm,
+      effectiveSheetLengthCm,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleDuplicateItem = useCallback(
+    (itemId: string) => {
+      const target = placedItems.find((it) => it.id === itemId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      pushHistory();
+      const offsetX = Math.min(
+        target.xCm + 1.5,
+        Math.max(0, roll.widthCm - target.widthCm)
+      );
+      const offsetY = Math.min(
+        target.yCm + 1.5,
+        Math.max(0, effectiveSheetLengthCm - target.heightCm)
+      );
+      const clone: PlacedItem = {
+        ...target,
+        id: `dup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        xCm: Number(offsetX.toFixed(2)),
+        yCm: Number(offsetY.toFixed(2)),
+      };
+      setPlacedItems((prev) => [...prev, clone]);
+      setSelectedItemId(clone.id);
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll.widthCm,
+      effectiveSheetLengthCm,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleDeleteItem = useCallback(
+    (itemId: string) => {
+      const target = placedItems.find((it) => it.id === itemId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      pushHistory();
+      setPlacedItems((prev) => prev.filter((it) => it.id !== itemId));
+      setSelectedItemId((prev) => (prev === itemId ? null : prev));
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleMoveItemToSheet = useCallback(
+    (itemId: string, targetSheetIndex: number) => {
+      const target = placedItems.find((it) => it.id === itemId);
+      if (!target || target.sheetIndex === targetSheetIndex) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      if (lockedSheetIndices.includes(targetSheetIndex)) {
+        handleLockedEditAttempt(targetSheetIndex);
+        return;
+      }
+      pushHistory();
+      const clampedX = Math.max(
+        0,
+        Math.min(target.xCm, Math.max(0, roll.widthCm - target.widthCm))
+      );
+      const clampedY = Math.max(
+        0,
+        Math.min(target.yCm, Math.max(0, effectiveSheetLengthCm - target.heightCm))
+      );
+      setPlacedItems((prev) =>
+        prev.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                sheetIndex: targetSheetIndex,
+                xCm: Number(clampedX.toFixed(2)),
+                yCm: Number(clampedY.toFixed(2)),
+              }
+            : it
+        )
+      );
+      setActiveSheetIndex(targetSheetIndex);
+      showToast(`Desain dipindahkan ke Panel ${targetSheetIndex + 1}.`);
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll.widthCm,
+      effectiveSheetLengthCm,
+      handleLockedEditAttempt,
+      pushHistory,
+      showToast,
+    ]
+  );
+
+  const handleSmartFill = () => {
+    if (lockedSheetIndices.includes(activeSheetIndex)) {
+      showToast(
+        `Panel ${activeSheetIndex + 1} terkunci (Sudah Print). Pilih panel terbuka atau klik "Buka Kunci" untuk Isi Sisa Ruang.`
+      );
+      return;
+    }
+    const beforeCount = placedItems.length;
+    const filled = smartFillRemainingSpace(
+      placedItems,
+      assets,
+      roll,
+      activeSheetIndex,
+      effectiveSheetLengthCm,
+      selectedAssetId
+    );
+    const added = filled.length - beforeCount;
+    if (added > 0) {
+      pushHistory();
+      setPlacedItems(filled);
+      showToast(
+        `Isi Sisa Ruang menambahkan ${added} desain ke celah film Panel ${activeSheetIndex + 1}.`
+      );
+    } else {
+      showToast(
+        `Tidak ada celah kosong di Panel ${activeSheetIndex + 1} yang cukup untuk desain tambahan.`
+      );
+    }
+  };
+
+  // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y / Ctrl+Shift+Z Redo, Delete item, R to rotate)
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (!selectedItemId || activeTab !== 'nesting') return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        handleDeleteItem(selectedItemId);
+      } else if (e.key.toLowerCase() === 'r') {
+        handleRotateItem(selectedItemId);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [
+    selectedItemId,
+    activeTab,
+    handleDeleteItem,
+    handleRotateItem,
+    handleUndo,
+    handleRedo,
+  ]);
+
+  const metrics = useMemo(
+    () =>
+      calculateSheetMetrics(
+        placedItems,
+        assets,
+        roll,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+        lockedSheetIndices
+      ),
+    [
+      placedItems,
+      assets,
+      roll,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      lockedSheetIndices,
+    ]
+  );
+
+  const openExportForTarget = (target: number | 'all' | 'unlocked') => {
+    setExportTarget(target);
+    setIsExportModalOpen(true);
+  };
+
+  const smartTopBarExportTarget = useMemo<number | 'all' | 'unlocked'>(() => {
+    const nonEmpty = Array.from(new Set(placedItems.map((it) => it.sheetIndex))).sort(
+      (a, b) => a - b
+    );
+    const unlockedNonEmpty = nonEmpty.filter((i) => !lockedSheetIndices.includes(i));
+    if (lockedSheetIndices.length > 0 && unlockedNonEmpty.length === 1) {
+      return unlockedNonEmpty[0];
+    }
+    if (lockedSheetIndices.length > 0 && unlockedNonEmpty.length > 1) {
+      return 'unlocked';
+    }
+    return metrics.sheetCount > 1 ? 'all' : 0;
+  }, [placedItems, lockedSheetIndices, metrics.sheetCount]);
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#1A1B1E] text-[#F1F5F9]">
+      <TopBar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
+        hasPlacedItems={placedItems.length > 0}
+      />
+
+      <main className="flex-1 min-h-0 flex overflow-hidden">
+        {activeTab === 'nesting' && (
+          <>
+            <AssetSidebar
+              assets={assets}
+              selectedAssetId={selectedAssetId}
+              isParsing={isParsing}
+              parseError={parseError}
+              onFilesSelected={handleFilesSelected}
+              onLoadSamples={handleLoadSamples}
+              onSelectAsset={(id) => setSelectedAssetId(id)}
+              onUpdateAsset={handleUpdateAsset}
+              onRemoveAsset={handleRemoveAsset}
+              onTrimAsset={handleTrimAsset}
+              onSplitAsset={handleSplitAsset}
+              onInspectSpotWhite={(assetId) => {
+                setSelectedAssetId(assetId);
+                setActiveTab('spot_white');
+              }}
+              onResetWorkspace={handleResetWorkspace}
+              onClearError={() => setParseError(null)}
+            />
+
+            <GangSheetCanvas
+              assets={assets}
+              placedItems={placedItems}
+              roll={roll}
+              sheetHeightCm={metrics.activeSheetHeightCm}
+              sheetCount={metrics.sheetCount}
+              activeSheetIndex={activeSheetIndex}
+              selectedItemId={selectedItemId}
+              substrateMode={substrateMode}
+              showSpotOverlayOnCanvas={showSpotOverlayOnCanvas}
+              spotConfig={spotConfig}
+              unplacedCount={unplacedCount}
+              lockedSheetIndices={lockedSheetIndices}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onBeginDragHistory={pushHistory}
+              onMoveItemToSheet={handleMoveItemToSheet}
+              onSelectSheet={setActiveSheetIndex}
+              onSelectItem={setSelectedItemId}
+              onMoveItem={handleMoveItem}
+              onRotateItem={handleRotateItem}
+              onDuplicateItem={handleDuplicateItem}
+              onDeleteItem={handleDeleteItem}
+              onToggleLockSheet={handleToggleLockSheet}
+              onLockedEditAttempt={handleLockedEditAttempt}
+              onAutoNest={() => {
+                if (assets.length > 0) pushHistory();
+                executeAutoNest(assets, roll, placedItems, lockedSheetIndices);
+                showToast(
+                  lockedSheetIndices.length > 0
+                    ? `Panel terbuka disusun ulang otomatis (${lockedSheetIndices.length} panel terkunci tetap utuh).`
+                    : 'Layout disusun ulang otomatis untuk efisiensi film maksimal.'
+                );
+              }}
+              onSmartFill={handleSmartFill}
+              onSubstrateChange={setSubstrateMode}
+              onToggleSpotOverlay={() => setShowSpotOverlayOnCanvas((v) => !v)}
+              onLoadSamples={handleLoadSamples}
+              onOpenSpotInspector={(assetId) => {
+                setSelectedAssetId(assetId);
+                setActiveTab('spot_white');
+              }}
+              onExportSheet={(sheetIdx) => openExportForTarget(sheetIdx)}
+            />
+
+            <InspectorSidebar
+              roll={roll}
+              spotConfig={spotConfig}
+              metrics={metrics}
+              onUpdateRoll={handleUpdateRoll}
+              onUpdateSpot={handleUpdateSpot}
+              onOpenSpotTab={() => setActiveTab('spot_white')}
+            />
+          </>
+        )}
+
+        {activeTab === 'spot_white' && (
+          <SpotWhiteInspectorView
+            assets={assets}
+            selectedAssetId={selectedAssetId}
+            spotConfig={spotConfig}
+            onSelectAsset={setSelectedAssetId}
+            onUpdateSpot={handleUpdateSpot}
+            onLoadSamples={handleLoadSamples}
+          />
+        )}
+
+        {activeTab === 'export_cost' && (
+          <ExportCostView
+            assets={assets}
+            placedItems={placedItems}
+            roll={roll}
+            spotConfig={spotConfig}
+            metrics={metrics}
+            exportSettings={exportSettings}
+            hotFolderName={hotFolderHandle?.name || null}
+            hotFolderError={hotFolderError}
+            lockedSheetIndices={lockedSheetIndices}
+            onUpdateRoll={handleUpdateRoll}
+            onUpdateSpot={handleUpdateSpot}
+            onUpdateExportSettings={(patch) =>
+              setExportSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onPickHotFolder={handlePickHotFolder}
+            onClearHotFolder={handleClearHotFolder}
+            onToggleLockSheet={handleToggleLockSheet}
+            onTriggerExport={openExportForTarget}
+          />
+        )}
+      </main>
+
+      <ExportModal
+        isOpen={isExportModalOpen}
+        assets={assets}
+        placedItems={placedItems}
+        roll={roll}
+        sheetHeightCm={metrics.activeSheetHeightCm}
+        sheetCount={metrics.sheetCount}
+        initialTarget={exportTarget}
+        spotConfig={spotConfig}
+        exportSettings={exportSettings}
+        hotFolderHandle={hotFolderHandle}
+        hotFolderError={hotFolderError}
+        lockedSheetIndices={lockedSheetIndices}
+        onPickHotFolder={handlePickHotFolder}
+        onClearHotFolder={handleClearHotFolder}
+        onUpdateSpot={handleUpdateSpot}
+        onUpdateExportSettings={(patch) =>
+          setExportSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onLockSheets={handleLockSheets}
+        onClose={() => setIsExportModalOpen(false)}
+        onExportSuccess={(msg) => showToast(msg)}
+      />
+
+      <ImportPickerModal
+        session={activeImportSession}
+        onConfirm={handleConfirmImportSession}
+        onCancel={handleCancelImportSession}
+      />
+
+      {toastMsg && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 bg-[#232529] border border-sky-500/40 text-slate-100 px-4 py-2.5 rounded-md shadow-xl text-xs"
+        >
+          {toastMsg}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "NestPrint Studio",
+  "description": "DTF Auto-Nesting & Pre-Press Studio untuk penyusunan sablon per meter, pengaturan contract Spot White (W1), dan export TIFF siap cetak RIP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

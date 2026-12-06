@@ -1,0 +1,11 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('nestprintDesktop', {
+  isElectron: true,
+  platform: process.platform,
+  pickHotFolder: () => ipcRenderer.invoke('nestprint:pick-directory'),
+  validateHotFolder: (dirPath) =>
+    ipcRenderer.invoke('nestprint:validate-directory', dirPath),
+  writeHotFolderFile: (dirPath, filename, bytes) =>
+    ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes }),
+});

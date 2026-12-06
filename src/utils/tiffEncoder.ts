@@ -1,0 +1,415 @@
+import type { RipPresetId } from '../types/dtf';
+
+/**
+ * Binary TIFF 6.0 Encoder tailored for Adobe Illustrator, Adobe Photoshop,
+ * and DTF RIP software (Maintop / PhotoPrint / FlexiPrint / AcroRIP).
+ *
+ * Produces Uncompressed, IBM-PC Little-Endian ('II') multi-channel TIFFs
+ * matching Adobe Photoshop CC multi-channel Spot TIFF structure:
+ * - TIFF Tags: 254 (NewSubfileType=0), 274 (Orientation=1), 332/334 (InkSet=1, NumberOfInks=4 for CMYK),
+ *   338 (ExtraSamples=[0] Spot plate)
+ * - Photoshop ImageResources Tag 34377:
+ *   - 8BIM #1006 (Pascal extra channel names ONLY — never process names)
+ *   - 8BIM #1045 (UTF-16BE Unicode extra channel names)
+ *   - 8BIM #1077 (DisplayInfo v1, 13 bytes per extra channel, CMYK white 0/0/0/0, kind = 2 Spot)
+ *   - 8BIM #1053 (AlphaIdentifiers channel ID list)
+ */
+
+export interface TiffEncodeOptions {
+  width: number;
+  height: number;
+  dpi: number;
+  colorMode: 'cmyk_w1' | 'rgb_w1';
+  spotChannelName?: string;
+  stripRows?: number;
+}
+
+const RESERVED_PROCESS_NAMES = new Set([
+  'cyan',
+  'magenta',
+  'yellow',
+  'black',
+  'red',
+  'green',
+  'blue',
+  'cmyk',
+  'rgb',
+  'c',
+  'm',
+  'y',
+  'k',
+  'r',
+  'g',
+  'b',
+  'gray',
+  'grey',
+  'composite',
+  'transparency',
+]);
+
+export const SPOT_CHANNEL_PRESETS = ['Spot_White', 'W1', 'White', 'Spot1'] as const;
+
+export function getDefaultSpotChannelForRip(rip: RipPresetId): string {
+  switch (rip) {
+    case 'flexiprint_titan':
+      return 'Spot_White';
+    case 'maintop_photoprint':
+      return 'W1';
+    case 'acrorip_cadlink':
+      return 'Spot1';
+    default:
+      return 'White';
+  }
+}
+
+export function isReservedProcessChannelName(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return false;
+  return RESERVED_PROCESS_NAMES.has(normalized);
+}
+
+export function sanitizeSpotChannelName(rawName?: string): string {
+  const cleaned = (rawName || '')
+    .replace(/[\0\r\n\t]/g, '')
+    .trim()
+    .slice(0, 31);
+  if (!cleaned || isReservedProcessChannelName(cleaned)) {
+    return 'W1';
+  }
+  return cleaned;
+}
+
+function writeAsciiPascalString(str: string): Uint8Array {
+  const ascii = str.replace(/[^\x20-\x7e]/g, '_').slice(0, 255);
+  const bytes = new TextEncoder().encode(ascii);
+  const out = new Uint8Array(1 + bytes.length);
+  out[0] = bytes.length;
+  out.set(bytes, 1);
+  return out;
+}
+
+function buildPhotoshopImageResources(
+  extraChannelNames: string[],
+  baseChannelCount: number
+): Uint8Array {
+  const chunks: number[] = [];
+
+  const pushUint16BE = (v: number) => {
+    chunks.push((v >> 8) & 0xff, v & 0xff);
+  };
+  const pushUint32BE = (v: number) => {
+    chunks.push((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
+  };
+  const pushBytes = (arr: Uint8Array | number[]) => {
+    for (let i = 0; i < arr.length; i++) chunks.push(arr[i]);
+  };
+
+  // Block 1: 8BIM Resource 1006 (0x03EE) — Extra Alpha/Spot Channel Names ONLY
+  // CRITICAL: Never include process channel names ('Cyan', 'Magenta', etc.) here,
+  // otherwise Adobe Illustrator detects a Spot vs Process name collision.
+  const nameParts = extraChannelNames.map((n) => writeAsciiPascalString(n));
+  const totalNameBytes = nameParts.reduce((s, p) => s + p.length, 0);
+  pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
+  pushUint16BE(1006);
+  pushUint16BE(0); // empty Pascal string name (2 bytes)
+  pushUint32BE(totalNameBytes);
+  for (const part of nameParts) pushBytes(part);
+  if (totalNameBytes % 2 === 1) chunks.push(0);
+
+  // Block 2: 8BIM Resource 1045 (0x0415) — Unicode Extra Channel Names (Adobe CC)
+  const unicodeBytes: number[] = [];
+  for (const name of extraChannelNames) {
+    const lenWithNull = name.length + 1;
+    unicodeBytes.push(
+      (lenWithNull >>> 24) & 0xff,
+      (lenWithNull >>> 16) & 0xff,
+      (lenWithNull >>> 8) & 0xff,
+      lenWithNull & 0xff
+    );
+    for (let i = 0; i < name.length; i++) {
+      const code = name.charCodeAt(i);
+      unicodeBytes.push((code >> 8) & 0xff, code & 0xff);
+    }
+    unicodeBytes.push(0, 0); // UTF-16 null terminator
+  }
+  pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
+  pushUint16BE(1045);
+  pushUint16BE(0);
+  pushUint32BE(unicodeBytes.length);
+  pushBytes(unicodeBytes);
+  if (unicodeBytes.length % 2 === 1) chunks.push(0);
+
+  // Block 3: 8BIM Resource 1077 (0x0435) — DisplayInfo v1 (13 bytes per extra channel)
+  // Matches Photoshop CS3+ / CC DTF reference: ColorSpace = 2 (CMYK), 0/0/0/0 (White), Opacity = 100%, Kind = 2 (Spot)
+  const blockLen = 4 + extraChannelNames.length * 13;
+  pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
+  pushUint16BE(1077);
+  pushUint16BE(0);
+  pushUint32BE(blockLen);
+  pushUint32BE(1); // Version 1
+  for (let i = 0; i < extraChannelNames.length; i++) {
+    pushUint16BE(2); // ColorSpace = 2 (CMYK)
+    pushUint16BE(0); // C = 0
+    pushUint16BE(0); // M = 0
+    pushUint16BE(0); // Y = 0
+    pushUint16BE(0); // K = 0
+    pushUint16BE(100); // Opacity = 100%
+    chunks.push(2); // Kind = 2 (Spot Color)
+  }
+  if (blockLen % 2 === 1) chunks.push(0);
+
+  // Block 4: 8BIM Resource 1053 (0x041D) — AlphaIdentifiers
+  const idLen = extraChannelNames.length * 4;
+  pushBytes([0x38, 0x42, 0x49, 0x4d]); // '8BIM'
+  pushUint16BE(1053);
+  pushUint16BE(0);
+  pushUint32BE(idLen);
+  for (let i = 0; i < extraChannelNames.length; i++) {
+    pushUint32BE(baseChannelCount + i);
+  }
+
+  return new Uint8Array(chunks);
+}
+
+/**
+ * Converts sRGB [0..255] pixel to calibrated DTF CMYK [0..255] with clean K generation.
+ */
+export function rgbToDtfCmyk(
+  r: number,
+  g: number,
+  b: number
+): [number, number, number, number] {
+  const rf = r / 255;
+  const gf = g / 255;
+  const bf = b / 255;
+
+  const kRaw = 1 - Math.max(rf, gf, bf);
+  if (kRaw >= 0.996) {
+    return [0, 0, 0, 255];
+  }
+
+  const invK = 1 - kRaw;
+  const c = (1 - rf - kRaw) / invK;
+  const m = (1 - gf - kRaw) / invK;
+  const y = (1 - bf - kRaw) / invK;
+
+  return [
+    Math.min(255, Math.max(0, Math.round(c * 255))),
+    Math.min(255, Math.max(0, Math.round(m * 255))),
+    Math.min(255, Math.max(0, Math.round(y * 255))),
+    Math.min(255, Math.max(0, Math.round(kRaw * 255))),
+  ];
+}
+
+export class StreamingTiffBuilder {
+  private readonly opts: Required<TiffEncodeOptions>;
+  private readonly stripBuffers: Uint8Array[] = [];
+  private readonly samplesPerPixel: number;
+
+  constructor(options: TiffEncodeOptions) {
+    this.opts = {
+      ...options,
+      spotChannelName: sanitizeSpotChannelName(options.spotChannelName),
+      stripRows: options.stripRows || 256,
+    };
+    this.samplesPerPixel = options.colorMode === 'cmyk_w1' ? 5 : 4;
+  }
+
+  appendStrip(rgba: Uint8ClampedArray, spotWhite: Uint8Array, rowsInStrip: number): void {
+    const pixelCount = this.opts.width * rowsInStrip;
+    const buf = new Uint8Array(pixelCount * this.samplesPerPixel);
+    const isCmyk = this.opts.colorMode === 'cmyk_w1';
+
+    if (isCmyk) {
+      for (let i = 0; i < pixelCount; i++) {
+        const sIdx = i * 4;
+        const dIdx = i * 5;
+        const a = rgba[sIdx + 3];
+        const w = spotWhite[i];
+
+        if (a === 0 && w === 0) {
+          // Completely empty film area: 0% ink across all 5 channels
+          continue;
+        }
+        if (a === 0) {
+          buf[dIdx + 4] = w;
+          continue;
+        }
+        const [c, m, y, k] = rgbToDtfCmyk(rgba[sIdx], rgba[sIdx + 1], rgba[sIdx + 2]);
+        const alphaScale = a / 255;
+        buf[dIdx] = Math.round(c * alphaScale);
+        buf[dIdx + 1] = Math.round(m * alphaScale);
+        buf[dIdx + 2] = Math.round(y * alphaScale);
+        buf[dIdx + 3] = Math.round(k * alphaScale);
+        buf[dIdx + 4] = w;
+      }
+    } else {
+      // RGB + Spot White: ExtraSamples=0 is a Spot plate (not Alpha), so composite empty areas onto white (255,255,255)
+      for (let i = 0; i < pixelCount; i++) {
+        const sIdx = i * 4;
+        const dIdx = i * 4;
+        const a = rgba[sIdx + 3];
+        const w = spotWhite[i];
+
+        if (a === 0) {
+          buf[dIdx] = 255;
+          buf[dIdx + 1] = 255;
+          buf[dIdx + 2] = 255;
+          buf[dIdx + 3] = w;
+        } else if (a === 255) {
+          buf[dIdx] = rgba[sIdx];
+          buf[dIdx + 1] = rgba[sIdx + 1];
+          buf[dIdx + 2] = rgba[sIdx + 2];
+          buf[dIdx + 3] = w;
+        } else {
+          const alpha = a / 255;
+          const inv = 255 * (1 - alpha);
+          buf[dIdx] = Math.round(rgba[sIdx] * alpha + inv);
+          buf[dIdx + 1] = Math.round(rgba[sIdx + 1] * alpha + inv);
+          buf[dIdx + 2] = Math.round(rgba[sIdx + 2] * alpha + inv);
+          buf[dIdx + 3] = w;
+        }
+      }
+    }
+
+    this.stripBuffers.push(buf);
+  }
+
+  buildBlob(): Blob {
+    const { width, height, dpi, colorMode, spotChannelName, stripRows } = this.opts;
+    const isCmyk = colorMode === 'cmyk_w1';
+    const spp = this.samplesPerPixel;
+    const baseChannels = isCmyk ? 4 : 3;
+    const numStrips = this.stripBuffers.length;
+
+    const safeSpotName = sanitizeSpotChannelName(spotChannelName);
+    const softwareBytes = new TextEncoder().encode('NestPrint Studio DTF\0');
+    const photoshopResources = buildPhotoshopImageResources([safeSpotName], baseChannels);
+
+    interface TagSpec {
+      tag: number;
+      type: number; // 1=BYTE, 2=ASCII, 3=SHORT, 4=LONG, 5=RATIONAL
+      count: number;
+      valueOrData: number | Uint8Array;
+    }
+
+    const bitsPerSampleBytes = new Uint8Array(spp * 2);
+    const bpsView = new DataView(bitsPerSampleBytes.buffer);
+    for (let i = 0; i < spp; i++) bpsView.setUint16(i * 2, 8, true);
+
+    const xResBytes = new Uint8Array(8);
+    new DataView(xResBytes.buffer).setUint32(0, Math.round(dpi), true);
+    new DataView(xResBytes.buffer).setUint32(4, 1, true);
+
+    const yResBytes = new Uint8Array(8);
+    new DataView(yResBytes.buffer).setUint32(0, Math.round(dpi), true);
+    new DataView(yResBytes.buffer).setUint32(4, 1, true);
+
+    const stripOffsetsBytes = new Uint8Array(numStrips * 4);
+    const stripByteCountsBytes = new Uint8Array(numStrips * 4);
+    const sbcView = new DataView(stripByteCountsBytes.buffer);
+    for (let i = 0; i < numStrips; i++) {
+      sbcView.setUint32(i * 4, this.stripBuffers[i].byteLength, true);
+    }
+
+    const tags: TagSpec[] = [
+      { tag: 254, type: 4, count: 1, valueOrData: 0 }, // NewSubfileType
+      { tag: 256, type: 4, count: 1, valueOrData: width },
+      { tag: 257, type: 4, count: 1, valueOrData: height },
+      { tag: 258, type: 3, count: spp, valueOrData: bitsPerSampleBytes },
+      { tag: 259, type: 3, count: 1, valueOrData: 1 }, // Uncompressed
+      { tag: 262, type: 3, count: 1, valueOrData: isCmyk ? 5 : 2 }, // 5=CMYK, 2=RGB
+      { tag: 273, type: 4, count: numStrips, valueOrData: stripOffsetsBytes },
+      { tag: 274, type: 3, count: 1, valueOrData: 1 }, // Orientation = TopLeft
+      { tag: 277, type: 3, count: 1, valueOrData: spp },
+      { tag: 278, type: 4, count: 1, valueOrData: stripRows },
+      { tag: 279, type: 4, count: numStrips, valueOrData: stripByteCountsBytes },
+      { tag: 282, type: 5, count: 1, valueOrData: xResBytes },
+      { tag: 283, type: 5, count: 1, valueOrData: yResBytes },
+      { tag: 284, type: 3, count: 1, valueOrData: 1 }, // Chunky
+      { tag: 296, type: 3, count: 1, valueOrData: 2 }, // Inch
+      { tag: 305, type: 2, count: softwareBytes.length, valueOrData: softwareBytes },
+    ];
+
+    if (isCmyk) {
+      tags.push(
+        { tag: 332, type: 3, count: 1, valueOrData: 1 }, // InkSet = CMYK
+        { tag: 334, type: 3, count: 1, valueOrData: 4 } // NumberOfInks = 4; 5th plate is ExtraSamples
+      );
+    }
+
+    tags.push(
+      { tag: 338, type: 3, count: 1, valueOrData: 0 }, // ExtraSamples = Unspecified (Spot Color)
+      { tag: 34377, type: 1, count: photoshopResources.length, valueOrData: photoshopResources }
+    );
+
+    tags.sort((a, b) => a.tag - b.tag);
+
+    const headerSize = 8;
+    const ifdSize = 2 + tags.length * 12 + 4;
+    let extraDataOffset = headerSize + ifdSize;
+
+    const extraBlocks: Array<{ tagIdx: number; offset: number; data: Uint8Array }> = [];
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i];
+      if (t.valueOrData instanceof Uint8Array && t.valueOrData.byteLength > 4) {
+        if (extraDataOffset % 2 === 1) extraDataOffset++;
+        extraBlocks.push({ tagIdx: i, offset: extraDataOffset, data: t.valueOrData });
+        extraDataOffset += t.valueOrData.byteLength;
+      }
+    }
+
+    if (extraDataOffset % 4 !== 0) {
+      extraDataOffset += 4 - (extraDataOffset % 4);
+    }
+
+    let cursor = extraDataOffset;
+    const soView = new DataView(stripOffsetsBytes.buffer);
+    for (let i = 0; i < numStrips; i++) {
+      soView.setUint32(i * 4, cursor, true);
+      cursor += this.stripBuffers[i].byteLength;
+    }
+
+    const metaBuf = new Uint8Array(extraDataOffset);
+    const view = new DataView(metaBuf.buffer);
+
+    metaBuf[0] = 0x49;
+    metaBuf[1] = 0x49;
+    view.setUint16(2, 42, true);
+    view.setUint32(4, headerSize, true);
+
+    view.setUint16(headerSize, tags.length, true);
+    let entryOff = headerSize + 2;
+
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i];
+      view.setUint16(entryOff, t.tag, true);
+      view.setUint16(entryOff + 2, t.type, true);
+      view.setUint32(entryOff + 4, t.count, true);
+
+      if (typeof t.valueOrData === 'number') {
+        if (t.type === 3) {
+          view.setUint16(entryOff + 8, t.valueOrData, true);
+        } else {
+          view.setUint32(entryOff + 8, t.valueOrData, true);
+        }
+      } else if (t.valueOrData.byteLength <= 4) {
+        metaBuf.set(t.valueOrData, entryOff + 8);
+      } else {
+        const blk = extraBlocks.find((b) => b.tagIdx === i)!;
+        view.setUint32(entryOff + 8, blk.offset, true);
+        metaBuf.set(blk.data, blk.offset);
+      }
+      entryOff += 12;
+    }
+
+    view.setUint32(entryOff, 0, true);
+
+    const parts: BlobPart[] = [metaBuf];
+    for (const strip of this.stripBuffers) {
+      parts.push(strip as unknown as BlobPart);
+    }
+
+    return new Blob(parts, { type: 'image/tiff' });
+  }
+}

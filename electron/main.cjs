@@ -1,0 +1,204 @@
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let mainWindow = null;
+const authorizedDirs = new Set();
+
+function getAuthStorePath() {
+  return path.join(app.getPath('userData'), 'authorized-hotfolders.json');
+}
+
+function loadAuthorizedDirs() {
+  try {
+    const raw = fs.readFileSync(getAuthStorePath(), 'utf8');
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) {
+      for (const dir of list) {
+        if (typeof dir === 'string' && dir.trim()) {
+          authorizedDirs.add(path.resolve(dir));
+        }
+      }
+    }
+  } catch {
+    // First run or missing store
+  }
+}
+
+function persistAuthorizedDirs() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(
+      getAuthStorePath(),
+      JSON.stringify(Array.from(authorizedDirs)),
+      'utf8'
+    );
+  } catch {
+    // Ignore store write errors
+  }
+}
+
+function isExistingDirectory(dirPath) {
+  try {
+    return fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafeTargetPath(dirPath, filename) {
+  const resolvedDir = path.resolve(String(dirPath || ''));
+  if (!authorizedDirs.has(resolvedDir) || !isExistingDirectory(resolvedDir)) {
+    throw new Error('Folder tujuan belum dipilih atau tidak lagi tersedia.');
+  }
+
+  const baseName = path
+    .basename(String(filename || 'export.tif'))
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .trim();
+
+  if (!baseName || baseName === '.' || baseName === '..') {
+    throw new Error('Nama file output tidak valid.');
+  }
+
+  const targetPath = path.resolve(resolvedDir, baseName);
+  if (path.dirname(targetPath) !== resolvedDir) {
+    throw new Error('Jalur penulisan file di luar folder yang dipilih.');
+  }
+
+  return targetPath;
+}
+
+function createWindow() {
+  const iconPath = path.join(__dirname, '../public/pwa-512x512.png');
+
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1080,
+    minHeight: 700,
+    backgroundColor: '#1A1B1E',
+    title: 'NestPrint Studio — DTF Auto-Nesting & Pre-Press',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const menuTemplate = [
+    {
+      label: 'File',
+      submenu: [{ role: 'reload', label: 'Muat Ulang' }, { role: 'quit', label: 'Keluar' }],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'toggleDevTools' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  const startUrl = process.env.ELECTRON_START_URL;
+  if (startUrl) {
+    mainWindow.loadURL(startUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+ipcMain.handle('nestprint:pick-directory', async () => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Pilih Folder Tujuan Cetak (Hot Folder FlexiPRINT)',
+    buttonLabel: 'Pilih Folder Ini',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return { canceled: true, dirPath: null, name: null };
+  }
+
+  const chosenPath = path.resolve(result.filePaths[0]);
+  authorizedDirs.add(chosenPath);
+  persistAuthorizedDirs();
+
+  return {
+    canceled: false,
+    dirPath: chosenPath,
+    name: path.basename(chosenPath) || chosenPath,
+  };
+});
+
+ipcMain.handle('nestprint:validate-directory', async (_event, dirPath) => {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) {
+    return { valid: false };
+  }
+  const resolved = path.resolve(dirPath);
+  if (!authorizedDirs.has(resolved) || !isExistingDirectory(resolved)) {
+    return { valid: false };
+  }
+  return {
+    valid: true,
+    dirPath: resolved,
+    name: path.basename(resolved) || resolved,
+  };
+});
+
+ipcMain.handle('nestprint:write-file', async (_event, payload) => {
+  const { dirPath, filename, bytes } = payload || {};
+  const targetPath = resolveSafeTargetPath(dirPath, filename);
+  const buffer = Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes);
+  await fs.promises.writeFile(targetPath, buffer);
+  return { ok: true, filePath: targetPath };
+});
+
+app.whenReady().then(() => {
+  loadAuthorizedDirs();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

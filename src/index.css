@@ -1,0 +1,120 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #1a1b1e;
+  --bg-well: #141518;
+  --bg-panel: #232529;
+  --bg-elevated: #2a2d32;
+  --bg-hover: #31343b;
+  --border-hairline: #34373d;
+  --border-strong: #434750;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-primary: #0ea5e9;
+  --accent-strong: #0284c7;
+  --spot-magenta: #ec4899;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    letter-spacing: 0.005em;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Transparency checkerboard for DTF film preview */
+.checkerboard-film {
+  background-color: #202227;
+  background-image:
+    linear-gradient(45deg, #282b31 25%, transparent 25%),
+    linear-gradient(-45deg, #282b31 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #282b31 75%),
+    linear-gradient(-45deg, transparent 75%, #282b31 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+.checkerboard-sm {
+  background-color: #1f2126;
+  background-image:
+    linear-gradient(45deg, #292c33 25%, transparent 25%),
+    linear-gradient(-45deg, #292c33 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #292c33 75%),
+    linear-gradient(-45deg, transparent 75%, #292c33 75%);
+  background-size: 10px 10px;
+  background-position:
+    0 0,
+    0 5px,
+    5px -5px,
+    -5px 0;
+}
+
+/* Subtle Illustrator-style studio scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #17181b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #353840;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #484c57;
+}
+
+/* Custom range slider for pre-press precision controls */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #34373d;
+  border-radius: 2px;
+  outline: none;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: #0ea5e9;
+  border: 1px solid #e0f2fe;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: #0ea5e9;
+  border: 1px solid #e0f2fe;
+  cursor: pointer;
+}

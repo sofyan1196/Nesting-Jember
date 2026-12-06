@@ -1,0 +1,369 @@
+import React from 'react';
+import type {
+  RipPresetId,
+  RollConfig,
+  SheetMetrics,
+  SpotWhiteConfig,
+} from '../types/dtf';
+import { SpotChannelSelector } from './SpotChannelSelector';
+import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
+
+interface InspectorSidebarProps {
+  roll: RollConfig;
+  spotConfig: SpotWhiteConfig;
+  metrics: SheetMetrics;
+  onUpdateRoll: (patch: Partial<RollConfig>) => void;
+  onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
+  onOpenSpotTab: () => void;
+}
+
+const ROLL_PRESETS = [
+  { id: '57x100', label: '57 × 100 cm (Standar Industri)', widthCm: 57, lengthCm: 100 },
+  { id: '57x200', label: '57 × 200 cm (2 Meter)', widthCm: 57, lengthCm: 200 },
+  { id: '58x100', label: '58 × 100 cm (Roll Lebar)', widthCm: 58, lengthCm: 100 },
+  { id: '30x100', label: '30 × 100 cm (Roll A3+)', widthCm: 30, lengthCm: 100 },
+  { id: 'custom', label: 'Ukuran Custom Bebas', widthCm: 57, lengthCm: 100 },
+];
+
+export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
+  roll,
+  spotConfig,
+  metrics,
+  onUpdateRoll,
+  onUpdateSpot,
+  onOpenSpotTab,
+}) => {
+  const chokePx300 = ((spotConfig.chokeMm / 25.4) * 300).toFixed(1);
+
+  const handlePresetChange = (presetId: string) => {
+    const found = ROLL_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    if (presetId === 'custom') {
+      onUpdateRoll({ presetName: 'custom' });
+    } else {
+      onUpdateRoll({
+        presetName: found.id,
+        widthCm: found.widthCm,
+        lengthCm: found.lengthCm,
+      });
+    }
+  };
+
+  const effColorClass =
+    metrics.efficiencyPercent >= 70
+      ? 'text-emerald-400'
+      : metrics.efficiencyPercent >= 45
+        ? 'text-amber-400'
+        : 'text-slate-300';
+
+  return (
+    <aside className="w-[300px] shrink-0 bg-[#232529] border-l border-[#34373D] flex flex-col h-full overflow-y-auto divide-y divide-[#34373D]">
+      {/* Roll & Nesting Settings */}
+      <div className="p-4 space-y-3">
+        <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
+          Pengaturan Roll &amp; Nesting
+        </h2>
+
+        <label className="block">
+          <span className="block text-[11px] text-slate-400 mb-1">Preset Ukuran Film PET</span>
+          <select
+            value={roll.presetName}
+            onChange={(e) => handlePresetChange(e.target.value)}
+            className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          >
+            {ROLL_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => handlePresetChange('57x100')}
+            className={`px-2.5 py-1.5 text-[11px] rounded border transition-colors whitespace-nowrap ${
+              roll.widthCm === 57 && roll.lengthCm === 100
+                ? 'bg-sky-600/20 border-sky-500/50 text-sky-200 font-medium'
+                : 'bg-[#1A1B1E] border-[#34373D] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            1m · 57 × 100 cm
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePresetChange('57x200')}
+            className={`px-2.5 py-1.5 text-[11px] rounded border transition-colors whitespace-nowrap ${
+              roll.widthCm === 57 && roll.lengthCm === 200
+                ? 'bg-sky-600/20 border-sky-500/50 text-sky-200 font-medium'
+                : 'bg-[#1A1B1E] border-[#34373D] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            2m · 57 × 200 cm
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="block text-[11px] text-slate-400 mb-1">Lebar Roll (cm)</span>
+            <input
+              type="number"
+              min="10"
+              max="160"
+              step="0.5"
+              value={roll.widthCm}
+              onChange={(e) =>
+                onUpdateRoll({
+                  presetName: 'custom',
+                  widthCm: Math.max(10, Math.min(160, parseFloat(e.target.value) || 57)),
+                })
+              }
+              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] text-slate-400 mb-1">Panjang / Lembar (cm)</span>
+            <input
+              type="number"
+              min="20"
+              max="500"
+              step="5"
+              value={roll.lengthCm}
+              onChange={(e) =>
+                onUpdateRoll({
+                  presetName: 'custom',
+                  lengthCm: Math.max(20, Math.min(500, parseFloat(e.target.value) || 100)),
+                })
+              }
+              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="block text-[11px] text-slate-400 mb-1">Margin Tepi (mm)</span>
+            <input
+              type="number"
+              min="0"
+              max="50"
+              step="1"
+              value={Math.round(roll.marginCm * 10)}
+              onChange={(e) =>
+                onUpdateRoll({
+                  marginCm: Math.max(0, Math.min(5, (parseFloat(e.target.value) || 0) / 10)),
+                })
+              }
+              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] text-slate-400 mb-1">Jarak Desain (mm)</span>
+            <input
+              type="number"
+              min="0"
+              max="50"
+              step="1"
+              value={Math.round(roll.gapCm * 10)}
+              onChange={(e) =>
+                onUpdateRoll({
+                  gapCm: Math.max(0, Math.min(5, (parseFloat(e.target.value) || 0) / 10)),
+                })
+              }
+              className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+            />
+          </label>
+        </div>
+
+        <label className="block">
+          <span className="block text-[11px] text-slate-400 mb-1">Metode Nesting</span>
+          <select
+            value={roll.packingMode}
+            onChange={(e) =>
+              onUpdateRoll({ packingMode: e.target.value as RollConfig['packingMode'] })
+            }
+            className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          >
+            <option value="contour">Contour Packing (0°/90°/180°/270°)</option>
+            <option value="fast_box">Kotak Presisi (0°/90° Cepat)</option>
+          </select>
+        </label>
+
+        <div className="space-y-2 pt-1">
+          <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
+            <span>
+              {roll.packingMode === 'contour'
+                ? 'Rotasi Otomatis (0°/90°/180°/270°)'
+                : 'Rotasi Otomatis (0°/90°)'}
+            </span>
+            <input
+              type="checkbox"
+              checked={roll.allowRotation}
+              onChange={(e) => onUpdateRoll({ allowRotation: e.target.checked })}
+              className="accent-sky-500 w-3.5 h-3.5"
+            />
+          </label>
+
+          <label className="flex items-center justify-between cursor-pointer text-xs text-slate-300">
+            <span>Perpanjang Meter Otomatis</span>
+            <input
+              type="checkbox"
+              checked={roll.autoExtendLength}
+              onChange={(e) => onUpdateRoll({ autoExtendLength: e.target.checked })}
+              className="accent-sky-500 w-3.5 h-3.5"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Spot White & Contract/Choke */}
+      <div className="p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
+            Spot White ({sanitizeSpotChannelName(spotConfig.spotChannelName)}) &amp; Choke
+          </h2>
+          <button
+            type="button"
+            onClick={onOpenSpotTab}
+            className="text-[11px] text-sky-400 hover:text-sky-300 underline"
+          >
+            Buka Inspektor
+          </button>
+        </div>
+
+        <label className="block">
+          <span className="block text-[11px] text-slate-400 mb-1">Target Software RIP</span>
+          <select
+            value={spotConfig.ripPreset}
+            onChange={(e) => onUpdateSpot({ ripPreset: e.target.value as RipPresetId })}
+            className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          >
+            <option value="flexiprint_titan">FlexiPRINT Titan (Spot_White)</option>
+            <option value="maintop_photoprint">Maintop / PhotoPrint / FlexiPrint (W1)</option>
+            <option value="acrorip_cadlink">AcroRIP / Cadlink Digital Factory (Spot1)</option>
+            <option value="standard_spot">Standar Spot Channel (White)</option>
+          </select>
+        </label>
+
+        <SpotChannelSelector
+          value={spotConfig.spotChannelName}
+          onChange={(spotChannelName) => onUpdateSpot({ spotChannelName })}
+        />
+
+        <div>
+          <div className="flex items-center justify-between text-[11px] mb-1.5">
+            <span className="text-slate-400">Contract / Choke</span>
+            <span className="font-mono-num text-sky-300">
+              {spotConfig.chokeMm.toFixed(2)} mm · {chokePx300} px
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="0.80"
+            step="0.05"
+            value={spotConfig.chokeMm}
+            onChange={(e) => onUpdateSpot({ chokeMm: parseFloat(e.target.value) })}
+            className="w-full studio-slider"
+          />
+          <div className="flex justify-between font-mono-num text-[10px] text-slate-500 mt-1">
+            <span>0.00 mm</span>
+            <span>0.25 mm</span>
+            <span>0.80 mm</span>
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between text-[11px] mb-1.5">
+            <span className="text-slate-400">Densitas Tinta Putih (W1)</span>
+            <span className="font-mono-num text-slate-200">{spotConfig.whiteDensityPercent}%</span>
+          </div>
+          <input
+            type="range"
+            min="60"
+            max="100"
+            step="5"
+            value={spotConfig.whiteDensityPercent}
+            onChange={(e) =>
+              onUpdateSpot({ whiteDensityPercent: parseInt(e.target.value, 10) })
+            }
+            className="w-full studio-slider"
+          />
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between text-[11px] mb-1.5">
+            <span className="text-slate-400">Alpha Threshold</span>
+            <span className="font-mono-num text-slate-200">{spotConfig.alphaThreshold}</span>
+          </div>
+          <input
+            type="range"
+            min="10"
+            max="220"
+            step="10"
+            value={spotConfig.alphaThreshold}
+            onChange={(e) => onUpdateSpot({ alphaThreshold: parseInt(e.target.value, 10) })}
+            className="w-full studio-slider"
+          />
+        </div>
+      </div>
+
+      {/* Material Efficiency & Cost Summary */}
+      <div className="p-4 space-y-3">
+        <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
+          Efisiensi Bahan &amp; Biaya
+        </h2>
+
+        <dl className="space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <dt className="text-slate-400">Desain Tersusun</dt>
+            <dd className="font-mono-num text-slate-100">
+              {metrics.placedCount} / {metrics.requestedCount} pcs ({metrics.sheetCount} panel)
+            </dd>
+          </div>
+          <div className="flex items-center justify-between">
+            <dt className="text-slate-400">Efisiensi Film</dt>
+            <dd className={`font-mono-num font-semibold ${effColorClass}`}>
+              {metrics.efficiencyPercent.toFixed(1)}%
+            </dd>
+          </div>
+          <div className="flex items-center justify-between">
+            <dt className="text-slate-400">Sisa Limbah</dt>
+            <dd className="font-mono-num text-slate-300">{metrics.wastePercent.toFixed(1)}%</dd>
+          </div>
+          <div className="flex items-center justify-between">
+            <dt className="text-slate-400">Panjang Terpakai</dt>
+            <dd className="font-mono-num text-slate-100">
+              {metrics.totalUsedRollLengthCm} cm ({(metrics.totalUsedRollLengthCm / 100).toFixed(2)} m)
+            </dd>
+          </div>
+          <div className="flex items-center justify-between">
+            <dt className="text-slate-400">Luas Area Cetak</dt>
+            <dd className="font-mono-num text-slate-300">{metrics.totalDesignAreaCm2} cm²</dd>
+          </div>
+          <div className="flex items-center justify-between pt-2 border-t border-[#34373D]">
+            <dt className="text-slate-300 font-medium">Estimasi Biaya Film</dt>
+            <dd className="font-mono-num font-semibold text-sky-400">
+              Rp {metrics.estimatedCostIdr.toLocaleString('id-ID')}
+            </dd>
+          </div>
+        </dl>
+
+        <label className="block pt-1">
+          <span className="block text-[11px] text-slate-400 mb-1">Harga Bahan Film (Rp / meter)</span>
+          <input
+            type="number"
+            min="0"
+            step="1000"
+            value={roll.pricePerMeterIdr}
+            onChange={(e) =>
+              onUpdateRoll({ pricePerMeterIdr: Math.max(0, parseInt(e.target.value || '0', 10)) })
+            }
+            className="w-full font-mono-num text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          />
+        </label>
+      </div>
+    </aside>
+  );
+};

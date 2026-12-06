@@ -1,0 +1,666 @@
+import { readPsd, type Layer } from 'ag-psd';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type {
+  DesignAsset,
+  ImportCandidate,
+  ImportSession,
+  SourceFormat,
+} from '../types/dtf';
+import {
+  computeTrimBounds,
+  cropCanvas,
+  makeThumbUrl,
+  splitCanvasIntoIslands,
+} from './canvasTrimmer';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+function uid(prefix = 'asset'): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
+}
+
+function detectTransparency(canvas: HTMLCanvasElement): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  const step = Math.max(1, Math.floor(Math.min(canvas.width, canvas.height) / 64));
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let y = 0; y < canvas.height; y += step) {
+    for (let x = 0; x < canvas.width; x += step) {
+      const a = data[(y * canvas.width + x) * 4 + 3];
+      if (a < 250) return true;
+    }
+  }
+  return false;
+}
+
+function findPdfHeaderOffset(bytes: Uint8Array): number {
+  const signature = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+  const limit = Math.min(bytes.length - 5, 4096);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === signature[0] &&
+      bytes[i + 1] === signature[1] &&
+      bytes[i + 2] === signature[2] &&
+      bytes[i + 3] === signature[3] &&
+      bytes[i + 4] === signature[4]
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Gagal mendekode gambar ke kanvas.'));
+    img.src = src;
+  });
+}
+
+function parseSvgPhysicalDimensionsCm(svgText: string): { widthCm: number; heightCm: number } | null {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const svgEl = doc.querySelector('svg');
+  if (!svgEl) return null;
+
+  const parseUnit = (raw: string | null): number | null => {
+    if (!raw) return null;
+    const m = raw.trim().match(/^([\d.]+)\s*(cm|mm|in|pt|px)?$/i);
+    if (!m) return null;
+    const val = parseFloat(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const unit = (m[2] || 'px').toLowerCase();
+    if (unit === 'cm') return val;
+    if (unit === 'mm') return val / 10;
+    if (unit === 'in') return val * 2.54;
+    if (unit === 'pt') return (val / 72) * 2.54;
+    return (val / 96) * 2.54;
+  };
+
+  const wCm = parseUnit(svgEl.getAttribute('width'));
+  const hCm = parseUnit(svgEl.getAttribute('height'));
+  if (wCm && hCm) return { widthCm: wCm, heightCm: hCm };
+  return null;
+}
+
+function buildImportCandidate(params: {
+  label: string;
+  kind: ImportCandidate['kind'];
+  sourceFormat: SourceFormat;
+  sourceDpi: number;
+  rawCanvas: HTMLCanvasElement;
+  rawWidthCm: number;
+  rawHeightCm: number;
+  selected?: boolean;
+}): ImportCandidate {
+  const {
+    label,
+    kind,
+    sourceFormat,
+    sourceDpi,
+    rawCanvas,
+    rawWidthCm,
+    rawHeightCm,
+    selected = true,
+  } = params;
+
+  const bounds = computeTrimBounds(rawCanvas);
+  const trimmedCanvas = bounds.isEmpty ? rawCanvas : cropCanvas(rawCanvas, bounds);
+  const ratioW = rawCanvas.width > 0 ? trimmedCanvas.width / rawCanvas.width : 1;
+  const ratioH = rawCanvas.height > 0 ? trimmedCanvas.height / rawCanvas.height : 1;
+
+  const safeRawW = Number(Math.max(0.5, rawWidthCm).toFixed(2));
+  const safeRawH = Number(Math.max(0.5, rawHeightCm).toFixed(2));
+  const trimmedWidthCm = Number(Math.max(0.5, safeRawW * ratioW).toFixed(2));
+  const trimmedHeightCm = Number(Math.max(0.5, safeRawH * ratioH).toFixed(2));
+
+  const rawPreviewUrl = makeThumbUrl(rawCanvas);
+  const trimmedPreviewUrl =
+    bounds.hasPadding && !bounds.isEmpty ? makeThumbUrl(trimmedCanvas) : rawPreviewUrl;
+
+  return {
+    id: uid('cand'),
+    label,
+    kind,
+    sourceFormat,
+    sourceDpi,
+    rawCanvas,
+    rawWidthCm: safeRawW,
+    rawHeightCm: safeRawH,
+    rawPreviewUrl,
+    trimmedCanvas,
+    trimmedWidthCm,
+    trimmedHeightCm,
+    trimmedPreviewUrl,
+    hasEmptyPadding: bounds.hasPadding,
+    isEmpty: bounds.isEmpty,
+    autoTrim: true,
+    selected: selected && !bounds.isEmpty,
+    quantity: 1,
+  };
+}
+
+function renderPsdLayerBranch(
+  layer: Layer,
+  docW: number,
+  docH: number,
+  scale: number
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = Math.max(1, Math.round(docW * scale));
+  out.height = Math.max(1, Math.round(docH * scale));
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
+
+  const drawNode = (node: Layer, parentOpacity: number) => {
+    if (node.hidden) return;
+    const effOpacity = parentOpacity * (node.opacity ?? 1);
+    if (node.children && node.children.length > 0) {
+      for (const child of node.children) {
+        drawNode(child, effOpacity);
+      }
+      return;
+    }
+    if (node.canvas) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, effOpacity));
+      const x = (node.left ?? 0) * scale;
+      const y = (node.top ?? 0) * scale;
+      const w = node.canvas.width * scale;
+      const h = node.canvas.height * scale;
+      ctx.drawImage(node.canvas, x, y, w, h);
+      ctx.restore();
+    }
+  };
+
+  drawNode(layer, 1);
+  return out;
+}
+
+/**
+ * Extracts all artboards/pages from .AI/.PDF or all top-level groups/composite from .PSD
+ * so the operator can choose designs via the Pop-Up Picker Modal.
+ */
+export async function extractImportSession(file: File): Promise<ImportSession> {
+  const ext = (file.name.split('.').pop()?.toLowerCase() || '') as SourceFormat;
+
+  if (ext === 'ai' || ext === 'pdf') {
+    const buffer = await file.arrayBuffer();
+    const rawBytes = new Uint8Array(buffer);
+    const pdfOffset = findPdfHeaderOffset(rawBytes);
+
+    if (pdfOffset === -1) {
+      throw new Error(
+        `File "${file.name}" tidak memiliki stream PDF kompatibel. Simpan ulang di Adobe Illustrator dengan mencentang opsi "Create PDF Compatible File", atau gunakan Skrip .JSX untuk objek di luar Artboard.`
+      );
+    }
+
+    const pdfBytes = pdfOffset === 0 ? rawBytes : rawBytes.slice(pdfOffset);
+    const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
+    const pdfDoc = await loadingTask.promise;
+
+    const maxPages = Math.min(pdfDoc.numPages, 40);
+    const candidates: ImportCandidate[] = [];
+
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const vp72 = page.getViewport({ scale: 1 });
+      const physicalWidthCm = (vp72.width / 72) * 2.54;
+      const physicalHeightCm = (vp72.height / 72) * 2.54;
+
+      const targetRenderDpi = 250;
+      const maxPx = 2800;
+      let scale = targetRenderDpi / 72;
+      const longest72 = Math.max(vp72.width, vp72.height);
+      if (longest72 * scale > maxPx) {
+        scale = maxPx / longest72;
+      }
+
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      await page.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+        background: 'rgba(0,0,0,0)',
+      }).promise;
+
+      const effectiveDpi = Math.round(72 * scale);
+
+      candidates.push(
+        buildImportCandidate({
+          label: `Artboard ${pageNum}`,
+          kind: 'artboard',
+          sourceFormat: ext,
+          sourceDpi: effectiveDpi,
+          rawCanvas: canvas,
+          rawWidthCm: physicalWidthCm,
+          rawHeightCm: physicalHeightCm,
+          selected: true,
+        })
+      );
+    }
+
+    return {
+      fileName: file.name,
+      sourceFormat: ext,
+      totalArtboardsOrGroups: pdfDoc.numPages,
+      candidates,
+    };
+  }
+
+  if (ext === 'psd') {
+    const buffer = await file.arrayBuffer();
+    const psd = readPsd(buffer, {
+      skipLayerImageData: false,
+      skipThumbnail: true,
+    });
+
+    const hRes = psd.imageResources?.resolutionInfo?.horizontalResolution;
+    const dpi = hRes && hRes >= 36 && hRes <= 1200 ? Math.round(hRes) : 300;
+    const maxPx = 2800;
+    const scale = Math.min(1, maxPx / Math.max(1, Math.max(psd.width, psd.height)));
+    const effectiveDpi = Math.round(dpi * scale);
+
+    const rawWidthCm = (psd.width / dpi) * 2.54;
+    const rawHeightCm = (psd.height / dpi) * 2.54;
+
+    const candidates: ImportCandidate[] = [];
+
+    // 1. Composite image
+    let compCanvas = psd.canvas as HTMLCanvasElement | undefined;
+    if (!compCanvas || scale < 1) {
+      const scaledComp = document.createElement('canvas');
+      scaledComp.width = Math.max(1, Math.round(psd.width * scale));
+      scaledComp.height = Math.max(1, Math.round(psd.height * scale));
+      const ctx = scaledComp.getContext('2d');
+      if (ctx) {
+        if (compCanvas) {
+          ctx.drawImage(compCanvas, 0, 0, scaledComp.width, scaledComp.height);
+        } else if (psd.children) {
+          for (const child of psd.children) {
+            const branch = renderPsdLayerBranch(child, psd.width, psd.height, scale);
+            ctx.drawImage(branch, 0, 0);
+          }
+        }
+      }
+      compCanvas = scaledComp;
+    }
+
+    const visibleChildren = (psd.children || []).filter((c) => !c.hidden);
+
+    candidates.push(
+      buildImportCandidate({
+        label: 'Gabungan Utuh (Composite)',
+        kind: 'psd_composite',
+        sourceFormat: 'psd',
+        sourceDpi: effectiveDpi,
+        rawCanvas: compCanvas,
+        rawWidthCm,
+        rawHeightCm,
+        selected: visibleChildren.length <= 1,
+      })
+    );
+
+    // 2. Individual top-level groups / visible layers
+    for (let i = 0; i < visibleChildren.length; i++) {
+      const layer = visibleChildren[i];
+      const layerCanvas = renderPsdLayerBranch(layer, psd.width, psd.height, scale);
+      const cand = buildImportCandidate({
+        label: layer.name?.trim() || `Grup / Layer ${i + 1}`,
+        kind: 'psd_group',
+        sourceFormat: 'psd',
+        sourceDpi: effectiveDpi,
+        rawCanvas: layerCanvas,
+        rawWidthCm,
+        rawHeightCm,
+        selected: visibleChildren.length > 1,
+      });
+      if (!cand.isEmpty) {
+        candidates.push(cand);
+      }
+    }
+
+    return {
+      fileName: file.name,
+      sourceFormat: 'psd',
+      totalArtboardsOrGroups: Math.max(1, visibleChildren.length),
+      candidates,
+    };
+  }
+
+  throw new Error('Gunakan parseDesignFile untuk format gambar langsung.');
+}
+
+export function candidatesToDesignAssets(
+  candidates: ImportCandidate[],
+  sourceFileName: string
+): DesignAsset[] {
+  const baseName = sourceFileName.replace(/\.[^.]+$/, '');
+  return candidates
+    .filter((c) => c.selected && !c.isEmpty)
+    .map((c) => {
+      const canvas = c.autoTrim ? c.trimmedCanvas : c.rawCanvas;
+      const widthCm = c.autoTrim ? c.trimmedWidthCm : c.rawWidthCm;
+      const heightCm = c.autoTrim ? c.trimmedHeightCm : c.rawHeightCm;
+      const previewUrl = c.autoTrim ? c.trimmedPreviewUrl : c.rawPreviewUrl;
+
+      return {
+        id: uid(c.sourceFormat),
+        name: candidates.length === 1 ? sourceFileName : `${baseName} · ${c.label}`,
+        sourceFormat: c.sourceFormat,
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        sourceDpi: c.sourceDpi,
+        widthCm,
+        heightCm,
+        lockAspect: true,
+        quantity: Math.max(1, c.quantity),
+        canvas,
+        previewUrl,
+        hasTransparency: detectTransparency(canvas),
+      };
+    });
+}
+
+export function trimDesignAsset(asset: DesignAsset): DesignAsset {
+  const bounds = computeTrimBounds(asset.canvas);
+  if (bounds.isEmpty || !bounds.hasPadding) return asset;
+  const cropped = cropCanvas(asset.canvas, bounds);
+  const ratioW = asset.canvas.width > 0 ? cropped.width / asset.canvas.width : 1;
+  const ratioH = asset.canvas.height > 0 ? cropped.height / asset.canvas.height : 1;
+  return {
+    ...asset,
+    pixelWidth: cropped.width,
+    pixelHeight: cropped.height,
+    widthCm: Number(Math.max(0.5, asset.widthCm * ratioW).toFixed(2)),
+    heightCm: Number(Math.max(0.5, asset.heightCm * ratioH).toFixed(2)),
+    canvas: cropped,
+    previewUrl: makeThumbUrl(cropped),
+    hasTransparency: detectTransparency(cropped),
+  };
+}
+
+export function splitDesignAsset(asset: DesignAsset, mergeGapMm = 4): DesignAsset[] {
+  const islands = splitCanvasIntoIslands(asset.canvas, asset.widthCm, asset.heightCm, mergeGapMm);
+  if (islands.length <= 1) return [asset];
+  const baseName = asset.name.replace(/\.[^.]+$/, '');
+  return islands.map((isl, idx) => ({
+    id: uid(asset.sourceFormat),
+    name: `${baseName} · Objek ${idx + 1}`,
+    sourceFormat: asset.sourceFormat,
+    pixelWidth: isl.canvas.width,
+    pixelHeight: isl.canvas.height,
+    sourceDpi: asset.sourceDpi,
+    widthCm: Math.max(0.5, isl.widthCm),
+    heightCm: Math.max(0.5, isl.heightCm),
+    lockAspect: true,
+    quantity: asset.quantity,
+    canvas: isl.canvas,
+    previewUrl: makeThumbUrl(isl.canvas),
+    hasTransparency: detectTransparency(isl.canvas),
+  }));
+}
+
+export async function parseDesignFile(file: File): Promise<DesignAsset> {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+  if (ext === 'svg') {
+    const svgText = await file.text();
+    const dims = parseSvgPhysicalDimensionsCm(svgText);
+    const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await loadImageElement(url);
+      const ratio = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1;
+      const widthCm = dims ? dims.widthCm : 20;
+      const heightCm = dims ? dims.heightCm : widthCm / ratio;
+
+      const targetPxW = Math.min(3000, Math.max(800, Math.round((widthCm / 2.54) * 200)));
+      const targetPxH = Math.max(1, Math.round(targetPxW / ratio));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetPxW;
+      canvas.height = targetPxH;
+      const ctx = canvas.getContext('2d');
+      ctx?.drawImage(img, 0, 0, targetPxW, targetPxH);
+
+      return {
+        id: uid('svg'),
+        name: file.name,
+        sourceFormat: 'svg',
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        sourceDpi: 300,
+        widthCm: Number(widthCm.toFixed(2)),
+        heightCm: Number(heightCm.toFixed(2)),
+        lockAspect: true,
+        quantity: 1,
+        canvas,
+        previewUrl: makeThumbUrl(canvas),
+        hasTransparency: detectTransparency(canvas),
+        fileSizeBytes: file.size,
+      };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp') {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await loadImageElement(url);
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx?.drawImage(img, 0, 0);
+
+      const defaultDpi = 300;
+      let widthCm = (canvas.width / defaultDpi) * 2.54;
+      let heightCm = (canvas.height / defaultDpi) * 2.54;
+      if (widthCm < 4) {
+        const scale = 15 / widthCm;
+        widthCm *= scale;
+        heightCm *= scale;
+      } else if (widthCm > 54) {
+        const scale = 28 / widthCm;
+        widthCm *= scale;
+        heightCm *= scale;
+      }
+
+      return {
+        id: uid('img'),
+        name: file.name,
+        sourceFormat: ext === 'png' ? 'png' : 'jpg',
+        pixelWidth: canvas.width,
+        pixelHeight: canvas.height,
+        sourceDpi: defaultDpi,
+        widthCm: Number(widthCm.toFixed(2)),
+        heightCm: Number(heightCm.toFixed(2)),
+        lockAspect: true,
+        quantity: 1,
+        canvas,
+        previewUrl: makeThumbUrl(canvas),
+        hasTransparency: detectTransparency(canvas),
+        fileSizeBytes: file.size,
+      };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  throw new Error(
+    `Format ".${ext}" belum didukung. Gunakan file .ai, .psd, .pdf, .svg, .png, atau .jpg.`
+  );
+}
+
+/**
+ * Built-in vector-drawn sample DTF graphics so operators can test auto-nesting,
+ * Spot White choke, and TIFF export immediately.
+ */
+export function createSampleDesignAssets(): DesignAsset[] {
+  const samples: Array<{
+    name: string;
+    format: SourceFormat;
+    widthCm: number;
+    heightCm: number;
+    quantity: number;
+    draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
+  }> = [
+    {
+      name: 'Backprint_Streetwear_Tokyo.ai',
+      format: 'ai',
+      widthCm: 28,
+      heightCm: 34,
+      quantity: 2,
+      draw: (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0F172A';
+        ctx.beginPath();
+        ctx.roundRect(w * 0.06, h * 0.05, w * 0.88, h * 0.9, 36);
+        ctx.fill();
+
+        ctx.strokeStyle = '#F97316';
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.roundRect(w * 0.09, h * 0.08, w * 0.82, h * 0.84, 24);
+        ctx.stroke();
+
+        ctx.fillStyle = '#EF4444';
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.42, w * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#F8FAFC';
+        ctx.beginPath();
+        ctx.moveTo(w * 0.16, h * 0.62);
+        ctx.lineTo(w * 0.38, h * 0.36);
+        ctx.lineTo(w * 0.55, h * 0.54);
+        ctx.lineTo(w * 0.72, h * 0.32);
+        ctx.lineTo(w * 0.84, h * 0.62);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 74px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('TOKYO 26', w * 0.5, h * 0.76);
+        ctx.fillStyle = '#38BDF8';
+        ctx.font = 'bold 34px sans-serif';
+        ctx.fillText('CUSTOM APPAREL DIVISION', w * 0.5, h * 0.84);
+      },
+    },
+    {
+      name: 'Logo_Dada_Kiri_Emblem.psd',
+      format: 'psd',
+      widthCm: 9.5,
+      heightCm: 9.5,
+      quantity: 4,
+      draw: (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        const cx = w / 2;
+        const cy = h / 2;
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath();
+        ctx.arc(cx, cy, w * 0.44, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#FACC15';
+        ctx.lineWidth = 16;
+        ctx.beginPath();
+        ctx.arc(cx, cy, w * 0.38, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 92px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('NP', cx, cy - 12);
+        ctx.fillStyle = '#FACC15';
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText('EST. 2026', cx, cy + 70);
+      },
+    },
+    {
+      name: 'Lengan_Typography_Stripe.png',
+      format: 'png',
+      widthCm: 22,
+      heightCm: 6.5,
+      quantity: 3,
+      draw: (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0EA5E9';
+        ctx.beginPath();
+        ctx.roundRect(16, 16, w - 32, h - 32, 24);
+        ctx.fill();
+
+        ctx.fillStyle = '#0F172A';
+        ctx.beginPath();
+        ctx.roundRect(30, 30, w - 60, h - 60, 16);
+        ctx.fill();
+
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 72px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('HEAVYWEIGHT 24S', w / 2, h / 2 + 2);
+      },
+    },
+    {
+      name: 'Neck_Label_Size_Tag.svg',
+      format: 'svg',
+      widthCm: 6.5,
+      heightCm: 4.5,
+      quantity: 6,
+      draw: (ctx, w, h) => {
+        ctx.clearRect(0, 0, w, h);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 12;
+        ctx.strokeRect(18, 18, w - 36, h - 36);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 54px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('DTF STUDIO', w / 2, h * 0.44);
+        ctx.fillStyle = '#F43F5E';
+        ctx.font = 'bold 42px sans-serif';
+        ctx.fillText('SIZE L · 100% COTTON', w / 2, h * 0.74);
+      },
+    },
+  ];
+
+  return samples.map((s) => {
+    const pxW = Math.round(s.widthCm * 35);
+    const pxH = Math.round(s.heightCm * 35);
+    const canvas = document.createElement('canvas');
+    canvas.width = pxW;
+    canvas.height = pxH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) s.draw(ctx, pxW, pxH);
+
+    return {
+      id: uid('sample'),
+      name: s.name,
+      sourceFormat: s.format,
+      pixelWidth: pxW,
+      pixelHeight: pxH,
+      sourceDpi: 300,
+      widthCm: s.widthCm,
+      heightCm: s.heightCm,
+      lockAspect: true,
+      quantity: s.quantity,
+      canvas,
+      previewUrl: makeThumbUrl(canvas),
+      hasTransparency: true,
+      layerCount: s.format === 'psd' ? 4 : undefined,
+    };
+  });
+}

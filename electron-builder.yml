@@ -1,0 +1,30 @@
+appId: com.nestprint.studio
+productName: NestPrint Studio
+copyright: Copyright © 2026 NestPrint Studio
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - public/pwa-512x512.png
+  - package.json
+asar: true
+win:
+  icon: public/pwa-512x512.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: NestPrint Studio
+  artifactName: "${productName} Setup ${version}.${ext}"
+portable:
+  artifactName: "${productName} Portable ${version}.${ext}"
