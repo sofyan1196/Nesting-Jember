@@ -8,8 +8,20 @@ files:
   - electron/**/*
   - public/pwa-512x512.png
   - package.json
+extraResources:
+  - from: build/win-shell
+    to: win-shell
 asar: true
-publish: null
+publish:
+  provider: generic
+  url: https://updates.sofnest.local/releases/win
+fileAssociations:
+  - ext: nestprint
+    name: NESTPRINT File
+    description: Proyek SofNest Studio (.nestprint)
+    mimeType: application/x-nestprint-project
+    icon: public/pwa-512x512.png
+    role: Editor
 win:
   icon: public/pwa-512x512.png
   target:
@@ -26,6 +38,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: SofNest Studio
+  include: build/installer.nsh
   artifactName: "${productName} Setup ${version}.${ext}"
 portable:
   artifactName: "${productName} Portable ${version}.${ext}"

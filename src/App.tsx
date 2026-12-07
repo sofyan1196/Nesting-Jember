@@ -43,16 +43,27 @@ import {
   smartFillRemainingSpace,
 } from './utils/nestingEngine';
 import { getBottomReserveCm, getColorBarPlacementCm } from './utils/colorBarLayout';
+import {
+  getSheetRepeatCount,
+  normalizePanelRepeatCounts,
+} from './utils/repeatPlanner';
+import type { ExportModalTarget } from './utils/exportSelection';
+import {
+  findBestUnlockedSheetIndex,
+  resolveActiveSheetIndexAfterLock,
+} from './utils/panelFocus';
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
 import {
   clearSavedHotFolderHandle,
   clearSavedProjectFolderHandle,
+  consumePendingDesktopProjectFile,
   loadSavedHotFolderHandle,
   loadSavedProjectFolderHandle,
   pickAndSaveHotFolder,
   pickAndSaveProjectFolder,
   saveProjectFileViaDesktop,
   subscribeDesktopOpenAbout,
+  subscribeDesktopOpenProjectFile,
   subscribeDesktopOpenShortcuts,
   writeProjectToLocalFolder,
   type HotFolderDirectoryHandle,
@@ -64,6 +75,7 @@ import {
   listSavedProjects,
   loadProjectFromLibrary,
   loadSavedWorkspace,
+  parseProjectContent,
   parseProjectFile,
   saveProjectToLibrary,
   saveWorkspaceState,
@@ -79,11 +91,13 @@ import {
   parseIccProfile,
   saveCustomIccBytes,
 } from './utils/iccProfile';
+import { getElectronUpdaterBridge } from './utils/appUpdater';
 
 interface HistorySnapshot {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts: Record<number, number>;
   effectiveSheetLengthCm: number;
   unplacedCount: number;
   activeSheetIndex: number;
@@ -99,6 +113,7 @@ const DEFAULT_ROLL: RollConfig = {
   lengthCm: 100,
   autoExtendLength: false,
   fitToObjects: false,
+  compactRepeatMode: true,
   marginCm: 1.0,
   gapCm: 0.5,
   allowRotation: true,
@@ -200,9 +215,10 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
-  const [exportTarget, setExportTarget] = useState<number | 'all' | 'unlocked'>(0);
+  const [exportTarget, setExportTarget] = useState<ExportModalTarget>(0);
   const [importQueue, setImportQueue] = useState<ImportSession[]>([]);
   const [lockedSheetIndices, setLockedSheetIndices] = useState<number[]>([]);
+  const [panelRepeatCounts, setPanelRepeatCounts] = useState<Record<number, number>>({});
   const [hotFolderHandle, setHotFolderHandle] = useState<HotFolderDirectoryHandle | null>(null);
   const [hotFolderError, setHotFolderError] = useState<string | null>(null);
   const [isWorkspaceHydrated, setIsWorkspaceHydrated] = useState<boolean>(false);
@@ -250,6 +266,7 @@ export default function App() {
     assets: [],
     placedItems: [],
     lockedSheetIndices: [],
+    panelRepeatCounts: {},
     effectiveSheetLengthCm: saved.roll.lengthCm,
     unplacedCount: 0,
     activeSheetIndex: 0,
@@ -259,6 +276,7 @@ export default function App() {
     assets,
     placedItems,
     lockedSheetIndices,
+    panelRepeatCounts,
     effectiveSheetLengthCm,
     unplacedCount,
     activeSheetIndex,
@@ -348,30 +366,69 @@ export default function App() {
     showToast('Profil ICC kustom dihapus.');
   }, [showToast]);
 
-  // Restore saved workspace from IndexedDB on initial load
+  // Restore double-clicked .nestprint file (Electron/PWA) or fallback to last workspace in IndexedDB
   useEffect(() => {
     let active = true;
-    loadSavedWorkspace()
-      .then((restored) => {
+    let openedExternalFile = false;
+
+    const hydrate = async () => {
+      try {
+        const pendingDesktopFile = await consumePendingDesktopProjectFile();
+        if (active && pendingDesktopFile && pendingDesktopFile.content) {
+          openedExternalFile = true;
+          hasUserInteractedRef.current = true;
+          const restored = await parseProjectContent(
+            pendingDesktopFile.content,
+            pendingDesktopFile.name
+          );
+          if (!active) return;
+          await importRestoredProjectRef.current(restored);
+          return;
+        }
+      } catch (err) {
+        if (active) {
+          showToast(
+            err instanceof Error ? err.message : 'Gagal membuka file .nestprint.'
+          );
+        }
+      }
+
+      if (!active || hasUserInteractedRef.current || openedExternalFile) return;
+
+      try {
+        const restored = await loadSavedWorkspace();
         if (!active || hasUserInteractedRef.current) return;
         if (restored && restored.assets.length > 0) {
+          const restoredMaxSheet = restored.placedItems.reduce(
+            (m, it) => Math.max(m, it.sheetIndex),
+            0
+          );
           setAssets(restored.assets);
           setPlacedItems(restored.placedItems);
           setLockedSheetIndices(restored.lockedSheetIndices);
+          setPanelRepeatCounts(normalizePanelRepeatCounts(restored.panelRepeatCounts));
           setEffectiveSheetLengthCm(restored.effectiveSheetLengthCm);
-          setActiveSheetIndex(restored.activeSheetIndex);
+          setActiveSheetIndex(
+            findBestUnlockedSheetIndex(
+              restoredMaxSheet + 1,
+              restored.lockedSheetIndices,
+              restored.activeSheetIndex
+            )
+          );
           setSelectedAssetId(restored.assets[0].id);
           showToast(
             `Proyek terakhir (${restored.assets.length} desain) dipulihkan otomatis.`
           );
         }
-      })
-      .catch(() => {
+      } catch {
         // Ignore IndexedDB unavailability
-      })
-      .finally(() => {
-        if (active) setIsWorkspaceHydrated(true);
-      });
+      }
+    };
+
+    hydrate().finally(() => {
+      if (active) setIsWorkspaceHydrated(true);
+    });
+
     return () => {
       active = false;
     };
@@ -385,6 +442,7 @@ export default function App() {
         assets,
         placedItems,
         lockedSheetIndices,
+        panelRepeatCounts,
         effectiveSheetLengthCm,
         activeSheetIndex,
       }).catch(() => {
@@ -397,6 +455,7 @@ export default function App() {
     assets,
     placedItems,
     lockedSheetIndices,
+    panelRepeatCounts,
     effectiveSheetLengthCm,
     activeSheetIndex,
   ]);
@@ -418,6 +477,7 @@ export default function App() {
       assets: snap.assets.map((a) => ({ ...a })),
       placedItems: snap.placedItems.map((it) => ({ ...it })),
       lockedSheetIndices: [...snap.lockedSheetIndices],
+      panelRepeatCounts: { ...snap.panelRepeatCounts },
       effectiveSheetLengthCm: snap.effectiveSheetLengthCm,
       unplacedCount: snap.unplacedCount,
       activeSheetIndex: snap.activeSheetIndex,
@@ -435,6 +495,7 @@ export default function App() {
     setAssets(snap.assets);
     setPlacedItems(snap.placedItems);
     setLockedSheetIndices(snap.lockedSheetIndices);
+    setPanelRepeatCounts(normalizePanelRepeatCounts(snap.panelRepeatCounts));
     setEffectiveSheetLengthCm(snap.effectiveSheetLengthCm);
     setUnplacedCount(snap.unplacedCount);
     setActiveSheetIndex(snap.activeSheetIndex);
@@ -565,25 +626,32 @@ export default function App() {
       targetRoll: RollConfig,
       currentPlaced: PlacedItem[] = placedItems,
       currentLocked: number[] = lockedSheetIndices,
-      colorBarEnabled: boolean = exportSettings.includeColorBar
+      colorBarEnabled: boolean = exportSettings.includeColorBar,
+      currentRepeatCounts: Record<number, number> = panelRepeatCounts
     ) => {
       const result = runAutoNesting(
         targetAssets,
         targetRoll,
         currentPlaced,
         currentLocked,
-        colorBarEnabled
+        colorBarEnabled,
+        currentRepeatCounts
       );
       setPlacedItems(result.placedItems);
+      setPanelRepeatCounts(result.panelRepeatCounts);
       setEffectiveSheetLengthCm(result.effectiveSheetLengthCm);
       setUnplacedCount(result.unplacedCount);
       setActiveSheetIndex((prev) => {
         const maxSheet = result.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex), 0);
-        return Math.min(prev, maxSheet);
+        return findBestUnlockedSheetIndex(
+          maxSheet + 1,
+          currentLocked,
+          Math.min(prev, maxSheet)
+        );
       });
       setSelectedItemId(null);
     },
-    [placedItems, lockedSheetIndices, exportSettings.includeColorBar]
+    [placedItems, lockedSheetIndices, exportSettings.includeColorBar, panelRepeatCounts]
   );
 
   const commitAssetsIncremental = useCallback(
@@ -597,14 +665,17 @@ export default function App() {
         placedItems,
         lockedSheetIndices,
         roll,
-        exportSettings.includeColorBar
+        exportSettings.includeColorBar,
+        panelRepeatCounts
       );
       setPlacedItems(res.placedItems);
+      setPanelRepeatCounts(res.panelRepeatCounts);
       setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
       setUnplacedCount(res.unplacedCount);
 
       if (nextAssets.length === 0 && res.placedItems.length === 0) {
         setLockedSheetIndices([]);
+        setPanelRepeatCounts({});
         setActiveSheetIndex(0);
       } else if (options?.focusLanded !== false && res.landedSheetIndices.length > 0) {
         setActiveSheetIndex(res.landedSheetIndices[0]);
@@ -615,37 +686,85 @@ export default function App() {
         if (msg) showToast(msg);
       }
     },
-    [placedItems, lockedSheetIndices, roll, exportSettings.includeColorBar, showToast]
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll,
+      exportSettings.includeColorBar,
+      panelRepeatCounts,
+      showToast,
+    ]
   );
 
   const handleToggleLockSheet = useCallback(
     (sheetIndex: number) => {
       pushHistory();
-      setLockedSheetIndices((prev) => {
-        const exists = prev.includes(sheetIndex);
-        const next = exists
-          ? prev.filter((i) => i !== sheetIndex)
-          : [...prev, sheetIndex].sort((a, b) => a - b);
+      const exists = lockedSheetIndices.includes(sheetIndex);
+      const nextLocked = exists
+        ? lockedSheetIndices.filter((i) => i !== sheetIndex)
+        : [...lockedSheetIndices, sheetIndex].sort((a, b) => a - b);
+      setLockedSheetIndices(nextLocked);
+
+      const totalSheets = Math.max(
+        1,
+        placedItems.reduce((m, it) => Math.max(m, it.sheetIndex + 1), 1)
+      );
+      if (!exists) {
+        const nextFocus = resolveActiveSheetIndexAfterLock({
+          sheetCount: totalSheets,
+          lockedSheetIndices: nextLocked,
+          currentActiveIndex: activeSheetIndex,
+          newlyLockedIndices: [sheetIndex],
+        });
+        if (nextFocus !== activeSheetIndex) {
+          setActiveSheetIndex(nextFocus);
+          showToast(
+            `Panel ${sheetIndex + 1} dikunci (Sudah Print). Fokus dipindah ke Panel ${nextFocus + 1}.`
+          );
+          return;
+        }
         showToast(
-          exists
-            ? `Kunci Panel ${sheetIndex + 1} dibuka. Panel kini bisa diedit atau ditambah desain.`
-            : `Panel ${sheetIndex + 1} dikunci (Sudah Print). File tambahan tidak akan masuk ke panel ini.`
+          `Panel ${sheetIndex + 1} dikunci (Sudah Print). File tambahan tidak akan masuk ke panel ini.`
         );
-        return next;
-      });
+      } else {
+        showToast(
+          `Kunci Panel ${sheetIndex + 1} dibuka. Panel kini bisa diedit atau ditambah desain.`
+        );
+      }
     },
-    [pushHistory, showToast]
+    [lockedSheetIndices, placedItems, activeSheetIndex, pushHistory, showToast]
   );
 
   const handleLockSheets = useCallback(
     (sheetIndices: number[]) => {
-      pushHistory();
-      setLockedSheetIndices((prev) => {
-        const merged = new Set([...prev, ...sheetIndices]);
-        return Array.from(merged).sort((a, b) => a - b);
+      const hasNewLocks = !sheetIndices.every((idx) => lockedSheetIndices.includes(idx));
+      const merged = new Set([...lockedSheetIndices, ...sheetIndices]);
+      const nextLocked = Array.from(merged).sort((a, b) => a - b);
+      const totalSheets = Math.max(
+        1,
+        placedItems.reduce((m, it) => Math.max(m, it.sheetIndex + 1), 1)
+      );
+      const nextFocus = resolveActiveSheetIndexAfterLock({
+        sheetCount: totalSheets,
+        lockedSheetIndices: nextLocked,
+        currentActiveIndex: activeSheetIndex,
+        newlyLockedIndices: sheetIndices,
       });
+
+      if (!hasNewLocks) {
+        if (nextFocus !== activeSheetIndex) {
+          setActiveSheetIndex(nextFocus);
+        }
+        return;
+      }
+
+      pushHistory();
+      setLockedSheetIndices(nextLocked);
+      if (nextFocus !== activeSheetIndex) {
+        setActiveSheetIndex(nextFocus);
+      }
     },
-    [pushHistory]
+    [lockedSheetIndices, placedItems, activeSheetIndex, pushHistory]
   );
 
   const handleLockedEditAttempt = useCallback(
@@ -674,6 +793,7 @@ export default function App() {
         patch.gapCm === undefined &&
         patch.allowRotation === undefined &&
         patch.packingMode === undefined &&
+        patch.compactRepeatMode === undefined &&
         !nextRoll.autoExtendLength &&
         !nextRoll.fitToObjects;
 
@@ -684,6 +804,8 @@ export default function App() {
         (patch.gapCm !== undefined && patch.gapCm !== roll.gapCm) ||
         (patch.allowRotation !== undefined && patch.allowRotation !== roll.allowRotation) ||
         (patch.packingMode !== undefined && patch.packingMode !== roll.packingMode) ||
+        (patch.compactRepeatMode !== undefined &&
+          patch.compactRepeatMode !== roll.compactRepeatMode) ||
         (patch.autoExtendLength !== undefined &&
           patch.autoExtendLength !== roll.autoExtendLength) ||
         (patch.fitToObjects !== undefined && patch.fitToObjects !== roll.fitToObjects);
@@ -699,17 +821,30 @@ export default function App() {
           placedItems,
           lockedSheetIndices,
           nextRoll,
-          exportSettings.includeColorBar
+          exportSettings.includeColorBar,
+          panelRepeatCounts
         );
         setPlacedItems(res.placedItems);
+        setPanelRepeatCounts(res.panelRepeatCounts);
         setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
         setUnplacedCount(res.unplacedCount);
         setActiveSheetIndex((prev) => {
           const maxSheet = res.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex), 0);
-          return Math.min(prev, maxSheet);
+          return findBestUnlockedSheetIndex(
+            maxSheet + 1,
+            lockedSheetIndices,
+            Math.min(prev, maxSheet)
+          );
         });
       } else if (geometryChanged) {
-        executeAutoNest(assets, nextRoll, placedItems, lockedSheetIndices);
+        executeAutoNest(
+          assets,
+          nextRoll,
+          placedItems,
+          lockedSheetIndices,
+          exportSettings.includeColorBar,
+          panelRepeatCounts
+        );
         if (
           lockedSheetIndices.length > 0 &&
           ((patch.widthCm !== undefined && patch.widthCm !== roll.widthCm) ||
@@ -726,6 +861,7 @@ export default function App() {
       assets,
       placedItems,
       lockedSheetIndices,
+      panelRepeatCounts,
       exportSettings.includeColorBar,
       executeAutoNest,
       pushHistory,
@@ -737,12 +873,33 @@ export default function App() {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
+    const projectFiles = files.filter((f) => f.name.toLowerCase().endsWith('.nestprint'));
+    const designFiles = files.filter((f) => !f.name.toLowerCase().endsWith('.nestprint'));
+
+    if (projectFiles.length > 0) {
+      setIsParsing(true);
+      setParseError(null);
+      try {
+        hasUserInteractedRef.current = true;
+        await handleImportProjectRef.current(projectFiles[0]);
+      } catch (err) {
+        setParseError(
+          err instanceof Error
+            ? err.message
+            : `Gagal membuka file proyek "${projectFiles[0].name}".`
+        );
+      } finally {
+        setIsParsing(false);
+      }
+      if (designFiles.length === 0) return;
+    }
+
     setIsParsing(true);
     setParseError(null);
     const newlyAdded: DesignAsset[] = [];
     const sessionsToPick: ImportSession[] = [];
 
-    for (const f of files) {
+    for (const f of designFiles) {
       const ext = f.name.split('.').pop()?.toLowerCase() || '';
       try {
         if (ext === 'ai' || ext === 'pdf' || ext === 'psd') {
@@ -890,9 +1047,12 @@ export default function App() {
   };
 
   const handleUpdateAsset = (assetId: string, patch: Partial<DesignAsset>) => {
-    const lockedCount = placedItems.filter(
-      (it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex)
-    ).length;
+    const lockedCount = placedItems.reduce((sum, it) => {
+      if (it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex)) {
+        return sum + getSheetRepeatCount(panelRepeatCounts, it.sheetIndex);
+      }
+      return sum;
+    }, 0);
 
     let safePatch = patch;
     if (patch.quantity !== undefined && patch.quantity < lockedCount) {
@@ -947,6 +1107,7 @@ export default function App() {
     setAssets([]);
     setPlacedItems([]);
     setLockedSheetIndices([]);
+    setPanelRepeatCounts({});
     setUnplacedCount(0);
     setSelectedAssetId(null);
     setSelectedItemId(null);
@@ -1349,7 +1510,8 @@ export default function App() {
         effectiveSheetLengthCm,
         activeSheetIndex,
         lockedSheetIndices,
-        exportSettings.includeColorBar
+        exportSettings.includeColorBar,
+        panelRepeatCounts
       ),
     [
       placedItems,
@@ -1359,15 +1521,16 @@ export default function App() {
       activeSheetIndex,
       lockedSheetIndices,
       exportSettings.includeColorBar,
+      panelRepeatCounts,
     ]
   );
 
-  const openExportForTarget = useCallback((target: number | 'all' | 'unlocked') => {
+  const openExportForTarget = useCallback((target: ExportModalTarget) => {
     setExportTarget(target);
     setIsExportModalOpen(true);
   }, []);
 
-  const smartTopBarExportTarget = useMemo<number | 'all' | 'unlocked'>(() => {
+  const smartTopBarExportTarget = useMemo<ExportModalTarget>(() => {
     const nonEmpty = Array.from(new Set(placedItems.map((it) => it.sheetIndex))).sort(
       (a, b) => a - b
     );
@@ -1402,6 +1565,7 @@ export default function App() {
         assets,
         placedItems,
         lockedSheetIndices,
+        panelRepeatCounts,
         effectiveSheetLengthCm,
         activeSheetIndex,
         sheetCount: metrics.sheetCount,
@@ -1425,6 +1589,7 @@ export default function App() {
             assets,
             placedItems,
             lockedSheetIndices,
+            panelRepeatCounts,
             effectiveSheetLengthCm,
             activeSheetIndex,
             roll,
@@ -1460,6 +1625,7 @@ export default function App() {
       assets,
       placedItems,
       lockedSheetIndices,
+      panelRepeatCounts,
       effectiveSheetLengthCm,
       activeSheetIndex,
       metrics.sheetCount,
@@ -1729,8 +1895,19 @@ export default function App() {
       setAssets(restored.assets);
       setPlacedItems(restored.placedItems);
       setLockedSheetIndices(restored.lockedSheetIndices);
+      setPanelRepeatCounts(normalizePanelRepeatCounts(restored.panelRepeatCounts));
       setEffectiveSheetLengthCm(restored.effectiveSheetLengthCm);
-      setActiveSheetIndex(restored.activeSheetIndex);
+      const restoredMaxSheet = restored.placedItems.reduce(
+        (m, it) => Math.max(m, it.sheetIndex),
+        0
+      );
+      setActiveSheetIndex(
+        findBestUnlockedSheetIndex(
+          restoredMaxSheet + 1,
+          restored.lockedSheetIndices,
+          restored.activeSheetIndex
+        )
+      );
       setUnplacedCount(0);
       setSelectedAssetId(restored.assets[0]?.id || null);
       setSelectedItemId(null);
@@ -1759,6 +1936,7 @@ export default function App() {
         assets,
         placedItems,
         lockedSheetIndices,
+        panelRepeatCounts,
         effectiveSheetLengthCm,
         activeSheetIndex,
         roll,
@@ -1772,6 +1950,7 @@ export default function App() {
       assets,
       placedItems,
       lockedSheetIndices,
+      panelRepeatCounts,
       effectiveSheetLengthCm,
       activeSheetIndex,
       roll,
@@ -1806,10 +1985,12 @@ export default function App() {
     [deliverProjectFile]
   );
 
-  const handleImportProjectFile = useCallback(
-    async (file: File) => {
-      const restored = await parseProjectFile(file);
+  const importRestoredProject = useCallback(
+    async (restored: RestoredProjectState) => {
+      hasUserInteractedRef.current = true;
       applyRestoredProject(restored);
+      setActiveTab('nesting');
+      setIsProjectModalOpen(false);
       const savedRoll = restored.roll || roll;
       const savedSpot = restored.spotConfig || spotConfig;
       const savedExport = restored.exportSettings || exportSettings;
@@ -1820,7 +2001,8 @@ export default function App() {
         restored.effectiveSheetLengthCm,
         restored.activeSheetIndex,
         restored.lockedSheetIndices,
-        savedExport.includeColorBar
+        savedExport.includeColorBar,
+        restored.panelRepeatCounts
       );
       await saveProjectToLibrary({
         id: restored.id,
@@ -1829,6 +2011,7 @@ export default function App() {
         assets: restored.assets,
         placedItems: restored.placedItems,
         lockedSheetIndices: restored.lockedSheetIndices,
+        panelRepeatCounts: restored.panelRepeatCounts,
         effectiveSheetLengthCm: restored.effectiveSheetLengthCm,
         activeSheetIndex: restored.activeSheetIndex,
         sheetCount: computedMetrics.sheetCount,
@@ -1852,6 +2035,109 @@ export default function App() {
     ]
   );
 
+  const handleImportProjectFile = useCallback(
+    async (file: File) => {
+      const restored = await parseProjectFile(file);
+      await importRestoredProject(restored);
+    },
+    [importRestoredProject]
+  );
+
+  const handleImportProjectRef = useRef(handleImportProjectFile);
+  handleImportProjectRef.current = handleImportProjectFile;
+
+  const importRestoredProjectRef = useRef(importRestoredProject);
+  importRestoredProjectRef.current = importRestoredProject;
+
+  // Listen for double-clicked .nestprint files while app is already open (Electron second-instance / File menu),
+  // PWA file_handlers launchQueue, and global window drag-and-drop.
+  useEffect(() => {
+    const unsubOpenProject = subscribeDesktopOpenProjectFile(async (payload) => {
+      if (!payload || !payload.content) return;
+      hasUserInteractedRef.current = true;
+      try {
+        const restored = await parseProjectContent(payload.content, payload.name);
+        await importRestoredProjectRef.current(restored);
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : `Gagal membuka file proyek "${payload.name}".`
+        );
+      }
+    });
+
+    interface LaunchQueueWindow {
+      launchQueue?: {
+        setConsumer: (
+          cb: (params: { files?: Array<{ getFile: () => Promise<File> }> }) => void
+        ) => void;
+      };
+    }
+    const lq = (window as unknown as LaunchQueueWindow).launchQueue;
+    if (lq && typeof lq.setConsumer === 'function') {
+      lq.setConsumer(async (launchParams) => {
+        const firstHandle = launchParams?.files?.[0];
+        if (!firstHandle || typeof firstHandle.getFile !== 'function') return;
+        try {
+          const file = await firstHandle.getFile();
+          hasUserInteractedRef.current = true;
+          await handleImportProjectRef.current(file);
+        } catch (err) {
+          showToast(
+            err instanceof Error ? err.message : 'Gagal membuka file .nestprint.'
+          );
+        }
+      });
+    }
+
+    const onWindowDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    const onWindowDrop = (e: DragEvent) => {
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      e.preventDefault();
+      const dropped = Array.from(files);
+      const nestFile = dropped.find((f) => f.name.toLowerCase().endsWith('.nestprint'));
+      if (nestFile) {
+        hasUserInteractedRef.current = true;
+        void handleImportProjectRef.current(nestFile).catch((err) => {
+          showToast(
+            err instanceof Error ? err.message : `Gagal membuka "${nestFile.name}".`
+          );
+        });
+      }
+    };
+
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+
+    const updaterBridge = getElectronUpdaterBridge();
+    const unsubUpdater = updaterBridge
+      ? updaterBridge.onStatusChange((st) => {
+          if (st?.state === 'available' && st.availableVersion) {
+            showToast(
+              `Pembaruan SofNest Studio v${st.availableVersion} tersedia — buka menu Tentang untuk mengunduh.`
+            );
+          } else if (st?.state === 'downloaded' && st.availableVersion) {
+            showToast(
+              `Pembaruan v${st.availableVersion} siap dipasang — buka menu Tentang lalu klik Restart & Pasang.`
+            );
+          }
+        })
+      : () => {};
+
+    return () => {
+      unsubOpenProject();
+      unsubUpdater();
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [showToast]);
+
   const handleDeleteSavedProject = useCallback(
     async (id: string) => {
       await deleteProjectFromLibrary(id);
@@ -1870,7 +2156,7 @@ export default function App() {
         ref={globalImportInputRef}
         type="file"
         multiple
-        accept=".png,.svg,.pdf,.ai,.psd,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
+        accept=".png,.svg,.pdf,.ai,.psd,.jpg,.jpeg,.webp,.nestprint,image/png,image/jpeg,image/webp,image/svg+xml,application/pdf"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -1939,6 +2225,7 @@ export default function App() {
               spotConfig={spotConfig}
               unplacedCount={unplacedCount}
               lockedSheetIndices={lockedSheetIndices}
+              panelRepeatCounts={panelRepeatCounts}
               canUndo={undoStack.length > 0}
               canRedo={redoStack.length > 0}
               onUndo={handleUndo}
@@ -2010,6 +2297,7 @@ export default function App() {
             hotFolderName={hotFolderHandle?.name || null}
             hotFolderError={hotFolderError}
             lockedSheetIndices={lockedSheetIndices}
+            panelRepeatCounts={panelRepeatCounts}
             onUpdateRoll={handleUpdateRoll}
             onUpdateSpot={handleUpdateSpot}
             onUpdateExportSettings={handleUpdateExportSettings}
@@ -2035,6 +2323,7 @@ export default function App() {
         hotFolderHandle={hotFolderHandle}
         hotFolderError={hotFolderError}
         lockedSheetIndices={lockedSheetIndices}
+        panelRepeatCounts={panelRepeatCounts}
         customIccBytes={customIccBytes}
         onPickHotFolder={handlePickHotFolder}
         onClearHotFolder={handleClearHotFolder}
@@ -2089,6 +2378,10 @@ export default function App() {
         onLoadProject={handleLoadSavedProject}
         onExportSavedProjectFile={handleExportSavedProjectFile}
         onImportProjectFile={handleImportProjectFile}
+        onImportDesktopProjectPayload={async (payload) => {
+          const restored = await parseProjectContent(payload.content, payload.name);
+          await importRestoredProjectRef.current(restored);
+        }}
         onDeleteProject={handleDeleteSavedProject}
       />
 

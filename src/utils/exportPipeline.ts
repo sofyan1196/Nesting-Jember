@@ -27,6 +27,7 @@ import {
   getColorBarPlacementCm,
   type ColorBarSwatchKind,
 } from './colorBarLayout';
+import { assessPanelMemorySafety } from './exportMemoryGuard';
 
 function yieldToMain(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -288,6 +289,19 @@ export async function exportSheetPrintFile(params: {
     format: exportSettings.format,
   });
 
+  const memoryAssessment = assessPanelMemorySafety({
+    sheetIndex,
+    rollWidthCm: roll.widthCm,
+    sheetHeightCm,
+    format: exportSettings.format,
+    dpi,
+    prtQualityMode: exportSettings.prtQualityMode,
+    customIccMeta: exportSettings.colorCalibration?.customIccMeta,
+  });
+  if (memoryAssessment.severity === 'blocked') {
+    throw new Error(`${memoryAssessment.headline}. ${memoryAssessment.detail}`);
+  }
+
   if (exportSettings.format === 'hoson_prt') {
     const qualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
     const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
@@ -364,134 +378,139 @@ export async function exportSheetPrintFile(params: {
 
     // Hosonsoft PrintExp reads/prints .PRT scanlines bottom-up (row 0 = leading edge / bottom of sheet).
     const totalOutH = prtMetrics.heightPx;
-    for (let s = 0; s < totalStrips; s++) {
-      const yOutStart = s * stripRowsOut;
-      const rowsOut = Math.min(stripRowsOut, totalOutH - yOutStart);
-      const canvasYOutMin = Math.max(0, totalOutH - (yOutStart + rowsOut));
-      const canvasYOutMax = Math.max(canvasYOutMin, totalOutH - 1 - yOutStart);
-      const y720Start = Math.floor((canvasYOutMin * xDpi) / yDpi);
-      const y720End = Math.min(
-        height720Total - 1,
-        Math.floor((canvasYOutMax * xDpi) / yDpi)
-      );
-      const rows720 = Math.max(1, y720End - y720Start + 1);
+    try {
+      for (let s = 0; s < totalStrips; s++) {
+        const yOutStart = s * stripRowsOut;
+        const rowsOut = Math.min(stripRowsOut, totalOutH - yOutStart);
+        const canvasYOutMin = Math.max(0, totalOutH - (yOutStart + rowsOut));
+        const canvasYOutMax = Math.max(canvasYOutMin, totalOutH - 1 - yOutStart);
+        const y720Start = Math.floor((canvasYOutMin * xDpi) / yDpi);
+        const y720End = Math.min(
+          height720Total - 1,
+          Math.floor((canvasYOutMax * xDpi) / yDpi)
+        );
+        const rows720 = Math.max(1, y720End - y720Start + 1);
 
-      const padTop = Math.min(padRows720, y720Start);
-      const padBottom = Math.min(padRows720, Math.max(0, height720Total - (y720Start + rows720)));
-      const bandHeight720 = padTop + rows720 + padBottom;
-      const bandTopPx720 = y720Start - padTop;
+        const padTop = Math.min(padRows720, y720Start);
+        const padBottom = Math.min(padRows720, Math.max(0, height720Total - (y720Start + rows720)));
+        const bandHeight720 = padTop + rows720 + padBottom;
+        const bandTopPx720 = y720Start - padTop;
 
-      const bandHasItems = sheetItems.some((item) => {
-        const itemTop = item.yCm * pxPerCm720;
-        const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
-        return itemBot >= bandTopPx720 - 4 && itemTop <= bandTopPx720 + bandHeight720 + 4;
-      });
-      const bandHasColorBar =
-        exportSettings.includeColorBar &&
-        bandTopPx720 + bandHeight720 > barTop720 &&
-        bandTopPx720 < barBottom720;
-      const bandHasCutMarks =
-        exportSettings.includeCutMarks &&
-        (bandTopPx720 < Math.round(1.6 * pxPerCm720) ||
-          bandTopPx720 + bandHeight720 > height720Total - Math.round(1.6 * pxPerCm720));
-
-      if (!bandHasItems && !bandHasColorBar && !bandHasCutMarks) {
-        prtBuilder.appendEmptyRows(rowsOut);
-      } else {
-        stripCanvas.height = bandHeight720;
-        sCtx.clearRect(0, 0, width720, bandHeight720);
-        sCtx.save();
-        sCtx.translate(0, -bandTopPx720);
-
-        for (const item of sheetItems) {
-          const asset = assetMap.get(item.assetId);
-          if (!asset) continue;
+        const bandHasItems = sheetItems.some((item) => {
           const itemTop = item.yCm * pxPerCm720;
           const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
-          if (itemBot < bandTopPx720 - 4 || itemTop > bandTopPx720 + bandHeight720 + 4) {
-            continue;
+          return itemBot >= bandTopPx720 - 4 && itemTop <= bandTopPx720 + bandHeight720 + 4;
+        });
+        const bandHasColorBar =
+          exportSettings.includeColorBar &&
+          bandTopPx720 + bandHeight720 > barTop720 &&
+          bandTopPx720 < barBottom720;
+        const bandHasCutMarks =
+          exportSettings.includeCutMarks &&
+          (bandTopPx720 < Math.round(1.6 * pxPerCm720) ||
+            bandTopPx720 + bandHeight720 > height720Total - Math.round(1.6 * pxPerCm720));
+
+        if (!bandHasItems && !bandHasColorBar && !bandHasCutMarks) {
+          prtBuilder.appendEmptyRows(rowsOut);
+        } else {
+          stripCanvas.height = bandHeight720;
+          sCtx.clearRect(0, 0, width720, bandHeight720);
+          sCtx.save();
+          sCtx.translate(0, -bandTopPx720);
+
+          for (const item of sheetItems) {
+            const asset = assetMap.get(item.assetId);
+            if (!asset) continue;
+            const itemTop = item.yCm * pxPerCm720;
+            const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
+            if (itemBot < bandTopPx720 - 4 || itemTop > bandTopPx720 + bandHeight720 + 4) {
+              continue;
+            }
+            drawPlacedItemToContext(
+              sCtx,
+              item,
+              asset,
+              pxPerCm720,
+              roll.widthCm,
+              exportSettings.mirrorHorizontal
+            );
           }
-          drawPlacedItemToContext(
-            sCtx,
-            item,
-            asset,
-            pxPerCm720,
-            roll.widthCm,
-            exportSettings.mirrorHorizontal
-          );
-        }
 
-        if (exportSettings.includeCutMarks) {
-          drawCutMarks(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
-        }
-        if (exportSettings.includeColorBar) {
-          drawBottomColorBar(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
-        }
-        sCtx.restore();
+          if (exportSettings.includeCutMarks) {
+            drawCutMarks(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
+          }
+          if (exportSettings.includeColorBar) {
+            drawBottomColorBar(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
+          }
+          sCtx.restore();
 
-        const bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
-        const fullSpotMask = computeSpotWhiteMask(
-          bandImg.data,
-          width720,
-          bandHeight720,
-          spotConfig,
-          xDpi,
-          dpi || 300
-        );
-
-        if (exportSettings.includeColorBar) {
-          applyBottomColorBarToSpotMask(
-            fullSpotMask,
-            bandTopPx720,
-            bandHeight720,
+          const bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
+          const fullSpotMask = computeSpotWhiteMask(
+            bandImg.data,
             width720,
-            height720Total,
-            roll.marginCm,
-            pxPerCm720,
-            spotConfig.whiteDensityPercent
+            bandHeight720,
+            spotConfig,
+            xDpi,
+            dpi || 300
+          );
+
+          if (exportSettings.includeColorBar) {
+            applyBottomColorBarToSpotMask(
+              fullSpotMask,
+              bandTopPx720,
+              bandHeight720,
+              width720,
+              height720Total,
+              roll.marginCm,
+              pxPerCm720,
+              spotConfig.whiteDensityPercent
+            );
+          }
+
+          const slicePxStart = padTop * width720;
+          const slicePxCount = rows720 * width720;
+          const stripRgba = bandImg.data.subarray(
+            slicePxStart * 4,
+            (slicePxStart + slicePxCount) * 4
+          );
+          const stripWhite = fullSpotMask.subarray(slicePxStart, slicePxStart + slicePxCount);
+
+          prtBuilder.appendStripFrom720(
+            stripRgba,
+            stripWhite,
+            rows720,
+            y720Start,
+            yOutStart,
+            rowsOut,
+            true
           );
         }
 
-        const slicePxStart = padTop * width720;
-        const slicePxCount = rows720 * width720;
-        const stripRgba = bandImg.data.subarray(
-          slicePxStart * 4,
-          (slicePxStart + slicePxCount) * 4
-        );
-        const stripWhite = fullSpotMask.subarray(slicePxStart, slicePxStart + slicePxCount);
-
-        prtBuilder.appendStripFrom720(
-          stripRgba,
-          stripWhite,
-          rows720,
-          y720Start,
-          yOutStart,
-          rowsOut,
-          true
-        );
+        if (s % 2 === 0 || s === totalStrips - 1) {
+          const pct = Math.max(3, Math.round(((s + 1) / totalStrips) * 95));
+          onProgress(
+            pct,
+            `Merender halftone 2-bit KCMYW .PRT (${s + 1}/${totalStrips})...`
+          );
+          await yieldToMain();
+        }
       }
 
-      if (s % 2 === 0 || s === totalStrips - 1) {
-        const pct = Math.max(3, Math.round(((s + 1) / totalStrips) * 95));
-        onProgress(
-          pct,
-          `Merender halftone 2-bit KCMYW .PRT (${s + 1}/${totalStrips})...`
-        );
-        await yieldToMain();
-      }
+      onProgress(98, 'Menyusun header biner 48-byte & file .PRT...');
+      await yieldToMain();
+      const blob = prtBuilder.buildBlob();
+      onProgress(100, 'File .PRT siap mesin selesai dibuat.');
+
+      return {
+        blob,
+        filename: resolvedFilename,
+        pixelWidth: prtMetrics.widthPx,
+        pixelHeight: prtMetrics.heightPx,
+      };
+    } finally {
+      stripCanvas.width = 0;
+      stripCanvas.height = 0;
     }
-
-    onProgress(98, 'Menyusun header biner 48-byte & file .PRT...');
-    await yieldToMain();
-    const blob = prtBuilder.buildBlob();
-    onProgress(100, 'File .PRT siap mesin selesai dibuat.');
-
-    return {
-      blob,
-      filename: resolvedFilename,
-      pixelWidth: prtMetrics.widthPx,
-      pixelHeight: prtMetrics.heightPx,
-    };
   }
 
   if (exportSettings.format === 'tiff_cmyk_w1' || exportSettings.format === 'tiff_rgb_w1') {
@@ -541,100 +560,105 @@ export async function exportSheetPrintFile(params: {
 
     const totalStrips = Math.ceil(heightPx / stripRows);
 
-    for (let s = 0; s < totalStrips; s++) {
-      const yStart = s * stripRows;
-      const rowsInStrip = Math.min(stripRows, heightPx - yStart);
+    try {
+      for (let s = 0; s < totalStrips; s++) {
+        const yStart = s * stripRows;
+        const rowsInStrip = Math.min(stripRows, heightPx - yStart);
 
-      const padTop = Math.min(padRows, yStart);
-      const padBottom = Math.min(padRows, heightPx - (yStart + rowsInStrip));
-      const bandHeight = padTop + rowsInStrip + padBottom;
-      const bandTopPx = yStart - padTop;
+        const padTop = Math.min(padRows, yStart);
+        const padBottom = Math.min(padRows, heightPx - (yStart + rowsInStrip));
+        const bandHeight = padTop + rowsInStrip + padBottom;
+        const bandTopPx = yStart - padTop;
 
-      stripCanvas.height = bandHeight;
-      sCtx.clearRect(0, 0, widthPx, bandHeight);
-      sCtx.save();
-      sCtx.translate(0, -bandTopPx);
+        stripCanvas.height = bandHeight;
+        sCtx.clearRect(0, 0, widthPx, bandHeight);
+        sCtx.save();
+        sCtx.translate(0, -bandTopPx);
 
-      for (const item of sheetItems) {
-        const asset = assetMap.get(item.assetId);
-        if (!asset) continue;
-        const itemTopPx = item.yCm * pxPerCm;
-        const itemBotPx = (item.yCm + item.heightCm) * pxPerCm;
-        if (itemBotPx < bandTopPx - 4 || itemTopPx > bandTopPx + bandHeight + 4) {
-          continue;
+        for (const item of sheetItems) {
+          const asset = assetMap.get(item.assetId);
+          if (!asset) continue;
+          const itemTopPx = item.yCm * pxPerCm;
+          const itemBotPx = (item.yCm + item.heightCm) * pxPerCm;
+          if (itemBotPx < bandTopPx - 4 || itemTopPx > bandTopPx + bandHeight + 4) {
+            continue;
+          }
+          drawPlacedItemToContext(
+            sCtx,
+            item,
+            asset,
+            pxPerCm,
+            roll.widthCm,
+            exportSettings.mirrorHorizontal
+          );
         }
-        drawPlacedItemToContext(
-          sCtx,
-          item,
-          asset,
-          pxPerCm,
-          roll.widthCm,
-          exportSettings.mirrorHorizontal
-        );
-      }
 
-      if (exportSettings.includeCutMarks) {
-        drawCutMarks(sCtx, widthPx, heightPx, roll.marginCm, pxPerCm);
-      }
-      if (exportSettings.includeColorBar) {
-        drawBottomColorBar(sCtx, widthPx, heightPx, roll.marginCm, pxPerCm);
-      }
-      sCtx.restore();
+        if (exportSettings.includeCutMarks) {
+          drawCutMarks(sCtx, widthPx, heightPx, roll.marginCm, pxPerCm);
+        }
+        if (exportSettings.includeColorBar) {
+          drawBottomColorBar(sCtx, widthPx, heightPx, roll.marginCm, pxPerCm);
+        }
+        sCtx.restore();
 
-      const bandImg = sCtx.getImageData(0, 0, widthPx, bandHeight);
-      const fullSpotMask = computeSpotWhiteMask(
-        bandImg.data,
-        widthPx,
-        bandHeight,
-        spotConfig,
-        dpi
-      );
-
-      if (exportSettings.includeColorBar) {
-        applyBottomColorBarToSpotMask(
-          fullSpotMask,
-          bandTopPx,
-          bandHeight,
+        const bandImg = sCtx.getImageData(0, 0, widthPx, bandHeight);
+        const fullSpotMask = computeSpotWhiteMask(
+          bandImg.data,
           widthPx,
-          heightPx,
-          roll.marginCm,
-          pxPerCm,
-          spotConfig.whiteDensityPercent
+          bandHeight,
+          spotConfig,
+          dpi
         );
+
+        if (exportSettings.includeColorBar) {
+          applyBottomColorBarToSpotMask(
+            fullSpotMask,
+            bandTopPx,
+            bandHeight,
+            widthPx,
+            heightPx,
+            roll.marginCm,
+            pxPerCm,
+            spotConfig.whiteDensityPercent
+          );
+        }
+
+        const slicePixelStart = padTop * widthPx;
+        const slicePixelCount = rowsInStrip * widthPx;
+        const stripRgba = bandImg.data.subarray(
+          slicePixelStart * 4,
+          (slicePixelStart + slicePixelCount) * 4
+        );
+        const stripWhite = fullSpotMask.subarray(
+          slicePixelStart,
+          slicePixelStart + slicePixelCount
+        );
+
+        builder.appendStrip(stripRgba, stripWhite, rowsInStrip, yStart);
+
+        const pct = Math.round(((s + 1) / totalStrips) * 92);
+        onProgress(
+          pct,
+          `Merender & mengompilasi Spot ${safeSpotName} (${s + 1}/${totalStrips})...`
+        );
+        await yieldToMain();
       }
 
-      const slicePixelStart = padTop * widthPx;
-      const slicePixelCount = rowsInStrip * widthPx;
-      const stripRgba = bandImg.data.subarray(
-        slicePixelStart * 4,
-        (slicePixelStart + slicePixelCount) * 4
-      );
-      const stripWhite = fullSpotMask.subarray(
-        slicePixelStart,
-        slicePixelStart + slicePixelCount
-      );
-
-      builder.appendStrip(stripRgba, stripWhite, rowsInStrip, yStart);
-
-      const pct = Math.round(((s + 1) / totalStrips) * 92);
-      onProgress(
-        pct,
-        `Merender & mengompilasi Spot ${safeSpotName} (${s + 1}/${totalStrips})...`
-      );
+      onProgress(97, `Menyematkan header TIFF & tag Spot Channel ${safeSpotName}...`);
       await yieldToMain();
+      const blob = builder.buildBlob();
+      onProgress(100, 'File TIFF siap RIP selesai dibuat.');
+
+      return {
+        blob,
+        filename: resolvedFilename,
+        pixelWidth: widthPx,
+        pixelHeight: heightPx,
+      };
+    } finally {
+      stripCanvas.width = 0;
+      stripCanvas.height = 0;
     }
-
-    onProgress(97, `Menyematkan header TIFF & tag Spot Channel ${safeSpotName}...`);
-    await yieldToMain();
-    const blob = builder.buildBlob();
-    onProgress(100, 'File TIFF siap RIP selesai dibuat.');
-
-    return {
-      blob,
-      filename: resolvedFilename,
-      pixelWidth: widthPx,
-      pixelHeight: heightPx,
-    };
   }
 
   // Full composite canvas for PNG / W1 Mask / PDF
@@ -647,113 +671,118 @@ export async function exportSheetPrintFile(params: {
   const ctx = fullCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Kanvas komposit tidak tersedia.');
 
-  for (let i = 0; i < sheetItems.length; i++) {
-    const item = sheetItems[i];
-    const asset = assetMap.get(item.assetId);
-    if (!asset) continue;
-    drawPlacedItemToContext(
-      ctx,
-      item,
-      asset,
-      pxPerCm,
-      roll.widthCm,
-      exportSettings.mirrorHorizontal
-    );
-    if (i % 6 === 0) {
-      onProgress(
-        20 + Math.round(((i + 1) / Math.max(1, sheetItems.length)) * 45),
-        'Menyusun layer desain...'
-      );
-      await yieldToMain();
-    }
-  }
-
-  if (isColorAdjustmentActive(exportSettings.colorCalibration) && exportSettings.format !== 'w1_mask_png') {
-    onProgress(68, 'Menerapkan kalibrasi warna DTF...');
-    await yieldToMain();
-    const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
-    applyColorCalibrationToImageData(imgData.data, exportSettings.colorCalibration);
-    ctx.putImageData(imgData, 0, 0);
-  }
-
-  if (exportSettings.includeCutMarks) {
-    drawCutMarks(ctx, widthPx, heightPx, roll.marginCm, pxPerCm);
-  }
-  if (exportSettings.includeColorBar) {
-    drawBottomColorBar(ctx, widthPx, heightPx, roll.marginCm, pxPerCm);
-  }
-
-  if (exportSettings.format === 'w1_mask_png') {
-    onProgress(72, `Menghitung erosi Spot White (${safeSpotName})...`);
-    await yieldToMain();
-    const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
-    const mask = computeSpotWhiteMask(imgData.data, widthPx, heightPx, spotConfig, dpi);
-    if (exportSettings.includeColorBar) {
-      applyBottomColorBarToSpotMask(
-        mask,
-        0,
-        heightPx,
-        widthPx,
-        heightPx,
-        roll.marginCm,
+  try {
+    for (let i = 0; i < sheetItems.length; i++) {
+      const item = sheetItems[i];
+      const asset = assetMap.get(item.assetId);
+      if (!asset) continue;
+      drawPlacedItemToContext(
+        ctx,
+        item,
+        asset,
         pxPerCm,
-        spotConfig.whiteDensityPercent
+        roll.widthCm,
+        exportSettings.mirrorHorizontal
       );
+      if (i % 6 === 0) {
+        onProgress(
+          20 + Math.round(((i + 1) / Math.max(1, sheetItems.length)) * 45),
+          'Menyusun layer desain...'
+        );
+        await yieldToMain();
+      }
     }
-    const out = ctx.createImageData(widthPx, heightPx);
-    for (let i = 0; i < widthPx * heightPx; i++) {
-      const idx = i * 4;
-      const w = mask[i];
-      out.data[idx] = w;
-      out.data[idx + 1] = w;
-      out.data[idx + 2] = w;
-      out.data[idx + 3] = 255;
+
+    if (isColorAdjustmentActive(exportSettings.colorCalibration) && exportSettings.format !== 'w1_mask_png') {
+      onProgress(68, 'Menerapkan kalibrasi warna DTF...');
+      await yieldToMain();
+      const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
+      applyColorCalibrationToImageData(imgData.data, exportSettings.colorCalibration);
+      ctx.putImageData(imgData, 0, 0);
     }
-    ctx.putImageData(out, 0, 0);
-    onProgress(95, `Mengekspor masker Spot White ${safeSpotName}...`);
+
+    if (exportSettings.includeCutMarks) {
+      drawCutMarks(ctx, widthPx, heightPx, roll.marginCm, pxPerCm);
+    }
+    if (exportSettings.includeColorBar) {
+      drawBottomColorBar(ctx, widthPx, heightPx, roll.marginCm, pxPerCm);
+    }
+
+    if (exportSettings.format === 'w1_mask_png') {
+      onProgress(72, `Menghitung erosi Spot White (${safeSpotName})...`);
+      await yieldToMain();
+      const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
+      const mask = computeSpotWhiteMask(imgData.data, widthPx, heightPx, spotConfig, dpi);
+      if (exportSettings.includeColorBar) {
+        applyBottomColorBarToSpotMask(
+          mask,
+          0,
+          heightPx,
+          widthPx,
+          heightPx,
+          roll.marginCm,
+          pxPerCm,
+          spotConfig.whiteDensityPercent
+        );
+      }
+      const out = ctx.createImageData(widthPx, heightPx);
+      for (let i = 0; i < widthPx * heightPx; i++) {
+        const idx = i * 4;
+        const w = mask[i];
+        out.data[idx] = w;
+        out.data[idx + 1] = w;
+        out.data[idx + 2] = w;
+        out.data[idx + 3] = 255;
+      }
+      ctx.putImageData(out, 0, 0);
+      onProgress(95, `Mengekspor masker Spot White ${safeSpotName}...`);
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        fullCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Gagal membuat PNG.'))), 'image/png')
+      );
+      onProgress(100, `Masker ${safeSpotName} selesai.`);
+      return {
+        blob,
+        filename: resolvedFilename,
+        pixelWidth: widthPx,
+        pixelHeight: heightPx,
+      };
+    }
+
+    if (exportSettings.format === 'pdf_print') {
+      onProgress(78, 'Menyusun dokumen PDF skala fisik...');
+      await yieldToMain();
+      const pdf = new jsPDF({
+        orientation: roll.widthCm > sheetHeightCm ? 'landscape' : 'portrait',
+        unit: 'cm',
+        format: [roll.widthCm, sheetHeightCm],
+        compress: true,
+      });
+      const pngDataUrl = fullCanvas.toDataURL('image/png');
+      pdf.addImage(pngDataUrl, 'PNG', 0, 0, roll.widthCm, sheetHeightCm, undefined, 'FAST');
+      const blob = pdf.output('blob');
+      onProgress(100, 'File PDF siap cetak selesai.');
+      return {
+        blob,
+        filename: resolvedFilename,
+        pixelWidth: widthPx,
+        pixelHeight: heightPx,
+      };
+    }
+
+    // png_rgba
+    onProgress(85, 'Mengekspor PNG transparan...');
     const blob = await new Promise<Blob>((resolve, reject) =>
       fullCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Gagal membuat PNG.'))), 'image/png')
     );
-    onProgress(100, `Masker ${safeSpotName} selesai.`);
+    onProgress(100, 'File PNG transparan selesai.');
     return {
       blob,
       filename: resolvedFilename,
       pixelWidth: widthPx,
       pixelHeight: heightPx,
     };
+  } finally {
+    fullCanvas.width = 0;
+    fullCanvas.height = 0;
   }
-
-  if (exportSettings.format === 'pdf_print') {
-    onProgress(78, 'Menyusun dokumen PDF skala fisik...');
-    await yieldToMain();
-    const pdf = new jsPDF({
-      orientation: roll.widthCm > sheetHeightCm ? 'landscape' : 'portrait',
-      unit: 'cm',
-      format: [roll.widthCm, sheetHeightCm],
-      compress: true,
-    });
-    const pngDataUrl = fullCanvas.toDataURL('image/png');
-    pdf.addImage(pngDataUrl, 'PNG', 0, 0, roll.widthCm, sheetHeightCm, undefined, 'FAST');
-    const blob = pdf.output('blob');
-    onProgress(100, 'File PDF siap cetak selesai.');
-    return {
-      blob,
-      filename: resolvedFilename,
-      pixelWidth: widthPx,
-      pixelHeight: heightPx,
-    };
-  }
-
-  // png_rgba
-  onProgress(85, 'Mengekspor PNG transparan...');
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    fullCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Gagal membuat PNG.'))), 'image/png')
-  );
-  onProgress(100, 'File PNG transparan selesai.');
-  return {
-    blob,
-    filename: resolvedFilename,
-    pixelWidth: widthPx,
-    pixelHeight: heightPx,
-  };
 }

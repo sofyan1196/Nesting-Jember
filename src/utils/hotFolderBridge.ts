@@ -47,6 +47,16 @@ interface NestPrintDesktopBridge {
     filename: string,
     bytes: Uint8Array
   ) => Promise<{ ok: boolean; filePath: string }>;
+  openHotFolderWriteStream?: (
+    dirPath: string,
+    filename: string
+  ) => Promise<{ streamId: string; filePath: string }>;
+  writeHotFolderStreamChunk?: (
+    streamId: string,
+    chunk: Uint8Array
+  ) => Promise<{ ok: boolean }>;
+  closeHotFolderWriteStream?: (streamId: string) => Promise<{ ok: boolean }>;
+  abortHotFolderWriteStream?: (streamId: string) => Promise<{ ok: boolean }>;
   ensureSubdir?: (
     dirPath: string,
     subDir: string
@@ -61,8 +71,40 @@ interface NestPrintDesktopBridge {
     defaultFilename: string,
     content: string
   ) => Promise<{ canceled: boolean; filePath: string | null; name: string | null }>;
+  consumePendingProjectFile?: () => Promise<DesktopProjectFilePayload | null>;
+  openProjectFileDialog?: () => Promise<{
+    canceled: boolean;
+    file: DesktopProjectFilePayload | null;
+  }>;
+  openProjectFileByPath?: (filePath: string) => Promise<DesktopProjectFilePayload | null>;
+  scanProjectFolder?: () => Promise<{
+    canceled: boolean;
+    dirPath: string | null;
+    items: DesktopScannedNestprintItem[];
+  }>;
+  onOpenProjectFile?: (
+    callback: (payload: DesktopProjectFilePayload) => void
+  ) => () => void;
   onOpenAbout?: (callback: () => void) => () => void;
   onOpenShortcuts?: (callback: () => void) => () => void;
+}
+
+export interface DesktopScannedNestprintItem {
+  name: string;
+  filePath: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  projectName?: string;
+  projectDate?: string;
+  thumbnailDataUrl?: string;
+  assetCount?: number;
+  placedCount?: number;
+}
+
+export interface DesktopProjectFilePayload {
+  name: string;
+  filePath: string;
+  content: string;
 }
 
 interface PickerWindow {
@@ -121,6 +163,74 @@ export async function saveProjectFileViaDesktop(
     canceled: res.canceled,
     savedName: res.name || defaultFilename,
   };
+}
+
+export async function consumePendingDesktopProjectFile(): Promise<DesktopProjectFilePayload | null> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.consumePendingProjectFile !== 'function') {
+    return null;
+  }
+  try {
+    return await desktop.consumePendingProjectFile();
+  } catch {
+    return null;
+  }
+}
+
+export async function openProjectFileViaDesktop(): Promise<{
+  handled: boolean;
+  canceled?: boolean;
+  file?: DesktopProjectFilePayload | null;
+}> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.openProjectFileDialog !== 'function') {
+    return { handled: false };
+  }
+  const res = await desktop.openProjectFileDialog();
+  return {
+    handled: true,
+    canceled: res.canceled,
+    file: res.file || null,
+  };
+}
+
+export function subscribeDesktopOpenProjectFile(
+  callback: (payload: DesktopProjectFilePayload) => void
+): () => void {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.onOpenProjectFile !== 'function') {
+    return () => {};
+  }
+  return desktop.onOpenProjectFile(callback);
+}
+
+export async function scanDesktopProjectFolder(): Promise<{
+  handled: boolean;
+  canceled?: boolean;
+  dirPath?: string | null;
+  items?: DesktopScannedNestprintItem[];
+}> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.scanProjectFolder !== 'function') {
+    return { handled: false };
+  }
+  const res = await desktop.scanProjectFolder();
+  return {
+    handled: true,
+    canceled: res.canceled,
+    dirPath: res.dirPath,
+    items: res.items || [],
+  };
+}
+
+export async function openDesktopProjectFileByPath(
+  filePath: string
+): Promise<DesktopProjectFilePayload | null> {
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.openProjectFileByPath !== 'function') {
+    return null;
+  }
+  return desktop.openProjectFileByPath(filePath);
 }
 
 function createDesktopFolderHandle(dirPath: string, name: string): HotFolderDirectoryHandle {
@@ -335,6 +445,33 @@ export async function writeBlobToHotFolder(
 ): Promise<void> {
   const desktop = getDesktopBridge();
   if (desktop && handle.desktopPath) {
+    // Use 8 MB chunked streaming over IPC when available so giant >1 GB TIFF/PRT files
+    // never duplicate the whole buffer in Electron renderer RAM.
+    if (
+      blob.size > 8 * 1024 * 1024 &&
+      typeof desktop.openHotFolderWriteStream === 'function' &&
+      typeof desktop.writeHotFolderStreamChunk === 'function' &&
+      typeof desktop.closeHotFolderWriteStream === 'function'
+    ) {
+      const CHUNK_SIZE = 8 * 1024 * 1024;
+      const { streamId } = await desktop.openHotFolderWriteStream(
+        handle.desktopPath,
+        filename
+      );
+      try {
+        for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
+          const slice = blob.slice(offset, Math.min(blob.size, offset + CHUNK_SIZE));
+          const bytes = new Uint8Array(await slice.arrayBuffer());
+          await desktop.writeHotFolderStreamChunk(streamId, bytes);
+        }
+        await desktop.closeHotFolderWriteStream(streamId);
+        return;
+      } catch (err) {
+        await desktop.abortHotFolderWriteStream?.(streamId).catch(() => {});
+        throw err;
+      }
+    }
+
     const bytes = new Uint8Array(await blob.arrayBuffer());
     await desktop.writeHotFolderFile(handle.desktopPath, filename, bytes);
     return;

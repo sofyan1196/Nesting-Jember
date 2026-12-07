@@ -584,7 +584,9 @@ export class StreamingPrtBuilder {
 
   buildBlob(): Blob {
     this.flushBatch();
-    return new Blob(this.chunks as BlobPart[], { type: 'application/octet-stream' });
+    const blob = new Blob(this.chunks as BlobPart[], { type: 'application/octet-stream' });
+    this.chunks.length = 0;
+    return blob;
   }
 
   get writtenRows(): number {

@@ -32,6 +32,13 @@ import {
   getBottomReserveCm,
   getColorBarPlacementCm,
 } from '../utils/colorBarLayout';
+import { getSheetRepeatCount } from '../utils/repeatPlanner';
+import { PARTIAL_PANEL_FILL_THRESHOLD } from '../utils/exportSelection';
+import {
+  findBestUnlockedSheetIndex,
+  getVisiblePanelIndices,
+  type PanelViewMode,
+} from '../utils/panelFocus';
 
 interface GangSheetCanvasProps {
   assets: DesignAsset[];
@@ -47,6 +54,7 @@ interface GangSheetCanvasProps {
   spotConfig: SpotWhiteConfig;
   unplacedCount: number;
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -259,6 +267,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   spotConfig,
   unplacedCount,
   lockedSheetIndices,
+  panelRepeatCounts = {},
   canUndo,
   canRedo,
   onUndo,
@@ -294,7 +303,9 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
   const [zoomFactor, setZoomFactor] = useState<number>(1);
   const [basePxPerCm, setBasePxPerCm] = useState<number>(6.2);
-  const [panelViewMode, setPanelViewMode] = useState<'all' | 'single'>('all');
+  const [panelViewMode, setPanelViewMode] = useState<PanelViewMode>('all');
+  const prevSheetCountRef = useRef<number>(sheetCount);
+  const prevActiveSheetRef = useRef<number>(activeSheetIndex);
   const [isSpaceHeld, setIsSpaceHeld] = useState<boolean>(false);
   const [panState, setPanState] = useState<{
     startClientX: number;
@@ -328,8 +339,27 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   useEffect(() => {
     if (sheetCount <= 1) {
       setPanelViewMode('single');
+    } else if (prevSheetCountRef.current <= 1) {
+      setPanelViewMode('all');
     }
+    prevSheetCountRef.current = sheetCount;
   }, [sheetCount]);
+
+  // Scroll the focused panel into view whenever activeSheetIndex shifts (e.g. locking shifts focus to unlocked panel)
+  useEffect(() => {
+    if (prevActiveSheetRef.current !== activeSheetIndex) {
+      prevActiveSheetRef.current = activeSheetIndex;
+      if (panelViewMode !== 'single' && sheetCount > 1) {
+        const raf = window.requestAnimationFrame(() => {
+          const el = panelRefs.current[activeSheetIndex];
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        });
+        return () => window.cancelAnimationFrame(raf);
+      }
+    }
+  }, [activeSheetIndex, panelViewMode, sheetCount]);
 
   // Auto-fit scale on resize or roll change
   const fitToViewport = () => {
@@ -681,34 +711,58 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     });
   }, [placedItems, sheetCount, roll.widthCm, bottomReserveCm]);
 
-  const panelsToRender =
-    panelViewMode === 'all' && sheetCount > 1
-      ? panelSummaries
-      : panelSummaries.filter((p) => p.sheetIndex === activeSheetIndex);
+  const visiblePanelIndices = useMemo(
+    () =>
+      getVisiblePanelIndices({
+        sheetCount,
+        lockedSheetIndices,
+        activeSheetIndex,
+        viewMode: panelViewMode,
+      }),
+    [sheetCount, lockedSheetIndices, activeSheetIndex, panelViewMode]
+  );
+
+  const panelsToRender = useMemo(() => {
+    const visibleSet = new Set(visiblePanelIndices);
+    return panelSummaries.filter((p) => visibleSet.has(p.sheetIndex));
+  }, [panelSummaries, visiblePanelIndices]);
+
+  const unlockedTabCount = useMemo(
+    () =>
+      panelSummaries.filter((p) => !lockedSheetIndices.includes(p.sheetIndex)).length,
+    [panelSummaries, lockedSheetIndices]
+  );
+  const lockedTabCount = sheetCount - unlockedTabCount;
+  const bestUnlockedIndex = useMemo(
+    () => findBestUnlockedSheetIndex(sheetCount, lockedSheetIndices, activeSheetIndex),
+    [sheetCount, lockedSheetIndices, activeSheetIndex]
+  );
 
   const selectedItem = placedItems.find((it) => it.id === selectedItemId) || null;
 
   const handleQuickTabClick = (idx: number) => {
     onSelectSheet(idx);
-    if (panelViewMode === 'all') {
-      const el = panelRefs.current[idx];
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+    if (panelViewMode !== 'single') {
+      window.requestAnimationFrame(() => {
+        const el = panelRefs.current[idx];
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
     }
   };
 
   return (
     <section className="flex-1 min-w-0 flex flex-col bg-[#141518] h-full overflow-hidden">
       {/* Studio Action Toolbar */}
-      <div className="h-11 shrink-0 bg-[#1E2024] border-b border-[#34373D] px-4 flex items-center justify-between gap-3 overflow-x-auto">
-        <div className="flex items-center gap-2 shrink-0">
+      <div className="min-h-[42px] shrink-0 bg-[#1E2024] border-b border-[#34373D] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onAutoNest}
             disabled={assets.length === 0}
             title="Susun ulang layout otomatis (Alt+S)"
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
             <span>Susun Otomatis</span>
@@ -719,13 +773,13 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             onClick={onSmartFill}
             disabled={assets.length === 0}
             title="Isi sisa ruang kosong dengan desain aktif (Alt+F)"
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#282B31] text-slate-200 hover:bg-[#32363E] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#282B31] text-slate-200 hover:bg-[#32363E] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5 text-sky-400" />
             <span>Isi Sisa Ruang</span>
           </button>
 
-          <div className="flex items-center gap-1 ml-1 pl-2 border-l border-[#34373D] shrink-0">
+          <div className="flex items-center gap-1 pl-1.5 border-l border-[#34373D] shrink-0">
             <button
               type="button"
               onClick={onUndo}
@@ -749,57 +803,11 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <span>Redo</span>
             </button>
           </div>
-
-          {sheetCount > 1 && (
-            <div className="flex items-center gap-1 ml-2 pl-2 border-l border-[#34373D]">
-              <button
-                type="button"
-                onClick={() => setPanelViewMode('all')}
-                className={`px-2.5 py-1 text-xs rounded transition-colors whitespace-nowrap ${
-                  panelViewMode === 'all'
-                    ? 'bg-sky-600/20 text-sky-300 border border-sky-500/40 font-medium'
-                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                }`}
-              >
-                Semua Panel ({sheetCount})
-              </button>
-              {panelSummaries.map((p) => {
-                const isActiveTab = p.sheetIndex === activeSheetIndex;
-                const isLockedTab = lockedSheetIndices.includes(p.sheetIndex);
-                return (
-                  <button
-                    key={p.sheetIndex}
-                    type="button"
-                    onClick={() => {
-                      if (panelViewMode === 'all' && activeSheetIndex === p.sheetIndex) {
-                        setPanelViewMode('single');
-                      } else {
-                        handleQuickTabClick(p.sheetIndex);
-                      }
-                    }}
-                    title="Klik untuk lompat ke panel ini, klik lagi untuk fokus tunggal"
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-mono-num rounded transition-colors whitespace-nowrap shrink-0 ${
-                      isActiveTab
-                        ? 'bg-[#343942] text-sky-300 font-medium'
-                        : isLockedTab
-                          ? 'text-amber-300/90 hover:text-amber-200'
-                          : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {isLockedTab && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
-                    <span>
-                      Panel {p.sheetIndex + 1} ({p.items.length})
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Substrate background switcher */}
-          <div className="flex items-center bg-[#15171A] border border-[#34373D] rounded p-0.5">
+          <div className="flex items-center bg-[#15171A] border border-[#34373D] rounded p-0.5 shrink-0">
             {(
               [
                 { id: 'transparent', label: 'Transparan' },
@@ -827,7 +835,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             type="button"
             onClick={onToggleSpotOverlay}
             title="Tampilkan / sembunyikan overlay Spot White di kanvas (Alt+W)"
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
               showSpotOverlayOnCanvas
                 ? 'border-pink-500/60 bg-pink-500/15 text-pink-300'
                 : 'border-[#34373D] bg-[#232529] text-slate-300 hover:text-white'
@@ -844,7 +852,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           </button>
 
           {/* Zoom Controls */}
-          <div className="flex items-center gap-1 border-l border-[#34373D] pl-3">
+          <div className="flex items-center gap-1 border-l border-[#34373D] pl-2 shrink-0">
             <button
               type="button"
               onClick={() => setZoomFactor((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
@@ -878,6 +886,133 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Dedicated Adjustable Panel Tabs Strip */}
+      {sheetCount > 1 && (
+        <div
+          aria-label="Navigasi Tab Panel"
+          className="shrink-0 bg-[#1A1C20] border-b border-[#34373D] px-4 py-1.5 flex flex-wrap items-center gap-2"
+        >
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center bg-[#141518] border border-[#34373D] rounded p-0.5">
+              <button
+                type="button"
+                onClick={() => setPanelViewMode('all')}
+                className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
+                  panelViewMode === 'all'
+                    ? 'bg-sky-600/20 text-sky-300 font-medium'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Semua ({sheetCount})
+              </button>
+              {lockedTabCount > 0 && unlockedTabCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelViewMode('unlocked');
+                    if (lockedSheetIndices.includes(activeSheetIndex)) {
+                      onSelectSheet(bestUnlockedIndex);
+                    }
+                  }}
+                  className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
+                    panelViewMode === 'unlocked'
+                      ? 'bg-sky-600/20 text-sky-300 font-medium'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Terbuka ({unlockedTabCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPanelViewMode('single')}
+                className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
+                  panelViewMode === 'single'
+                    ? 'bg-sky-600/20 text-sky-300 font-medium'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                1 Panel
+              </button>
+            </div>
+
+            {lockedSheetIndices.includes(activeSheetIndex) && unlockedTabCount > 0 && (
+              <button
+                type="button"
+                onClick={() => handleQuickTabClick(bestUnlockedIndex)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-sky-500/50 bg-sky-600/15 text-sky-300 hover:bg-sky-600/25 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Unlock className="w-3 h-3" />
+                <span>Fokus Panel {bestUnlockedIndex + 1}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 max-h-[68px] overflow-y-auto">
+            {panelSummaries.map((p) => {
+              const isActiveTab = p.sheetIndex === activeSheetIndex;
+              const isLockedTab = lockedSheetIndices.includes(p.sheetIndex);
+              const tabRepeat = getSheetRepeatCount(panelRepeatCounts, p.sheetIndex);
+              const panelH = getPanelHeightCm(
+                placedItems,
+                p.sheetIndex,
+                roll,
+                sheetHeightCm,
+                includeColorBar
+              );
+              const isPartialTab =
+                !isLockedTab &&
+                tabRepeat <= 1 &&
+                p.items.length > 0 &&
+                !roll.autoExtendLength &&
+                !roll.fitToObjects &&
+                panelH > 0 &&
+                p.usedCm < panelH * PARTIAL_PANEL_FILL_THRESHOLD;
+              const fillPct =
+                panelH > 0 ? Math.min(100, Math.round((p.usedCm / panelH) * 100)) : 0;
+
+              return (
+                <button
+                  key={p.sheetIndex}
+                  type="button"
+                  onClick={() => {
+                    if (isLockedTab && panelViewMode === 'unlocked') {
+                      setPanelViewMode('all');
+                    }
+                    handleQuickTabClick(p.sheetIndex);
+                  }}
+                  title={
+                    isLockedTab
+                      ? `Panel ${p.sheetIndex + 1} terkunci (Sudah Print) — klik untuk lihat`
+                      : `Panel ${p.sheetIndex + 1} terbuka — klik untuk fokus`
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono-num rounded border transition-colors whitespace-nowrap shrink-0 ${
+                    isActiveTab
+                      ? isLockedTab
+                        ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 font-medium'
+                        : 'bg-sky-600/20 border-sky-500/60 text-sky-200 font-medium'
+                      : isLockedTab
+                        ? 'bg-[#1D1B18] border-amber-500/25 text-amber-300/75 hover:text-amber-200 hover:border-amber-500/45'
+                        : 'bg-[#23262C] border-[#34373D] text-slate-200 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  {isLockedTab && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+                  <span>
+                    Panel {p.sheetIndex + 1} ({p.items.length}
+                    {tabRepeat > 1 ? ` · ${tabRepeat}×` : ''})
+                  </span>
+                  {isPartialTab && (
+                    <span className="text-[10px] text-slate-400 font-sans">
+                      {fillPct}%
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Warning banner if designs exceed fixed sheet */}
       {unplacedCount > 0 && (
@@ -938,6 +1073,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             {panelsToRender.map((panel) => {
               const isFocusedPanel = panel.sheetIndex === activeSheetIndex;
               const isLockedPanel = lockedSheetIndices.includes(panel.sheetIndex);
+              const panelRepeat = getSheetRepeatCount(panelRepeatCounts, panel.sheetIndex);
               const basePanelHeightCm = getPanelHeightCm(
                 placedItems,
                 panel.sheetIndex,
@@ -957,6 +1093,19 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               const colorBarPlacement = getColorBarPlacementCm(panelHeightCm);
               const panelVerticalTicks: number[] = [];
               for (let cm = 0; cm <= Math.ceil(panelHeightCm); cm++) panelVerticalTicks.push(cm);
+              const isPartialPanel =
+                sheetCount > 1 &&
+                !isLockedPanel &&
+                panelRepeat <= 1 &&
+                panel.items.length > 0 &&
+                !roll.autoExtendLength &&
+                !roll.fitToObjects &&
+                panelHeightCm > 0 &&
+                panel.usedCm < panelHeightCm * PARTIAL_PANEL_FILL_THRESHOLD;
+              const fillPct =
+                panelHeightCm > 0
+                  ? Math.min(100, Math.round((panel.usedCm / panelHeightCm) * 100))
+                  : 0;
               return (
                 <div
                   key={panel.sheetIndex}
@@ -984,6 +1133,11 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       <span className="font-sans font-semibold text-slate-100 whitespace-nowrap">
                         Panel {panel.sheetIndex + 1}
                       </span>
+                      {panelRepeat > 1 && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-semibold whitespace-nowrap">
+                          Cetak {panelRepeat}× ({panel.items.length * panelRepeat} pcs)
+                        </span>
+                      )}
                       <span className="text-slate-400 whitespace-nowrap">
                         {roll.widthCm} × {panelHeightCm} cm
                       </span>
@@ -996,6 +1150,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       <span className="text-emerald-400 font-medium whitespace-nowrap">
                         {panel.efficiency}% efisiensi
                       </span>
+                      {isPartialPanel && (
+                        <span
+                          title={`Panel belum mencapai ${panelHeightCm} cm; bisa dilewati saat export agar tetap Terbuka untuk order berikutnya`}
+                          className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-700/70 border border-slate-500/60 text-slate-200 font-sans text-[10px] font-medium whitespace-nowrap"
+                        >
+                          Sisa {fillPct}%
+                        </span>
+                      )}
                       {isLockedPanel && (
                         <span className="font-sans text-amber-300 font-medium whitespace-nowrap">
                           · Terkunci (Sudah Print)
@@ -1037,7 +1199,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#2A2E35] border border-[#3A3E46] text-slate-200 hover:bg-sky-600 hover:border-sky-500 hover:text-white disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
                       >
                         <Download className="w-3 h-3" />
-                        <span>Export Panel {panel.sheetIndex + 1}</span>
+                        <span>
+                          Export Panel {panel.sheetIndex + 1}
+                          {panelRepeat > 1 ? ` (${panelRepeat}×)` : ''}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1143,14 +1308,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         .map((item) => {
                         const asset = assetMap.get(item.assetId);
                         if (!asset) return null;
-                        const isDragging = dragPreview?.itemId === item.id;
+                        const isDragging = Boolean(dragPreview && dragPreview.itemId === item.id);
                         return (
                           <PlacedItemNode
                             key={item.id}
                             item={item}
                             asset={asset}
-                            displayXCm={isDragging ? dragPreview.xCm : item.xCm}
-                            displayYCm={isDragging ? dragPreview.yCm : item.yCm}
+                            displayXCm={isDragging && dragPreview ? dragPreview.xCm : item.xCm}
+                            displayYCm={isDragging && dragPreview ? dragPreview.yCm : item.yCm}
                             pxPerCm={pxPerCm}
                             isSelected={item.id === selectedItemId}
                             isLockedPanel={isLockedPanel}
@@ -1174,10 +1339,9 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         const selectedAsset = assetMap.get(selectedItem.assetId);
         const selectedDpi = selectedAsset ? evaluateAssetDpi(selectedAsset) : null;
         const isItemLocked = lockedSheetIndices.includes(selectedItem.sheetIndex);
-        const shownX =
-          dragPreview?.itemId === selectedItem.id ? dragPreview.xCm : selectedItem.xCm;
-        const shownY =
-          dragPreview?.itemId === selectedItem.id ? dragPreview.yCm : selectedItem.yCm;
+        const isSelectedDragging = Boolean(dragPreview && dragPreview.itemId === selectedItem.id);
+        const shownX = isSelectedDragging && dragPreview ? dragPreview.xCm : selectedItem.xCm;
+        const shownY = isSelectedDragging && dragPreview ? dragPreview.yCm : selectedItem.yCm;
         return (
           <div
             onClick={(e) => e.stopPropagation()}

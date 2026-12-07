@@ -392,7 +392,7 @@ export const ImportPickerModal: React.FC<ImportPickerModalProps> = ({
                 (area abu-abu Illustrator), Adobe tidak menuliskannya ke stream PDF file{' '}
                 <code className="text-sky-300">.ai</code>. Jalankan skrip ini di Illustrator (
                 <span className="text-slate-100">File &gt; Scripts &gt; Other Script</span>) untuk
-                otomatis membuatkan Artboard pada semua objek di luar kanvas.
+                otomatis membuatkan Artboard pas objek (0 margin) pada semua desain di luar kanvas.
               </p>
             </div>
             <button

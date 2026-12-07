@@ -17,7 +17,16 @@ import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 import { resolvePrtMetrics } from '../utils/prtEncoder';
 import { getBottomReserveCm } from '../utils/colorBarLayout';
+import { getSheetRepeatCount } from '../utils/repeatPlanner';
+import {
+  type ExportModalTarget,
+  PARTIAL_PANEL_FILL_THRESHOLD,
+} from '../utils/exportSelection';
 import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
+import {
+  assessPanelMemorySafety,
+  formatBytesCompact,
+} from '../utils/exportMemoryGuard';
 
 interface ExportCostViewProps {
   assets: DesignAsset[];
@@ -29,13 +38,14 @@ interface ExportCostViewProps {
   hotFolderName: string | null;
   hotFolderError: string | null;
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onUpdateExportSettings: (patch: Partial<ExportSettings>) => void;
   onPickHotFolder: () => void;
   onClearHotFolder: () => void;
   onToggleLockSheet: (sheetIndex: number) => void;
-  onTriggerExport: (target: number | 'all') => void;
+  onTriggerExport: (target: ExportModalTarget) => void;
   onOpenColorCalibration: () => void;
 }
 
@@ -49,6 +59,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   hotFolderName,
   hotFolderError,
   lockedSheetIndices,
+  panelRepeatCounts = {},
   onUpdateRoll,
   onUpdateSpot,
   onUpdateExportSettings,
@@ -65,36 +76,56 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
 
   const sheetBreakdown = useMemo(() => {
     const bottomReserve = getBottomReserveCm(roll.marginCm, exportSettings.includeColorBar);
+    const isFixedLength = !roll.autoExtendLength && !roll.fitToObjects;
     const rows: Array<{
       sheetIndex: number;
       itemCount: number;
+      repeatCount: number;
       panelHeightCm: number;
       usedLengthCm: number;
+      fillPercent: number;
+      isPartial: boolean;
       designAreaCm2: number;
       efficiencyPercent: number;
     }> = [];
 
     for (let s = 0; s < metrics.sheetCount; s++) {
       const items = placedItems.filter((it) => it.sheetIndex === s);
+      const repeatCount = getSheetRepeatCount(panelRepeatCounts, s);
+      const panelHeightCm = getPanelHeightCm(
+        placedItems,
+        s,
+        roll,
+        metrics.activeSheetHeightCm,
+        exportSettings.includeColorBar
+      );
       let maxBottom = 0;
       let area = 0;
       for (const it of items) {
         area += it.widthCm * it.heightCm;
         maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserve);
       }
+      const usedLengthCm = Number(maxBottom.toFixed(1));
+      const fillPercent =
+        items.length === 0 || panelHeightCm <= 0
+          ? 0
+          : Math.min(100, Math.round((usedLengthCm / panelHeightCm) * 100));
+      const isPartial =
+        items.length > 0 &&
+        isFixedLength &&
+        repeatCount <= 1 &&
+        panelHeightCm > 0 &&
+        usedLengthCm < panelHeightCm * PARTIAL_PANEL_FILL_THRESHOLD;
       const denom = roll.widthCm * Math.max(0.5, maxBottom);
       const eff = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       rows.push({
         sheetIndex: s,
         itemCount: items.length,
-        panelHeightCm: getPanelHeightCm(
-          placedItems,
-          s,
-          roll,
-          metrics.activeSheetHeightCm,
-          exportSettings.includeColorBar
-        ),
-        usedLengthCm: Number(maxBottom.toFixed(1)),
+        repeatCount,
+        panelHeightCm,
+        usedLengthCm,
+        fillPercent,
+        isPartial,
         designAreaCm2: Number(area.toFixed(1)),
         efficiencyPercent: Number(eff.toFixed(1)),
       });
@@ -106,7 +137,15 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     metrics.activeSheetHeightCm,
     roll,
     exportSettings.includeColorBar,
+    panelRepeatCounts,
   ]);
+
+  const fullUnlockedCount = sheetBreakdown.filter(
+    (r) => r.itemCount > 0 && !lockedSheetIndices.includes(r.sheetIndex) && !r.isPartial
+  ).length;
+  const partialUnlockedCount = sheetBreakdown.filter(
+    (r) => r.itemCount > 0 && !lockedSheetIndices.includes(r.sheetIndex) && r.isPartial
+  ).length;
 
   const totalMeters = metrics.totalUsedRollLengthCm / 100;
   const totalMaterialCost = Math.round(
@@ -128,6 +167,15 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     ? prtMetrics.heightPx
     : Math.round((metrics.activeSheetHeightCm / 2.54) * exportSettings.dpi);
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
+  const activePanelMemory = assessPanelMemorySafety({
+    sheetIndex: 0,
+    rollWidthCm: roll.widthCm,
+    sheetHeightCm: metrics.activeSheetHeightCm,
+    format: exportSettings.format,
+    dpi: exportSettings.dpi,
+    prtQualityMode,
+    customIccMeta,
+  });
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#141518] p-6">
@@ -218,32 +266,45 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
 
           {/* Per-panel table */}
           <div className="bg-[#232529] border border-[#34373D] rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#34373D] flex items-center justify-between gap-3">
+            <div className="px-5 py-3.5 border-b border-[#34373D] flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xs font-semibold text-slate-200">
                 Daftar Panel Cetak (Gang Sheets)
               </h3>
               {metrics.sheetCount > 1 && (
-                <button
-                  type="button"
-                  disabled={placedItems.length === 0}
-                  onClick={() => onTriggerExport('all')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
-                >
-                  <Download className="w-3 h-3" />
-                  <span>Export Semua Panel ({metrics.sheetCount})</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {fullUnlockedCount > 0 && partialUnlockedCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={placedItems.length === 0}
+                      onClick={() => onTriggerExport('full_unlocked')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded border border-sky-500/60 bg-sky-600/20 text-sky-200 hover:bg-sky-600/35 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Export Panel Penuh ({fullUnlockedCount})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={placedItems.length === 0}
+                    onClick={() => onTriggerExport('all')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Export Semua Panel ({metrics.sheetCount})</span>
+                  </button>
+                </div>
               )}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-[#1D1F23] text-slate-400 border-b border-[#34373D]">
                   <tr>
-                    <th className="py-2.5 px-4 font-medium">Panel</th>
-                    <th className="py-2.5 px-4 font-medium">Status</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Jumlah</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Terpakai</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Efisiensi</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Aksi</th>
+                    <th className="py-2.5 px-2.5 font-medium">Panel</th>
+                    <th className="py-2.5 px-2.5 font-medium">Status</th>
+                    <th className="py-2.5 px-2.5 font-medium text-right">Jumlah</th>
+                    <th className="py-2.5 px-2.5 font-medium text-right">Terpakai</th>
+                    <th className="py-2.5 px-2.5 font-medium text-right">Efisiensi</th>
+                    <th className="py-2.5 px-2.5 font-medium text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#34373D]">
@@ -251,29 +312,57 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                     const isLocked = lockedSheetIndices.includes(row.sheetIndex);
                     return (
                       <tr key={row.sheetIndex} className="hover:bg-[#2A2D32]">
-                        <td className="py-2.5 px-4 font-medium text-slate-200 whitespace-nowrap">
-                          Panel {row.sheetIndex + 1} ({roll.widthCm} × {row.panelHeightCm} cm)
-                        </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
-                          <span className={isLocked ? 'text-amber-300 font-medium' : 'text-slate-400'}>
-                            {isLocked ? 'Terkunci · Sudah Print' : 'Terbuka'}
+                        <td className="py-2.5 px-2.5 font-medium text-slate-200 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span>Panel {row.sheetIndex + 1}</span>
+                            {row.repeatCount > 1 && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-mono-num text-[10px]">
+                                Cetak {row.repeatCount}×
+                              </span>
+                            )}
+                          </div>
+                          <span className="block text-[10px] text-slate-400 font-normal font-mono-num">
+                            {roll.widthCm} × {row.panelHeightCm} cm
                           </span>
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-num text-slate-300">
-                          {row.itemCount} pcs
+                        <td className="py-2.5 px-2.5 whitespace-nowrap">
+                          {isLocked ? (
+                            <span className="inline-block text-amber-300 font-medium leading-tight">
+                              Terkunci
+                              <span className="block text-[10px] text-amber-300/80 font-normal">
+                                Sudah Print
+                              </span>
+                            </span>
+                          ) : row.isPartial ? (
+                            <div className="inline-flex flex-col items-start gap-0.5">
+                              <span className="text-slate-300 leading-tight">Terbuka</span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-700/70 border border-slate-500/60 text-slate-200 text-[10px] leading-none">
+                                Sisa {row.fillPercent}%
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Terbuka</span>
+                          )}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-num text-slate-300">
-                          {row.usedLengthCm} cm
+                        <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">
+                          {row.repeatCount > 1
+                            ? `${row.itemCount * row.repeatCount} pcs (${row.itemCount}×${row.repeatCount})`
+                            : `${row.itemCount} pcs`}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono-num text-emerald-400">
+                        <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">
+                          {row.repeatCount > 1
+                            ? `${Number((row.usedLengthCm * row.repeatCount).toFixed(1))} cm (${row.usedLengthCm}×${row.repeatCount})`
+                            : `${row.usedLengthCm} cm`}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono-num text-emerald-400 whitespace-nowrap">
                           {row.efficiencyPercent}%
                         </td>
-                        <td className="py-2.5 px-4 text-right">
+                        <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => onToggleLockSheet(row.sheetIndex)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
                                 isLocked
                                   ? 'bg-amber-500/15 border-amber-500/50 text-amber-200 hover:bg-amber-500/25'
                                   : 'bg-[#24272D] border-[#3A3E46] text-slate-300 hover:text-white'
@@ -289,11 +378,12 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                             <button
                               type="button"
                               disabled={row.itemCount === 0}
+                              aria-label={`Export Panel ${row.sheetIndex + 1}`}
                               onClick={() => onTriggerExport(row.sheetIndex)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#3B404A] text-slate-100 hover:bg-sky-600 hover:border-sky-500 disabled:opacity-40 whitespace-nowrap"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#3B404A] text-slate-100 hover:bg-sky-600 hover:border-sky-500 disabled:opacity-40 whitespace-nowrap"
                             >
                               <Download className="w-3 h-3" />
-                              <span>Export Panel {row.sheetIndex + 1}</span>
+                              <span>Export</span>
                             </button>
                           </div>
                         </td>
@@ -315,7 +405,13 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               </div>
               <div className="divide-y divide-[#34373D]">
                 {assets.map((a) => {
-                  const placedForAsset = placedItems.filter((p) => p.assetId === a.id).length;
+                  const placedForAsset = placedItems.reduce(
+                    (sum, p) =>
+                      p.assetId === a.id
+                        ? sum + getSheetRepeatCount(panelRepeatCounts, p.sheetIndex)
+                        : sum,
+                    0
+                  );
                   return (
                     <div
                       key={a.id}
@@ -481,14 +577,20 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               {buildExportFilename({
                 sheetIndex: 0,
                 filePrefix: exportSettings.filePrefix,
-                repeatCount: exportSettings.repeatCount,
+                repeatCount:
+                  getSheetRepeatCount(panelRepeatCounts, 0) > 1
+                    ? getSheetRepeatCount(panelRepeatCounts, 0)
+                    : exportSettings.repeatCount,
                 format: exportSettings.format,
               })}
               {metrics.sheetCount > 1
                 ? ` – ${buildExportFilename({
                     sheetIndex: metrics.sheetCount - 1,
                     filePrefix: exportSettings.filePrefix,
-                    repeatCount: exportSettings.repeatCount,
+                    repeatCount:
+                      getSheetRepeatCount(panelRepeatCounts, metrics.sheetCount - 1) > 1
+                        ? getSheetRepeatCount(panelRepeatCounts, metrics.sheetCount - 1)
+                        : exportSettings.repeatCount,
                     format: exportSettings.format,
                   })}`
                 : ''}
@@ -543,6 +645,26 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                 <dt className="text-slate-400">Dimensi Piksel</dt>
                 <dd className="font-mono-num text-slate-200">
                   {estWidthPx} × {estHeightPx} px
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-400">Estimasi File &amp; Memori</dt>
+                <dd
+                  className={`font-mono-num ${
+                    activePanelMemory.severity === 'blocked'
+                      ? 'text-red-400'
+                      : activePanelMemory.severity === 'caution'
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                  }`}
+                >
+                  ~{formatBytesCompact(activePanelMemory.estimatedOutputBytes)} (
+                  {activePanelMemory.severity === 'blocked'
+                    ? 'Melebihi Batas'
+                    : activePanelMemory.isStripRendered
+                      ? 'Strip-Render Aman'
+                      : 'Aman'}
+                  )
                 </dd>
               </div>
               <div className="flex justify-between">

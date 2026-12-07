@@ -64,6 +64,7 @@ export interface RollConfig {
   lengthCm: number;
   autoExtendLength: boolean;
   fitToObjects?: boolean;
+  compactRepeatMode?: boolean;
   marginCm: number;
   gapCm: number;
   allowRotation: boolean;
@@ -159,6 +160,7 @@ export interface ExportSettings {
 
 export interface SheetMetrics {
   sheetCount: number;
+  totalPrintSheets?: number;
   activeSheetHeightCm: number;
   activeUsedLengthCm?: number;
   totalUsedRollLengthCm: number;

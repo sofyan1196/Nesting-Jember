@@ -7,6 +7,8 @@ import type {
   SpotWhiteConfig,
 } from '../types/dtf';
 import { makeThumbUrl } from './canvasTrimmer';
+import { normalizePanelRepeatCounts } from './repeatPlanner';
+import { generateProjectSheetThumbnail } from './projectThumbnail';
 
 const WORKSPACE_DB_NAME = 'nestprint_workspace_db';
 const WORKSPACE_DB_VERSION = 3;
@@ -58,6 +60,7 @@ export interface PersistedWorkspaceData {
   assets: SerializedAssetMeta[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }
@@ -67,6 +70,7 @@ export interface RestoredWorkspaceState {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }
@@ -81,12 +85,14 @@ export interface SavedProjectSummary {
   sheetCount: number;
   usedLengthCm: number;
   rollLabel: string;
+  thumbnailDataUrl?: string;
 }
 
 interface SavedProjectRecord extends SavedProjectSummary {
   assets: SerializedAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
@@ -102,11 +108,13 @@ export interface RestoredProjectState {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
   spotConfig?: SpotWhiteConfig;
   exportSettings?: ExportSettings;
+  thumbnailDataUrl?: string;
 }
 
 interface NestPrintProjectFileV1 {
@@ -115,9 +123,11 @@ interface NestPrintProjectFileV1 {
   name: string;
   projectDate: string;
   savedAt: number;
+  thumbnailDataUrl?: string;
   assets: PortableSerializedAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
@@ -349,6 +359,7 @@ export async function saveWorkspaceState(params: {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }): Promise<void> {
@@ -389,6 +400,7 @@ export async function saveWorkspaceState(params: {
     assets: assetsMeta,
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
+    panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
   };
@@ -486,6 +498,7 @@ export async function loadSavedWorkspace(): Promise<RestoredWorkspaceState | nul
     lockedSheetIndices: Array.isArray(record.lockedSheetIndices)
       ? record.lockedSheetIndices
       : [],
+    panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
   };
@@ -515,6 +528,7 @@ export async function saveProjectToLibrary(params: {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   sheetCount: number;
@@ -537,6 +551,13 @@ export async function saveProjectToLibrary(params: {
 
   const serializedAssets = await serializeAssetsToBlobs(params.assets);
   const savedAt = Date.now();
+  const thumbnailDataUrl = generateProjectSheetThumbnail({
+    assets: params.assets,
+    placedItems: params.placedItems,
+    roll: params.roll,
+    sheetHeightCm: params.effectiveSheetLengthCm,
+    targetSheetIndex: params.activeSheetIndex,
+  });
 
   const summary: SavedProjectSummary = {
     id,
@@ -548,6 +569,7 @@ export async function saveProjectToLibrary(params: {
     sheetCount: Math.max(1, params.sheetCount || 1),
     usedLengthCm: Number((params.usedLengthCm || 0).toFixed(1)),
     rollLabel: `${params.roll.widthCm} × ${params.roll.lengthCm} cm`,
+    thumbnailDataUrl,
   };
 
   const record: SavedProjectRecord = {
@@ -555,6 +577,7 @@ export async function saveProjectToLibrary(params: {
     assets: serializedAssets,
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
+    panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
     roll: params.roll,
@@ -606,6 +629,7 @@ export async function listSavedProjects(): Promise<SavedProjectSummary[]> {
       rollLabel:
         r.rollLabel ||
         (r.roll ? `${r.roll.widthCm} × ${r.roll.lengthCm} cm` : '57 × 100 cm'),
+      thumbnailDataUrl: r.thumbnailDataUrl,
     }))
     .sort((a, b) => {
       if (a.projectDate !== b.projectDate) {
@@ -647,6 +671,7 @@ export async function loadProjectFromLibrary(id: string): Promise<RestoredProjec
     lockedSheetIndices: Array.isArray(record.lockedSheetIndices)
       ? record.lockedSheetIndices
       : [],
+    panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
     roll: record.roll,
@@ -677,6 +702,7 @@ export async function serializeProjectToFileContent(params: {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll: RollConfig;
@@ -709,15 +735,25 @@ export async function serializeProjectToFileContent(params: {
     })
   );
 
+  const thumbnailDataUrl = generateProjectSheetThumbnail({
+    assets: params.assets,
+    placedItems: params.placedItems,
+    roll: params.roll,
+    sheetHeightCm: params.effectiveSheetLengthCm,
+    targetSheetIndex: params.activeSheetIndex,
+  });
+
   const payload: NestPrintProjectFileV1 = {
     format: 'nestprint_project_v1',
     id: params.id,
     name: cleanName,
     projectDate: cleanDate,
     savedAt: Date.now(),
+    thumbnailDataUrl,
     assets: portableAssets,
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
+    panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
     roll: params.roll,
@@ -775,9 +811,11 @@ export async function serializeSavedProjectIdToFileContent(
     name: record.name,
     projectDate: normalizeDateKey(record.projectDate),
     savedAt: record.savedAt,
+    thumbnailDataUrl: record.thumbnailDataUrl,
     assets: portableAssets,
     placedItems: record.placedItems || [],
     lockedSheetIndices: record.lockedSheetIndices || [],
+    panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
     roll: record.roll,
@@ -791,11 +829,16 @@ export async function serializeSavedProjectIdToFileContent(
   };
 }
 
-export async function parseProjectFile(file: File): Promise<RestoredProjectState> {
-  const rawText = await file.text();
+export function validateProjectPayloadText(
+  rawText: string
+): Partial<NestPrintProjectFileV1> & {
+  format: 'nestprint_project_v1';
+  assets: PortableSerializedAsset[];
+} {
+  const cleaned = String(rawText || '').replace(/^\uFEFF/, '').trim();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(cleaned);
   } catch {
     throw new Error('File proyek rusak atau bukan format .nestprint yang valid.');
   }
@@ -805,10 +848,24 @@ export async function parseProjectFile(file: File): Promise<RestoredProjectState
     throw new Error('Format file proyek tidak dikenali oleh SofNest Studio.');
   }
 
+  return data as Partial<NestPrintProjectFileV1> & {
+    format: 'nestprint_project_v1';
+    assets: PortableSerializedAsset[];
+  };
+}
+
+export async function parseProjectContent(
+  rawText: string,
+  fallbackFilename = 'Proyek_Impor.nestprint'
+): Promise<RestoredProjectState> {
+  const data = validateProjectPayloadText(rawText);
+
   const restoredAssets: DesignAsset[] = await Promise.all(
     data.assets.map(async (pa) => {
       if (!pa || typeof pa.pngDataUrl !== 'string' || !pa.pngDataUrl.startsWith('data:image/')) {
-        throw new Error(`Gambar desain "${pa?.name || 'tanpa nama'}" di dalam file proyek tidak valid.`);
+        throw new Error(
+          `Gambar desain "${pa?.name || 'tanpa nama'}" di dalam file proyek tidak valid.`
+        );
       }
       // Decode via Blob URL cleanly, ensuring canvas bitmap matches original pixels
       const blob = dataUrlToBlob(pa.pngDataUrl);
@@ -834,7 +891,24 @@ export async function parseProjectFile(file: File): Promise<RestoredProjectState
     })
   );
 
-  const fallbackName = file.name.replace(/\.(nestprint|json)$/i, '') || 'Proyek Impor';
+  const fallbackName = fallbackFilename.replace(/\.(nestprint|json)$/i, '') || 'Proyek Impor';
+
+  const normalizedPlacedItems: PlacedItem[] = Array.isArray(data.placedItems)
+    ? data.placedItems
+        .filter((pi): pi is PlacedItem => Boolean(pi && typeof pi === 'object'))
+        .map((pi, idx) => {
+          const legacyRecord = pi as unknown as { id?: string; instanceId?: string };
+          return {
+            ...pi,
+            id:
+              typeof legacyRecord.id === 'string' && legacyRecord.id.trim()
+                ? legacyRecord.id
+                : typeof legacyRecord.instanceId === 'string' && legacyRecord.instanceId.trim()
+                  ? legacyRecord.instanceId
+                  : `item_restored_${idx}`,
+          };
+        })
+    : [];
 
   return {
     id:
@@ -844,14 +918,25 @@ export async function parseProjectFile(file: File): Promise<RestoredProjectState
     projectDate: normalizeDateKey(data.projectDate),
     savedAt: typeof data.savedAt === 'number' ? data.savedAt : Date.now(),
     assets: restoredAssets,
-    placedItems: Array.isArray(data.placedItems) ? data.placedItems : [],
+    placedItems: normalizedPlacedItems,
     lockedSheetIndices: Array.isArray(data.lockedSheetIndices)
       ? data.lockedSheetIndices
       : [],
+    panelRepeatCounts: normalizePanelRepeatCounts(data.panelRepeatCounts),
     effectiveSheetLengthCm: data.effectiveSheetLengthCm || 100,
     activeSheetIndex: data.activeSheetIndex || 0,
     roll: data.roll,
     spotConfig: data.spotConfig,
     exportSettings: data.exportSettings,
+    thumbnailDataUrl:
+      typeof data.thumbnailDataUrl === 'string' &&
+      data.thumbnailDataUrl.startsWith('data:image/')
+        ? data.thumbnailDataUrl
+        : undefined,
   };
+}
+
+export async function parseProjectFile(file: File): Promise<RestoredProjectState> {
+  const rawText = await file.text();
+  return parseProjectContent(rawText, file.name);
 }

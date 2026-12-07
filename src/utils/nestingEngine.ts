@@ -7,6 +7,11 @@ import type {
   SheetMetrics,
 } from '../types/dtf';
 import { getBottomReserveCm } from './colorBarLayout';
+import {
+  computeMasterRepeatAllocation,
+  getSheetRepeatCount,
+  normalizePanelRepeatCounts,
+} from './repeatPlanner';
 
 // ---------------------------------------------------------------------------
 // 1. Fast MaxRects Bin Packer (Kotak Presisi)
@@ -756,6 +761,7 @@ export interface NestingResult {
   placedItems: PlacedItem[];
   unplacedCount: number;
   effectiveSheetLengthCm: number;
+  panelRepeatCounts: Record<number, number>;
 }
 
 export interface IncrementalNestingResult extends NestingResult {
@@ -1066,6 +1072,398 @@ function isBetterOutcome(candidate: PassOutcome, current: PassOutcome): boolean 
   return candidate.totalUsedLengthCm < current.totalUsedLengthCm - 0.05;
 }
 
+function packSingleMasterSheet(
+  asset: DesignAsset,
+  maxNeeded: number,
+  roll: RollConfig,
+  usableW: number,
+  usableH: number,
+  variantCache: Map<string, ContourMask[]>
+): Array<{
+  xCm: number;
+  yCm: number;
+  widthCm: number;
+  heightCm: number;
+  rotationDeg: RotationDeg;
+}> {
+  const margin = Math.max(0, roll.marginCm);
+  const gap = Math.max(0, roll.gapCm);
+  const capLimit = Math.min(Math.max(0, maxNeeded), 500);
+  const placed: Array<{
+    xCm: number;
+    yCm: number;
+    widthCm: number;
+    heightCm: number;
+    rotationDeg: RotationDeg;
+  }> = [];
+
+  if (capLimit === 0) return placed;
+
+  if (roll.packingMode !== 'fast_box') {
+    let variants = variantCache.get(asset.id);
+    if (!variants) {
+      variants = getAssetContourVariants(asset, roll.allowRotation, roll.packingMode);
+      variantCache.set(asset.id, variants);
+    }
+    const bin = new ContourBin(usableW, usableH, gap);
+    const fitsAtAll = variants.some((v) => v.wCells <= bin.wCells && v.hCells <= bin.hCells);
+    if (!fitsAtAll) return placed;
+    for (let i = 0; i < capLimit; i++) {
+      const fit = bin.insertBest(variants);
+      if (!fit) break;
+      placed.push({
+        xCm: Number((margin + fit.xCells * CONTOUR_CELL_CM).toFixed(2)),
+        yCm: Number((margin + fit.yCells * CONTOUR_CELL_CM).toFixed(2)),
+        widthCm: fit.mask.widthCm,
+        heightCm: fit.mask.heightCm,
+        rotationDeg: fit.mask.deg,
+      });
+    }
+    return placed;
+  }
+
+  const bin = new MaxRectsBin(usableW + gap, usableH + gap);
+  const w = Math.max(0.5, asset.widthCm);
+  const h = Math.max(0.5, asset.heightCm);
+  const boxW = w + gap;
+  const boxH = h + gap;
+  const fitsWidth = boxW <= usableW + gap && boxH <= usableH + gap;
+  const fitsRotated = roll.allowRotation && boxH <= usableW + gap && boxW <= usableH + gap;
+  if (!fitsWidth && !fitsRotated) return placed;
+
+  for (let i = 0; i < capLimit; i++) {
+    const fit = bin.insert(boxW, boxH, roll.allowRotation);
+    if (!fit) break;
+    const placedW = fit.rotated ? h : w;
+    const placedH = fit.rotated ? w : h;
+    placed.push({
+      xCm: Number((margin + fit.x).toFixed(2)),
+      yCm: Number((margin + fit.y).toFixed(2)),
+      widthCm: Number(placedW.toFixed(2)),
+      heightCm: Number(placedH.toFixed(2)),
+      rotationDeg: fit.rotated ? 90 : 0,
+    });
+  }
+  return placed;
+}
+
+function packMixedAssetsQueue(
+  mixedAssetsWithQty: Array<{ asset: DesignAsset; qty: number }>,
+  roll: RollConfig,
+  blockedSheetSet: Set<number>,
+  usableW: number,
+  maxFixedUsableH: number,
+  uidPrefix: string,
+  includeColorBar: boolean,
+  variantCache: Map<string, ContourMask[]>
+): { placedItems: PlacedItem[]; unplacedCount: number } {
+  const margin = Math.max(0, roll.marginCm);
+  const gap = Math.max(0, roll.gapCm);
+
+  if (mixedAssetsWithQty.length === 0) {
+    return { placedItems: [], unplacedCount: 0 };
+  }
+
+  if (roll.packingMode !== 'fast_box') {
+    const queue: QueueItem[] = [];
+    for (const entry of mixedAssetsWithQty) {
+      let variants = variantCache.get(entry.asset.id);
+      if (!variants) {
+        variants = getAssetContourVariants(entry.asset, roll.allowRotation, roll.packingMode);
+        variantCache.set(entry.asset.id, variants);
+      }
+      const baseVariant = variants[0];
+      const fillRatio = baseVariant ? baseVariant.fillRatio : 1;
+      const w = Math.max(0.5, entry.asset.widthCm);
+      const h = Math.max(0.5, entry.asset.heightCm);
+      const inkAreaCm2 = w * h * fillRatio;
+      for (let i = 0; i < entry.qty; i++) {
+        queue.push({ asset: entry.asset, w, h, inkAreaCm2, fillRatio });
+      }
+    }
+    if (queue.length === 0) return { placedItems: [], unplacedCount: 0 };
+
+    const sorters: Array<(a: QueueItem, b: QueueItem) => number> = [
+      (a, b) => {
+        const scoreA = a.w * a.h * (1.35 - a.fillRatio * 0.35);
+        const scoreB = b.w * b.h * (1.35 - b.fillRatio * 0.35);
+        if (Math.abs(scoreB - scoreA) > 0.25) return scoreB - scoreA;
+        return a.asset.id.localeCompare(b.asset.id);
+      },
+      (a, b) => {
+        const diff = b.inkAreaCm2 - a.inkAreaCm2;
+        if (Math.abs(diff) > 0.2) return diff;
+        return Math.max(b.w, b.h) - Math.max(a.w, a.h);
+      },
+    ];
+    const distinctCount = new Set(queue.map((q) => q.asset.id)).size;
+    const maxPasses = queue.length <= 1 || distinctCount <= 1 ? 1 : 2;
+    let best: PassOutcome | null = null;
+    for (let p = 0; p < maxPasses; p++) {
+      const ordered = [...queue].sort(sorters[p]);
+      const outcome = runContourPackingPass(
+        ordered,
+        variantCache,
+        roll,
+        [],
+        blockedSheetSet,
+        usableW,
+        maxFixedUsableH,
+        `${uidPrefix}_mx${p}`,
+        includeColorBar
+      );
+      if (!best || isBetterOutcome(outcome, best)) {
+        best = outcome;
+      }
+    }
+    return {
+      placedItems: best ? best.placedItems : [],
+      unplacedCount: best ? best.unplacedCount : 0,
+    };
+  }
+
+  // Fast box mixed packing
+  const fastQueue: Array<{ asset: DesignAsset; w: number; h: number }> = [];
+  for (const entry of mixedAssetsWithQty) {
+    for (let i = 0; i < entry.qty; i++) {
+      fastQueue.push({
+        asset: entry.asset,
+        w: Math.max(0.5, entry.asset.widthCm),
+        h: Math.max(0.5, entry.asset.heightCm),
+      });
+    }
+  }
+  fastQueue.sort((a, b) => b.w * b.h - a.w * a.h || Math.max(b.w, b.h) - Math.max(a.w, a.h));
+
+  const maxUsableW = usableW + gap;
+  const maxBoxFixedH = maxFixedUsableH + gap;
+  const openSheetSet = new Set<number>();
+  const firstSheetIdx = getNextUnlockedSheetIndex(0, blockedSheetSet, openSheetSet);
+  openSheetSet.add(firstSheetIdx);
+  const bins: Array<{ sheetIndex: number; bin: MaxRectsBin }> = [
+    { sheetIndex: firstSheetIdx, bin: new MaxRectsBin(maxUsableW, maxBoxFixedH) },
+  ];
+  const placedItems: PlacedItem[] = [];
+  let unplacedCount = 0;
+
+  for (let i = 0; i < fastQueue.length; i++) {
+    const q = fastQueue[i];
+    const boxW = q.w + gap;
+    const boxH = q.h + gap;
+    const fitsWidth = boxW <= maxUsableW && boxH <= maxBoxFixedH;
+    const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxBoxFixedH;
+    if (!fitsWidth && !fitsRotated) {
+      unplacedCount++;
+      continue;
+    }
+
+    let placed = false;
+    for (const entry of bins) {
+      const fit = entry.bin.insert(boxW, boxH, roll.allowRotation);
+      if (fit) {
+        const placedW = fit.rotated ? q.h : q.w;
+        const placedH = fit.rotated ? q.w : q.h;
+        placedItems.push({
+          id: `${uidPrefix}_mx_${i}_${q.asset.id}`,
+          assetId: q.asset.id,
+          sheetIndex: entry.sheetIndex,
+          xCm: Number((margin + fit.x).toFixed(2)),
+          yCm: Number((margin + fit.y).toFixed(2)),
+          widthCm: Number(placedW.toFixed(2)),
+          heightCm: Number(placedH.toFixed(2)),
+          rotationDeg: fit.rotated ? 90 : 0,
+        });
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      const nextSheetIdx = getNextUnlockedSheetIndex(
+        bins[bins.length - 1].sheetIndex + 1,
+        blockedSheetSet,
+        openSheetSet
+      );
+      openSheetSet.add(nextSheetIdx);
+      const newBin = new MaxRectsBin(maxUsableW, maxBoxFixedH);
+      const fit = newBin.insert(boxW, boxH, roll.allowRotation);
+      if (fit) {
+        bins.push({ sheetIndex: nextSheetIdx, bin: newBin });
+        const placedW = fit.rotated ? q.h : q.w;
+        const placedH = fit.rotated ? q.w : q.h;
+        placedItems.push({
+          id: `${uidPrefix}_mx_${i}_${q.asset.id}`,
+          assetId: q.asset.id,
+          sheetIndex: nextSheetIdx,
+          xCm: Number((margin + fit.x).toFixed(2)),
+          yCm: Number((margin + fit.y).toFixed(2)),
+          widthCm: Number(placedW.toFixed(2)),
+          heightCm: Number(placedH.toFixed(2)),
+          rotationDeg: fit.rotated ? 90 : 0,
+        });
+      } else {
+        unplacedCount++;
+      }
+    }
+  }
+
+  return { placedItems, unplacedCount };
+}
+
+function tryBuildRepeatCompressedNesting(params: {
+  assets: DesignAsset[];
+  neededByAsset: Map<string, number>;
+  roll: RollConfig;
+  lockedItems: PlacedItem[];
+  lockedSet: Set<number>;
+  lockedRepeatCounts: Record<number, number>;
+  usableW: number;
+  maxFixedUsableH: number;
+  uidPrefix: string;
+  includeColorBar: boolean;
+}): NestingResult | null {
+  const {
+    assets,
+    neededByAsset,
+    roll,
+    lockedItems,
+    lockedSet,
+    lockedRepeatCounts,
+    usableW,
+    maxFixedUsableH,
+    uidPrefix,
+    includeColorBar,
+  } = params;
+
+  if (roll.compactRepeatMode === false || roll.autoExtendLength) {
+    return null;
+  }
+
+  const variantCache = new Map<string, ContourMask[]>();
+  const masterCandidates: Array<{
+    asset: DesignAsset;
+    needed: number;
+    template: ReturnType<typeof packSingleMasterSheet>;
+    rawRepeats: number;
+    remainder: number;
+  }> = [];
+  const nonMasterItems: Array<{ asset: DesignAsset; qty: number }> = [];
+
+  for (const asset of assets) {
+    const needed = neededByAsset.get(asset.id) || 0;
+    if (needed <= 0) continue;
+
+    if (needed >= 2) {
+      const template = packSingleMasterSheet(
+        asset,
+        needed,
+        roll,
+        usableW,
+        maxFixedUsableH,
+        variantCache
+      );
+      const cap = template.length;
+      if (cap >= 1 && Math.floor(needed / cap) >= 2) {
+        const rawRepeats = Math.floor(needed / cap);
+        masterCandidates.push({
+          asset,
+          needed,
+          template,
+          rawRepeats,
+          remainder: needed - rawRepeats * cap,
+        });
+        continue;
+      }
+    }
+
+    nonMasterItems.push({ asset, qty: needed });
+  }
+
+  if (masterCandidates.length === 0) {
+    return null;
+  }
+
+  // Sort largest repeat jobs first so Panel 1 is the primary high-repeat master
+  masterCandidates.sort(
+    (a, b) => b.rawRepeats - a.rawRepeats || b.needed - a.needed
+  );
+
+  const hasNonMasterItems = nonMasterItems.length > 0;
+  const anyMasterAlreadyHasRemainder = masterCandidates.some((m) => m.remainder > 0);
+  let stoleOneRepeatForMixed = false;
+
+  const combinedBlockedSet = new Set<number>(lockedSet);
+  const repeatCounts: Record<number, number> = { ...lockedRepeatCounts };
+  const masterPlaced: PlacedItem[] = [];
+  const mixedEntries: Array<{ asset: DesignAsset; qty: number }> = [...nonMasterItems];
+
+  for (const cand of masterCandidates) {
+    const shouldYieldOne =
+      hasNonMasterItems &&
+      !anyMasterAlreadyHasRemainder &&
+      !stoleOneRepeatForMixed &&
+      cand.remainder === 0;
+
+    const alloc = computeMasterRepeatAllocation({
+      capacityPerSheet: cand.template.length,
+      neededQty: cand.needed,
+      hasOtherItems: shouldYieldOne,
+    });
+
+    if (shouldYieldOne && alloc.masterRepeats < cand.rawRepeats) {
+      stoleOneRepeatForMixed = true;
+    }
+
+    if (alloc.masterRepeats >= 1) {
+      const sheetIdx = getNextUnlockedSheetIndex(0, combinedBlockedSet);
+      combinedBlockedSet.add(sheetIdx);
+      if (alloc.masterRepeats > 1) {
+        repeatCounts[sheetIdx] = alloc.masterRepeats;
+      }
+      cand.template.forEach((slot, slotIdx) => {
+        masterPlaced.push({
+          id: `${uidPrefix}_rep_${sheetIdx}_${slotIdx}_${cand.asset.id}`,
+          assetId: cand.asset.id,
+          sheetIndex: sheetIdx,
+          xCm: slot.xCm,
+          yCm: slot.yCm,
+          widthCm: slot.widthCm,
+          heightCm: slot.heightCm,
+          rotationDeg: slot.rotationDeg,
+        });
+      });
+    }
+
+    if (alloc.mixedQty > 0) {
+      mixedEntries.push({ asset: cand.asset, qty: alloc.mixedQty });
+    }
+  }
+
+  const mixedResult = packMixedAssetsQueue(
+    mixedEntries,
+    roll,
+    combinedBlockedSet,
+    usableW,
+    maxFixedUsableH,
+    uidPrefix,
+    includeColorBar,
+    variantCache
+  );
+
+  const allPlaced = [...lockedItems, ...masterPlaced, ...mixedResult.placedItems];
+  const firstSheet = getNextUnlockedSheetIndex(0, lockedSet);
+  const effectiveSheetLengthCm = roll.fitToObjects
+    ? getPanelHeightCm(allPlaced, firstSheet, roll, roll.lengthCm, includeColorBar)
+    : roll.lengthCm;
+
+  return {
+    placedItems: allPlaced,
+    unplacedCount: mixedResult.unplacedCount,
+    effectiveSheetLengthCm,
+    panelRepeatCounts: normalizePanelRepeatCounts(repeatCounts),
+  };
+}
+
 /**
  * Full re-pack of all UNLOCKED panels while keeping every item on locked panels frozen.
  */
@@ -1074,14 +1472,21 @@ export function runAutoNesting(
   roll: RollConfig,
   existingPlaced: PlacedItem[] = [],
   lockedSheetIndices: number[] = [],
-  includeColorBar: boolean = false
+  includeColorBar: boolean = false,
+  existingRepeatCounts: Record<number, number> = {}
 ): NestingResult {
   const lockedSet = new Set(lockedSheetIndices);
   const lockedItems = existingPlaced.filter((it) => lockedSet.has(it.sheetIndex));
+  const lockedRepeatCounts: Record<number, number> = {};
+  for (const s of lockedSet) {
+    const rep = getSheetRepeatCount(existingRepeatCounts, s);
+    if (rep > 1) lockedRepeatCounts[s] = rep;
+  }
 
   const lockedCountByAsset = new Map<string, number>();
   for (const it of lockedItems) {
-    lockedCountByAsset.set(it.assetId, (lockedCountByAsset.get(it.assetId) || 0) + 1);
+    const rep = getSheetRepeatCount(existingRepeatCounts, it.sheetIndex);
+    lockedCountByAsset.set(it.assetId, (lockedCountByAsset.get(it.assetId) || 0) + rep);
   }
 
   const margin = Math.max(0, roll.marginCm);
@@ -1095,10 +1500,33 @@ export function runAutoNesting(
       placedItems: lockedItems,
       unplacedCount: 0,
       effectiveSheetLengthCm: roll.lengthCm,
+      panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
 
   const uidPrefix = `item_${Date.now().toString(36)}`;
+
+  const neededByAsset = new Map<string, number>();
+  for (const asset of assets) {
+    const lockedCount = lockedCountByAsset.get(asset.id) || 0;
+    neededByAsset.set(asset.id, Math.max(0, Math.round(asset.quantity) - lockedCount));
+  }
+
+  const repeatCompressed = tryBuildRepeatCompressedNesting({
+    assets,
+    neededByAsset,
+    roll,
+    lockedItems,
+    lockedSet,
+    lockedRepeatCounts,
+    usableW,
+    maxFixedUsableH,
+    uidPrefix,
+    includeColorBar,
+  });
+  if (repeatCompressed) {
+    return repeatCompressed;
+  }
 
   // Use True-Shape Bitset Contour / ProNest Packing when packingMode !== 'fast_box'
   if (roll.packingMode !== 'fast_box') {
@@ -1131,6 +1559,7 @@ export function runAutoNesting(
         placedItems: lockedItems,
         unplacedCount: 0,
         effectiveSheetLengthCm: roll.lengthCm,
+        panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
       };
     }
 
@@ -1164,7 +1593,13 @@ export function runAutoNesting(
     ];
 
     let bestOutcome: PassOutcome | null = null;
-    const maxPasses = queue.length <= 1 ? 1 : queue.length <= 160 ? sorters.length : 2;
+    const distinctAssets = new Set(queue.map((q) => q.asset.id)).size;
+    const maxPasses =
+      queue.length <= 1 || distinctAssets <= 1
+        ? 1
+        : queue.length <= 160
+          ? sorters.length
+          : 2;
 
     for (let p = 0; p < maxPasses; p++) {
       if (p > 0) {
@@ -1192,6 +1627,7 @@ export function runAutoNesting(
       placedItems: bestOutcome!.placedItems,
       unplacedCount: bestOutcome!.unplacedCount,
       effectiveSheetLengthCm: bestOutcome!.effectiveSheetLengthCm,
+      panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
 
@@ -1220,6 +1656,7 @@ export function runAutoNesting(
       placedItems: lockedItems,
       unplacedCount: 0,
       effectiveSheetLengthCm: roll.lengthCm,
+      panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
 
@@ -1313,6 +1750,7 @@ export function runAutoNesting(
       placedItems,
       unplacedCount,
       effectiveSheetLengthCm: Math.max(roll.lengthCm, Math.ceil(overallMaxBottom)),
+      panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
 
@@ -1393,6 +1831,7 @@ export function runAutoNesting(
     effectiveSheetLengthCm: roll.fitToObjects
       ? getPanelHeightCm(placedItems, firstSheetIdx, roll, roll.lengthCm, includeColorBar)
       : roll.lengthCm,
+    panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
   };
 }
 
@@ -1407,12 +1846,19 @@ export function reconcileIncrementalNesting(
   existingPlaced: PlacedItem[],
   lockedSheetIndices: number[],
   roll: RollConfig,
-  includeColorBar: boolean = false
+  includeColorBar: boolean = false,
+  existingRepeatCounts: Record<number, number> = {}
 ): IncrementalNestingResult {
   const lockedSet = new Set(lockedSheetIndices);
   const assetMap = new Map(assets.map((a) => [a.id, a]));
 
   const lockedItems = existingPlaced.filter((it) => lockedSet.has(it.sheetIndex));
+  const lockedRepeatCounts: Record<number, number> = {};
+  for (const s of lockedSet) {
+    const rep = getSheetRepeatCount(existingRepeatCounts, s);
+    if (rep > 1) lockedRepeatCounts[s] = rep;
+  }
+
   const isAutoExtend = Boolean(roll.autoExtendLength);
   const sheetHeightLimit = isAutoExtend ? 500 : roll.lengthCm;
 
@@ -1428,7 +1874,91 @@ export function reconcileIncrementalNesting(
 
   const lockedCountByAsset = new Map<string, number>();
   for (const it of lockedItems) {
-    lockedCountByAsset.set(it.assetId, (lockedCountByAsset.get(it.assetId) || 0) + 1);
+    const rep = getSheetRepeatCount(existingRepeatCounts, it.sheetIndex);
+    lockedCountByAsset.set(it.assetId, (lockedCountByAsset.get(it.assetId) || 0) + rep);
+  }
+
+  const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
+  const gap = Math.max(0, roll.gapCm);
+  const usableW = Math.max(0.5, roll.widthCm - margin * 2);
+  const usableH = Math.max(0.25, (isAutoExtend ? 500 : roll.lengthCm) - margin - bottomReserve);
+
+  const hasUnlockedRepeats = openCandidates.some(
+    (it) => getSheetRepeatCount(existingRepeatCounts, it.sheetIndex) > 1
+  );
+
+  if (roll.compactRepeatMode !== false && !isAutoExtend) {
+    const neededByAsset = new Map<string, number>();
+    let shouldCheckRepeatMode = hasUnlockedRepeats;
+    for (const asset of assets) {
+      const targetQty = Math.max(0, Math.round(asset.quantity));
+      const lockedQty = lockedCountByAsset.get(asset.id) || 0;
+      const needed = Math.max(0, targetQty - lockedQty);
+      neededByAsset.set(asset.id, needed);
+      if (
+        !shouldCheckRepeatMode &&
+        needed >= 2 &&
+        (needed * Math.max(0.25, asset.widthCm * asset.heightCm) >= usableW * usableH * 0.25 ||
+          needed >= 8)
+      ) {
+        shouldCheckRepeatMode = true;
+      }
+    }
+
+    if (shouldCheckRepeatMode) {
+      const repeatResult = tryBuildRepeatCompressedNesting({
+        assets,
+        neededByAsset,
+        roll,
+        lockedItems,
+        lockedSet,
+        lockedRepeatCounts,
+        usableW,
+        maxFixedUsableH: usableH,
+        uidPrefix: `inc_${Date.now().toString(36)}`,
+        includeColorBar,
+      });
+
+      if (repeatResult) {
+        const landedSheets = Array.from(
+          new Set(
+            repeatResult.placedItems
+              .filter((it) => !lockedSet.has(it.sheetIndex))
+              .map((it) => it.sheetIndex)
+          )
+        ).sort((a, b) => a - b);
+        return {
+          ...repeatResult,
+          addedCount: repeatResult.placedItems.length - lockedItems.length,
+          landedSheetIndices: landedSheets,
+        };
+      }
+
+      // Previously had unlocked repeat sheets, now dropped below 2 repeats: do a clean re-pack
+      if (hasUnlockedRepeats) {
+        const fallback = runAutoNesting(
+          assets,
+          roll,
+          lockedItems,
+          lockedSheetIndices,
+          includeColorBar,
+          lockedRepeatCounts
+        );
+        const landedSheets = Array.from(
+          new Set(
+            fallback.placedItems
+              .filter((it) => !lockedSet.has(it.sheetIndex))
+              .map((it) => it.sheetIndex)
+          )
+        ).sort((a, b) => a - b);
+        return {
+          ...fallback,
+          addedCount: fallback.placedItems.length - lockedItems.length,
+          landedSheetIndices: landedSheets,
+        };
+      }
+    }
   }
 
   const openByAsset = new Map<string, PlacedItem[]>();
@@ -1464,9 +1994,6 @@ export function reconcileIncrementalNesting(
 
   const basePlaced = [...lockedItems, ...keptOpenItems];
 
-  const margin = Math.max(0, roll.marginCm);
-  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
-
   const computeEffectiveLen = (items: PlacedItem[]): number => {
     if (!roll.fitToObjects && !roll.autoExtendLength) return roll.lengthCm;
     if (roll.fitToObjects) {
@@ -1489,6 +2016,7 @@ export function reconcileIncrementalNesting(
       effectiveSheetLengthCm: computeEffectiveLen(basePlaced),
       addedCount: 0,
       landedSheetIndices: [],
+      panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
 
@@ -1497,10 +2025,6 @@ export function reconcileIncrementalNesting(
     if (Math.abs(areaDiff) > 0.1) return areaDiff;
     return Math.max(b.w, b.h) - Math.max(a.w, a.h);
   });
-
-  const gap = Math.max(0, roll.gapCm);
-  const usableW = Math.max(0.5, roll.widthCm - margin * 2);
-  const usableH = Math.max(0.25, (isAutoExtend ? 500 : roll.lengthCm) - margin - bottomReserve);
 
   const openSheetIndices = Array.from(
     new Set(keptOpenItems.map((it) => it.sheetIndex))
@@ -1692,6 +2216,7 @@ export function reconcileIncrementalNesting(
     effectiveSheetLengthCm: computeEffectiveLen(allPlaced),
     addedCount: newlyPlaced.length,
     landedSheetIndices: Array.from(landedSet).sort((a, b) => a - b),
+    panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
   };
 }
 
@@ -1815,7 +2340,8 @@ export function calculateSheetMetrics(
   effectiveSheetLengthCm: number,
   activeSheetIndex: number,
   lockedSheetIndices: number[] = [],
-  includeColorBar: boolean = false
+  includeColorBar: boolean = false,
+  panelRepeatCounts: Record<number, number> = {}
 ): SheetMetrics {
   const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
   const requestedCount = assets.reduce(
@@ -1838,18 +2364,32 @@ export function calculateSheetMetrics(
   let totalDesignAreaCm2 = 0;
   let totalUsedLengthCm = 0;
   let totalFittedFilmAreaCm2 = 0;
+  let totalPlacedPieces = 0;
+  let totalPrintSheets = 0;
 
   for (let s = 0; s < sheetCount; s++) {
     const items = placedItems.filter((it) => it.sheetIndex === s);
+    const rep = getSheetRepeatCount(panelRepeatCounts, s);
+    if (items.length > 0 || lockedSheetIndices.includes(s)) {
+      totalPrintSheets += rep;
+    }
     let sheetBottom = 0;
+    let sheetArea = 0;
     for (const it of items) {
-      totalDesignAreaCm2 += it.widthCm * it.heightCm;
+      sheetArea += it.widthCm * it.heightCm;
       sheetBottom = Math.max(sheetBottom, it.yCm + it.heightCm + bottomReserve);
     }
-    totalUsedLengthCm += sheetBottom;
+    totalPlacedPieces += items.length * rep;
+    totalDesignAreaCm2 += sheetArea * rep;
+    totalUsedLengthCm += sheetBottom * rep;
     totalFittedFilmAreaCm2 +=
       roll.widthCm *
-      getPanelHeightCm(placedItems, s, roll, effectiveSheetLengthCm, includeColorBar);
+      getPanelHeightCm(placedItems, s, roll, effectiveSheetLengthCm, includeColorBar) *
+      rep;
+  }
+
+  if (totalPrintSheets === 0) {
+    totalPrintSheets = 1;
   }
 
   const sheetH = getPanelHeightCm(
@@ -1863,6 +2403,7 @@ export function calculateSheetMetrics(
     activeItems.length === 0
       ? 0
       : Math.max(0.5, Number((Math.ceil(activeMaxBottom * 10) / 10).toFixed(1)));
+  const activeRep = getSheetRepeatCount(panelRepeatCounts, activeSheetIndex);
   const totalFilmAreaCm2 =
     placedItems.length === 0
       ? roll.widthCm * sheetH
@@ -1871,7 +2412,7 @@ export function calculateSheetMetrics(
         : roll.widthCm *
           Math.max(
             totalUsedLengthCm,
-            sheetCount > 1 ? sheetCount * sheetH : activeMaxBottom
+            totalPrintSheets > 1 ? totalPrintSheets * sheetH : activeMaxBottom * activeRep
           );
 
   const efficiencyBaseArea =
@@ -1892,6 +2433,7 @@ export function calculateSheetMetrics(
 
   return {
     sheetCount,
+    totalPrintSheets,
     activeSheetHeightCm: sheetH,
     activeUsedLengthCm,
     totalUsedRollLengthCm: Number(totalUsedLengthCm.toFixed(1)),
@@ -1900,7 +2442,7 @@ export function calculateSheetMetrics(
     efficiencyPercent: Number(efficiencyPercent.toFixed(1)),
     wastePercent: Number(wastePercent.toFixed(1)),
     estimatedCostIdr,
-    placedCount: placedItems.length,
+    placedCount: totalPlacedPieces,
     requestedCount,
   };
 }

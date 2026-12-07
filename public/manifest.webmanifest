@@ -27,5 +27,13 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "application/x-nestprint-project": [".nestprint"]
+      }
+    }
   ]
 }

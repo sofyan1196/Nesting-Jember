@@ -274,7 +274,7 @@ export function splitCanvasIntoIslands(
  * can read every single design directly from the saved .AI / .PDF file.
  */
 export function generateIllustratorPasteboardJsx(): string {
-  return `// SofNest Studio — Pemindah Objek Luar Artboard ke Artboard Otomatis
+  return `// SofNest Studio — Pemindah Objek Luar Artboard ke Artboard Otomatis (Pas Objek · 0 Margin)
 // Cara pakai di Adobe Illustrator: File > Scripts > Other Script... pilih file .jsx ini.
 #target illustrator
 
@@ -290,6 +290,27 @@ export function generateIllustratorPasteboardJsx(): string {
   function rectsIntersect(a, b) {
     // Illustrator coordinates: [left, top, right, bottom] (top > bottom)
     return !(b[0] > a[2] || b[2] < a[0] || b[1] < a[3] || b[3] > a[1]);
+  }
+
+  function findClipPathBounds(groupItem) {
+    for (var i = 0; i < groupItem.pageItems.length; i++) {
+      var child = groupItem.pageItems[i];
+      if ((child.typename === "PathItem" || child.typename === "CompoundPathItem") && child.clipping) {
+        return child.geometricBounds;
+      }
+      if (child.typename === "PathItem" && i === 0 && groupItem.clipped) {
+        return child.geometricBounds;
+      }
+    }
+    return null;
+  }
+
+  function getExactBounds(item) {
+    if (item.typename === "GroupItem" && item.clipped) {
+      var clipBounds = findClipPathBounds(item);
+      if (clipBounds) return clipBounds;
+    }
+    return item.visibleBounds || item.geometricBounds;
   }
 
   function isInsideAnyArtboard(bounds) {
@@ -308,9 +329,9 @@ export function generateIllustratorPasteboardJsx(): string {
     for (var p = 0; p < layer.pageItems.length; p++) {
       var item = layer.pageItems[p];
       if (item.hidden || item.locked || item.guides) continue;
-      var vb = item.visibleBounds;
+      var vb = getExactBounds(item);
       if (!isInsideAnyArtboard(vb)) {
-        outsideItems.push(item);
+        outsideItems.push({ item: item, bounds: vb });
       }
     }
     for (var s = 0; s < layer.layers.length; s++) {
@@ -327,7 +348,7 @@ export function generateIllustratorPasteboardJsx(): string {
     return;
   }
 
-  var marginPt = 5.67; // ~2 mm
+  var marginPt = 0; // Pas tepat di tepi objek tanpa margin tambahan
   var added = 0;
   var maxArtboards = 100;
 
@@ -336,20 +357,21 @@ export function generateIllustratorPasteboardJsx(): string {
       alert("Batas maksimal 100 Artboard di Illustrator tercapai. Sebagian objek tidak bisa dibuatkan artboard baru.");
       break;
     }
-    var b = outsideItems[k].visibleBounds;
+    var entry = outsideItems[k];
+    var b = entry.bounds;
     var w = b[2] - b[0];
     var h = b[1] - b[3];
     if (w < 2 || h < 2) continue;
 
     var newRect = [b[0] - marginPt, b[1] + marginPt, b[2] + marginPt, b[3] - marginPt];
     var ab = doc.artboards.add(newRect);
-    ab.name = (outsideItems[k].name && outsideItems[k].name.length > 0)
-      ? outsideItems[k].name
+    ab.name = (entry.item.name && entry.item.name.length > 0)
+      ? entry.item.name
       : ("Desain_" + (doc.artboards.length));
     added++;
   }
 
-  alert("Selesai! " + added + " objek di luar artboard berhasil dibuatkan Artboard baru.\\n\\nSekarang klik File > Save (pastikan 'Create PDF Compatible File' dicentang), lalu buka kembali file .AI tersebut di SofNest Studio.");
+  alert("Selesai! " + added + " objek di luar artboard berhasil dibuatkan Artboard baru (pas ukuran objek tanpa margin).\\n\\nSekarang klik File > Save (pastikan 'Create PDF Compatible File' dicentang), lalu buka kembali file .AI tersebut di SofNest Studio.");
 })();
 `;
 }

@@ -72,6 +72,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setIsDraggingOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       onFilesSelected(e.dataTransfer.files);
@@ -166,7 +167,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
             ref={inputRef}
             type="file"
             multiple
-            accept=".ai,.psd,.pdf,.png,.svg,.jpg,.jpeg,.webp"
+            accept=".ai,.psd,.pdf,.png,.svg,.jpg,.jpeg,.webp,.nestprint"
             className="hidden"
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
@@ -364,14 +365,14 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                     <input
                       type="number"
                       min="0"
-                      max="500"
+                      max="5000"
                       value={asset.quantity}
                       onChange={(e) =>
                         onUpdateAsset(asset.id, {
-                          quantity: Math.max(0, parseInt(e.target.value || '0', 10)),
+                          quantity: Math.max(0, Math.min(5000, parseInt(e.target.value || '0', 10))),
                         })
                       }
-                      className="w-8 text-center font-mono-num text-xs bg-transparent text-slate-100 focus:outline-none"
+                      className="w-11 text-center font-mono-num text-xs bg-transparent text-slate-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     />
                     <button
                       type="button"

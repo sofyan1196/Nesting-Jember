@@ -346,6 +346,23 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             />
           </label>
 
+          {!roll.autoExtendLength && (
+            <label className="flex items-start justify-between gap-2 cursor-pointer text-xs text-slate-300 pt-1 border-t border-[#2C3036]">
+              <div>
+                <span className="block">Hemat Panel (Gabung Panel Sama → Cetak ×)</span>
+                <span className="block text-[10px] text-slate-400">
+                  Objek jumlah banyak diringkas menjadi 1 panel master + keterangan cetak N×
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={roll.compactRepeatMode !== false}
+                onChange={(e) => onUpdateRoll({ compactRepeatMode: e.target.checked })}
+                className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
+              />
+            </label>
+          )}
+
           {onToggleColorBar && (
             <label className="flex items-start justify-between gap-2 cursor-pointer text-xs text-slate-300 pt-1 border-t border-[#2C3036]">
               <div>
@@ -517,7 +534,11 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
           <div className="flex items-center justify-between">
             <dt className="text-slate-400">Desain Tersusun</dt>
             <dd className="font-mono-num text-slate-100">
-              {metrics.placedCount} / {metrics.requestedCount} pcs ({metrics.sheetCount} panel)
+              {metrics.placedCount} / {metrics.requestedCount} pcs ({metrics.sheetCount} panel
+              {(metrics.totalPrintSheets ?? metrics.sheetCount) > metrics.sheetCount
+                ? ` · ${metrics.totalPrintSheets}× cetak`
+                : ''}
+              )
             </dd>
           </div>
           <div className="flex items-center justify-between">

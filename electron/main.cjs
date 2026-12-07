@@ -1,9 +1,73 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { extractProjectFilePathFromArgv } = require('./projectFileArgs.cjs');
+const { createDesktopUpdaterController } = require('./updater.cjs');
 
 let mainWindow = null;
+let pendingOpenProjectFilePath = null;
+let rendererReadyForFileEvents = false;
 const authorizedDirs = new Set();
+const activeWriteStreams = new Map();
+let updaterController = null;
+
+function isExistingFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function readProjectFilePayload(filePath) {
+  const content = await fs.promises.readFile(filePath, 'utf8');
+  return {
+    name: path.basename(filePath),
+    filePath,
+    content,
+  };
+}
+
+function deliverOrQueueProjectFile(filePath) {
+  if (!filePath || !isExistingFile(filePath)) return;
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForFileEvents) {
+    readProjectFilePayload(filePath)
+      .then((payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('nestprint:open-project-file', payload);
+        }
+      })
+      .catch(() => {
+        // Ignore unreadable file errors
+      });
+  } else {
+    pendingOpenProjectFilePath = filePath;
+  }
+}
+
+pendingOpenProjectFilePath = extractProjectFilePathFromArgv(process.argv, isExistingFile);
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine) => {
+    const targetFile = extractProjectFilePathFromArgv(commandLine, isExistingFile);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+    if (targetFile) {
+      deliverOrQueueProjectFile(targetFile);
+    }
+  });
+}
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  deliverOrQueueProjectFile(filePath);
+});
 
 function getAuthStorePath() {
   return path.join(app.getPath('userData'), 'authorized-hotfolders.json');
@@ -92,7 +156,30 @@ function createWindow() {
   const menuTemplate = [
     {
       label: 'File',
-      submenu: [{ role: 'reload', label: 'Muat Ulang' }, { role: 'quit', label: 'Keluar' }],
+      submenu: [
+        {
+          label: 'Buka File Proyek (.nestprint)...',
+          accelerator: 'CmdOrCtrl+Shift+O',
+          click: async () => {
+            if (!mainWindow || mainWindow.isDestroyed()) return;
+            const res = await dialog.showOpenDialog(mainWindow, {
+              title: 'Buka File Proyek SofNest Studio (.nestprint)',
+              buttonLabel: 'Buka Proyek',
+              properties: ['openFile'],
+              filters: [
+                { name: 'Proyek SofNest Studio', extensions: ['nestprint'] },
+                { name: 'JSON', extensions: ['json'] },
+              ],
+            });
+            if (!res.canceled && res.filePaths && res.filePaths[0]) {
+              deliverOrQueueProjectFile(res.filePaths[0]);
+            }
+          },
+        },
+        { type: 'separator' },
+        { role: 'reload', label: 'Muat Ulang' },
+        { role: 'quit', label: 'Keluar' },
+      ],
     },
     {
       label: 'Edit',
@@ -131,6 +218,17 @@ function createWindow() {
         },
         { type: 'separator' },
         {
+          label: 'Cek Pembaruan Aplikasi...',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('nestprint:open-about');
+            }
+            if (updaterController) {
+              updaterController.checkForUpdates().catch(() => {});
+            }
+          },
+        },
+        {
           label: 'Tentang SofNest Studio',
           click: () => {
             if (mainWindow && !mainWindow.isDestroyed()) {
@@ -159,6 +257,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    rendererReadyForFileEvents = false;
   });
 }
 
@@ -214,6 +313,57 @@ ipcMain.handle('nestprint:write-file', async (_event, payload) => {
     : Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes);
   await fs.promises.writeFile(targetPath, buffer);
   return { ok: true, filePath: targetPath };
+});
+
+ipcMain.handle('nestprint:open-write-stream', async (_event, payload) => {
+  const { dirPath, filename } = payload || {};
+  const targetPath = resolveSafeTargetPath(dirPath, filename);
+  const streamId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random()}`;
+  const stream = fs.createWriteStream(targetPath);
+  await new Promise((resolve, reject) => {
+    stream.once('open', resolve);
+    stream.once('error', reject);
+  });
+  activeWriteStreams.set(streamId, { stream, targetPath });
+  return { streamId, filePath: targetPath };
+});
+
+ipcMain.handle('nestprint:write-stream-chunk', async (_event, payload) => {
+  const { streamId, chunk } = payload || {};
+  const entry = activeWriteStreams.get(streamId);
+  if (!entry) {
+    throw new Error('Stream penulisan Hot Folder tidak ditemukan.');
+  }
+  const buffer = Buffer.isBuffer(chunk)
+    ? chunk
+    : Buffer.from(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : chunk);
+  if (!entry.stream.write(buffer)) {
+    await new Promise((resolve, reject) => {
+      entry.stream.once('drain', resolve);
+      entry.stream.once('error', reject);
+    });
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('nestprint:close-write-stream', async (_event, streamId) => {
+  const entry = activeWriteStreams.get(streamId);
+  if (!entry) return { ok: true };
+  activeWriteStreams.delete(streamId);
+  await new Promise((resolve, reject) => {
+    entry.stream.once('error', reject);
+    entry.stream.end(resolve);
+  });
+  return { ok: true };
+});
+
+ipcMain.handle('nestprint:abort-write-stream', async (_event, streamId) => {
+  const entry = activeWriteStreams.get(streamId);
+  if (!entry) return { ok: true };
+  activeWriteStreams.delete(streamId);
+  entry.stream.destroy();
+  fs.unlink(entry.targetPath, () => {});
+  return { ok: true };
 });
 
 function resolveSafeSubdirPath(dirPath, subDir) {
@@ -291,9 +441,147 @@ ipcMain.handle('nestprint:save-project-file', async (_event, payload) => {
   };
 });
 
+ipcMain.handle('nestprint:consume-pending-project-file', async () => {
+  rendererReadyForFileEvents = true;
+  if (!pendingOpenProjectFilePath) return null;
+  const targetPath = pendingOpenProjectFilePath;
+  pendingOpenProjectFilePath = null;
+  if (!isExistingFile(targetPath)) return null;
+  try {
+    return await readProjectFilePayload(targetPath);
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('nestprint:open-project-dialog', async () => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Buka File Proyek SofNest Studio (.nestprint)',
+    buttonLabel: 'Buka Proyek',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Proyek SofNest Studio', extensions: ['nestprint'] },
+      { name: 'JSON', extensions: ['json'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return { canceled: true, file: null };
+  }
+  const targetPath = result.filePaths[0];
+  const file = await readProjectFilePayload(targetPath);
+  return { canceled: false, file };
+});
+
+function extractThumbnailSummaryFromFile(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.format !== 'nestprint_project_v1') return null;
+    const thumb =
+      typeof parsed.thumbnailDataUrl === 'string' &&
+      parsed.thumbnailDataUrl.startsWith('data:image/')
+        ? parsed.thumbnailDataUrl
+        : parsed.assets &&
+            parsed.assets[0] &&
+            typeof parsed.assets[0].pngDataUrl === 'string' &&
+            parsed.assets[0].pngDataUrl.startsWith('data:image/')
+          ? parsed.assets[0].pngDataUrl
+          : undefined;
+    return {
+      projectName: typeof parsed.name === 'string' ? parsed.name : undefined,
+      projectDate: typeof parsed.projectDate === 'string' ? parsed.projectDate : undefined,
+      thumbnailDataUrl: thumb,
+      assetCount: Array.isArray(parsed.assets) ? parsed.assets.length : 0,
+      placedCount: Array.isArray(parsed.placedItems) ? parsed.placedItems.length : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const authorizedProjectScanFiles = new Set();
+
+ipcMain.handle('nestprint:scan-project-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Pilih Folder untuk Pratinjau Thumbnail File .nestprint',
+    buttonLabel: 'Pindai Folder Ini',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return { canceled: true, dirPath: null, items: [] };
+  }
+  const dirPath = path.resolve(result.filePaths[0]);
+  const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+  const items = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.nestprint$/i.test(entry.name)) continue;
+    const fullPath = path.resolve(dirPath, entry.name);
+    let stat;
+    try {
+      stat = await fs.promises.stat(fullPath);
+    } catch {
+      continue;
+    }
+    authorizedProjectScanFiles.add(fullPath);
+    const meta = extractThumbnailSummaryFromFile(fullPath) || {};
+    items.push({
+      name: entry.name,
+      filePath: fullPath,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      projectName: meta.projectName,
+      projectDate: meta.projectDate,
+      thumbnailDataUrl: meta.thumbnailDataUrl,
+      assetCount: meta.assetCount,
+      placedCount: meta.placedCount,
+    });
+  }
+  items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return { canceled: false, dirPath, items };
+});
+
+ipcMain.handle('nestprint:open-project-file-by-path', async (_event, filePath) => {
+  const resolved = path.resolve(String(filePath || ''));
+  if (!authorizedProjectScanFiles.has(resolved) || !isExistingFile(resolved)) {
+    throw new Error('File .nestprint tidak ditemukan atau belum diotorisasi.');
+  }
+  return readProjectFilePayload(resolved);
+});
+
+ipcMain.handle('nestprint:updater-get-status', async () => {
+  return updaterController ? updaterController.getStatus() : null;
+});
+
+ipcMain.handle('nestprint:updater-check', async (_event, feedUrlOverride) => {
+  if (!updaterController) return null;
+  return updaterController.checkForUpdates(feedUrlOverride);
+});
+
+ipcMain.handle('nestprint:updater-download', async () => {
+  if (!updaterController) return null;
+  return updaterController.downloadUpdate();
+});
+
+ipcMain.handle('nestprint:updater-install', async () => {
+  if (!updaterController) return { ok: false, reason: 'Updater belum siap.' };
+  return updaterController.quitAndInstall();
+});
+
+ipcMain.handle('nestprint:updater-set-prefs', async (_event, prefsPatch) => {
+  if (!updaterController) return null;
+  return updaterController.setPreferences(prefsPatch);
+});
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   loadAuthorizedDirs();
+  updaterController = createDesktopUpdaterController({
+    app,
+    shell,
+    getMainWindow: () => mainWindow,
+  });
   createWindow();
+  updaterController.scheduleStartupCheck();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -303,6 +591,14 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  for (const [, entry] of activeWriteStreams) {
+    try {
+      entry.stream.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  activeWriteStreams.clear();
   if (process.platform !== 'darwin') {
     app.quit();
   }

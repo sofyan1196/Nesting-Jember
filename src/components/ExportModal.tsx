@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -8,6 +8,8 @@ import {
   ChevronUp,
   AlertTriangle,
   Sliders,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
   DesignAsset,
@@ -37,7 +39,19 @@ import {
   resolvePrtQualitySpec,
 } from '../utils/prtEncoder';
 import { getColorBarPlacementCm } from '../utils/colorBarLayout';
+import { getSheetRepeatCount } from '../utils/repeatPlanner';
+import {
+  type ExportModalTarget,
+  getFullUnlockedSheetIndices,
+  getUnlockedNonEmptySheetIndices,
+  resolveInitialExportSelection,
+  summarizePanelsForExport,
+} from '../utils/exportSelection';
 import { FlexiPrintRipPanel } from './FlexiPrintRipPanel';
+import {
+  assessBatchMemorySafety,
+  formatBytesCompact,
+} from '../utils/exportMemoryGuard';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -46,12 +60,13 @@ interface ExportModalProps {
   roll: RollConfig;
   sheetHeightCm: number;
   sheetCount: number;
-  initialTarget: number | 'all' | 'unlocked';
+  initialTarget: ExportModalTarget;
   spotConfig: SpotWhiteConfig;
   exportSettings: ExportSettings;
   hotFolderHandle: HotFolderDirectoryHandle | null;
   hotFolderError: string | null;
   lockedSheetIndices: number[];
+  panelRepeatCounts?: Record<number, number>;
   customIccBytes?: Uint8Array | null;
   onPickHotFolder: () => void;
   onClearHotFolder: () => void;
@@ -87,6 +102,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   hotFolderHandle,
   hotFolderError,
   lockedSheetIndices,
+  panelRepeatCounts = {},
   customIccBytes,
   onPickHotFolder,
   onClearHotFolder,
@@ -97,7 +113,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   onExportSuccess,
 }) => {
-  const [selectedTarget, setSelectedTarget] = useState<number | 'all' | 'unlocked'>(initialTarget);
+  const [selectedSheets, setSelectedSheets] = useState<number[]>([0]);
   const [deliveryMode, setDeliveryMode] = useState<'download' | 'hotfolder'>(
     hotFolderHandle ? 'hotfolder' : 'download'
   );
@@ -109,49 +125,81 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [doneFiles, setDoneFiles] = useState<
     Array<{ name: string; sizeMb: string; sentToHotFolder: boolean }>
   >([]);
+  const wasOpenRef = useRef(false);
+
+  const panelSummaries = useMemo(
+    () =>
+      summarizePanelsForExport({
+        placedItems,
+        roll,
+        sheetCount,
+        activeSheetHeightCm: sheetHeightCm,
+        includeColorBar: exportSettings.includeColorBar,
+        lockedSheetIndices,
+        panelRepeatCounts,
+      }),
+    [
+      placedItems,
+      roll,
+      sheetCount,
+      sheetHeightCm,
+      exportSettings.includeColorBar,
+      lockedSheetIndices,
+      panelRepeatCounts,
+    ]
+  );
 
   useEffect(() => {
-    if (isOpen) {
-      setSelectedTarget(initialTarget);
+    if (isOpen && !wasOpenRef.current) {
+      setSelectedSheets(
+        resolveInitialExportSelection({
+          summaries: panelSummaries,
+          initialTarget,
+        })
+      );
       setDeliveryMode(hotFolderHandle ? 'hotfolder' : 'download');
       setErrorMsg(null);
       setDoneFiles([]);
       setProgress(0);
       setStatusLabel('');
     }
-  }, [isOpen, initialTarget, hotFolderHandle]);
-
-  const panelItemCounts = useMemo(() => {
-    return Array.from({ length: sheetCount }).map(
-      (_, i) => placedItems.filter((it) => it.sheetIndex === i).length
-    );
-  }, [placedItems, sheetCount]);
+    wasOpenRef.current = isOpen;
+  }, [isOpen, initialTarget, hotFolderHandle, panelSummaries]);
 
   if (!isOpen) return null;
 
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
 
-  const nonEmptySheets = panelItemCounts
-    .map((count, idx) => ({ count, idx }))
-    .filter((entry) => entry.count > 0)
-    .map((entry) => entry.idx);
-
-  const unlockedNonEmptySheets = nonEmptySheets.filter(
-    (idx) => !lockedSheetIndices.includes(idx)
+  const nonEmptySummaries = panelSummaries.filter((s) => s.itemCount > 0);
+  const nonEmptySheets = nonEmptySummaries.map((s) => s.sheetIndex);
+  const unlockedNonEmptySheets = getUnlockedNonEmptySheetIndices(panelSummaries);
+  const fullUnlockedSheets = getFullUnlockedSheetIndices(panelSummaries);
+  const partialUnlockedSummaries = nonEmptySummaries.filter(
+    (s) => !s.isLocked && s.isPartial
   );
 
   const targetList =
-    selectedTarget === 'unlocked'
-      ? unlockedNonEmptySheets.length > 0
-        ? unlockedNonEmptySheets
-        : nonEmptySheets.length > 0
-          ? nonEmptySheets
-          : [0]
-      : selectedTarget === 'all'
-        ? nonEmptySheets.length > 0
-          ? nonEmptySheets
-          : [0]
-        : [selectedTarget];
+    sheetCount <= 1
+      ? nonEmptySheets.length > 0
+        ? [nonEmptySheets[0]]
+        : [0]
+      : selectedSheets
+          .filter((idx) => idx >= 0 && idx < sheetCount)
+          .sort((a, b) => a - b);
+
+  const skippedUnlockedSheets = unlockedNonEmptySheets.filter(
+    (idx) => !targetList.includes(idx)
+  );
+  const matchesSheetSet = (a: number[], b: number[]) =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+
+  const toggleSheetSelection = (sheetIdx: number) => {
+    setSelectedSheets((prev) =>
+      prev.includes(sheetIdx)
+        ? prev.filter((idx) => idx !== sheetIdx)
+        : [...prev, sheetIdx].sort((a, b) => a - b)
+    );
+  };
 
   const getPanelH = (sheetIdx: number) =>
     getPanelHeightCm(
@@ -179,6 +227,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     prtPreviewMetrics && prtPreviewMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES
   );
 
+  const batchMemory = assessBatchMemorySafety({
+    sheetTargets: targetList.map((idx) => ({
+      sheetIndex: idx,
+      sheetHeightCm: getPanelH(idx),
+    })),
+    rollWidthCm: roll.widthCm,
+    format: exportSettings.format,
+    dpi: exportSettings.dpi,
+    prtQualityMode,
+    customIccMeta,
+  });
+  const isMemoryBlocked =
+    prtExceedsSafeLimit || batchMemory.worstSeverity === 'blocked';
+  const primaryMemNotice =
+    batchMemory.blockedPanels[0] || batchMemory.cautionPanels[0] || batchMemory.panels[0];
+
   const lowDpiWarnings = collectLowDpiWarningsForSheets(assets, placedItems, targetList);
   const colorBarOverlapsItems =
     exportSettings.includeColorBar &&
@@ -188,11 +252,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       return it.yCm + it.heightCm > barTop - 0.05;
     });
   const safeRepeatCount = Math.max(1, Math.min(9999, Math.round(exportSettings.repeatCount || 1)));
+  const getEffectiveRepeat = (sheetIdx: number): number => {
+    const autoRep = getSheetRepeatCount(panelRepeatCounts, sheetIdx);
+    return autoRep > 1 ? autoRep : safeRepeatCount;
+  };
+  const autoRepeatTargets = targetList
+    .map((idx) => ({ idx, repeat: getSheetRepeatCount(panelRepeatCounts, idx) }))
+    .filter((entry) => entry.repeat > 1);
   const previewFilenames = targetList.map((idx) =>
     buildExportFilename({
       sheetIndex: idx,
       filePrefix: exportSettings.filePrefix,
-      repeatCount: safeRepeatCount,
+      repeatCount: getEffectiveRepeat(idx),
       format: exportSettings.format,
     })
   );
@@ -225,6 +296,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       for (let i = 0; i < targetList.length; i++) {
         const sheetIdx = targetList[i];
         const panelSheetHeightCm = getPanelH(sheetIdx);
+        const sheetRepeat = getEffectiveRepeat(sheetIdx);
         const result = await exportSheetPrintFile({
           assets,
           placedItems,
@@ -232,7 +304,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           roll,
           sheetHeightCm: panelSheetHeightCm,
           spotConfig,
-          exportSettings,
+          exportSettings: {
+            ...exportSettings,
+            repeatCount: sheetRepeat,
+          },
           customIccBytes,
           onProgress: (pct, lbl) => {
             const overall = Math.round(((i + pct / 100) / targetList.length) * 100);
@@ -272,8 +347,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       }
 
       setProgress(100);
+      const remainingUnlocked = unlockedNonEmptySheets.filter(
+        (idx) => !exportedIndices.includes(idx)
+      );
       const lockSuffix = exportSettings.autoLockOnExport
-        ? ' Panel otomatis dikunci agar desain tambahan tidak terprint 2×.'
+        ? remainingUnlocked.length > 0
+          ? ` Panel terexport otomatis dikunci (${remainingUnlocked
+              .map((i) => `Panel ${i + 1}`)
+              .join(', ')} tetap terbuka).`
+          : ' Panel otomatis dikunci agar desain tambahan tidak terprint 2×.'
         : '';
       const allHotFolder = completed.every((f) => f.sentToHotFolder);
       if (allHotFolder && hotFolderHandle) {
@@ -332,41 +414,120 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         <div className="p-5 space-y-4 overflow-y-auto">
           {sheetCount > 1 && (
-            <label className="block">
-              <span className="block text-[11px] text-slate-400 mb-1">Target Panel Cetak</span>
-              <select
-                value={
-                  selectedTarget === 'all'
-                    ? 'all'
-                    : selectedTarget === 'unlocked'
-                      ? 'unlocked'
-                      : String(selectedTarget)
-                }
-                disabled={isExporting}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedTarget(
-                    val === 'all' ? 'all' : val === 'unlocked' ? 'unlocked' : parseInt(val, 10)
+            <div className="bg-[#1A1B1E] border border-[#34373D] rounded p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-300">
+                  Pilih Panel yang Akan Di-Export ({targetList.length}/{nonEmptySheets.length})
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {fullUnlockedSheets.length > 0 && partialUnlockedSummaries.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => setSelectedSheets(fullUnlockedSheets)}
+                      className={`px-2 py-1 text-[10px] rounded border transition-colors whitespace-nowrap ${
+                        matchesSheetSet(targetList, fullUnlockedSheets)
+                          ? 'border-sky-500/70 bg-sky-600/25 text-sky-200 font-medium'
+                          : 'border-[#34373D] bg-[#232529] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Hanya Panel Penuh (Lewati Sisa)
+                    </button>
+                  )}
+                  {unlockedNonEmptySheets.length > 0 &&
+                    (lockedSheetIndices.length > 0 || partialUnlockedSummaries.length > 0) && (
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => setSelectedSheets(unlockedNonEmptySheets)}
+                        className={`px-2 py-1 text-[10px] rounded border transition-colors whitespace-nowrap ${
+                          matchesSheetSet(targetList, unlockedNonEmptySheets)
+                            ? 'border-sky-500/70 bg-sky-600/25 text-sky-200 font-medium'
+                            : 'border-[#34373D] bg-[#232529] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Belum Print ({unlockedNonEmptySheets.length})
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => setSelectedSheets(nonEmptySheets)}
+                    className={`px-2 py-1 text-[10px] rounded border transition-colors whitespace-nowrap ${
+                      matchesSheetSet(targetList, nonEmptySheets)
+                        ? 'border-sky-500/70 bg-sky-600/25 text-sky-200 font-medium'
+                        : 'border-[#34373D] bg-[#232529] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Semua ({nonEmptySheets.length})
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                {nonEmptySummaries.map((s) => {
+                  const checked = targetList.includes(s.sheetIndex);
+                  return (
+                    <label
+                      key={s.sheetIndex}
+                      className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-[11px] cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-[#242830] border-sky-500/45 text-slate-100'
+                          : 'bg-[#141518] border-[#2C3036] text-slate-400 hover:border-[#3A3E46]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          disabled={isExporting}
+                          checked={checked}
+                          onChange={() => toggleSheetSelection(s.sheetIndex)}
+                          className="accent-sky-500 w-3.5 h-3.5 shrink-0"
+                        />
+                        <span className="font-medium whitespace-nowrap">
+                          Panel {s.sheetIndex + 1}
+                        </span>
+                        {s.repeatCount > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-mono-num text-[10px] whitespace-nowrap">
+                            Cetak {s.repeatCount}×
+                          </span>
+                        )}
+                        {s.isPartial && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-700/70 border border-slate-500/60 text-slate-200 text-[10px] whitespace-nowrap">
+                            Sisa &lt; {s.panelHeightCm} cm
+                          </span>
+                        )}
+                        {s.isLocked && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/45 text-amber-300 text-[10px] whitespace-nowrap">
+                            Sudah Print
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono-num text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                        {s.usedLengthCm}/{s.panelHeightCm} cm ({s.fillPercent}%) · {s.itemCount} desain
+                      </span>
+                    </label>
                   );
-                }}
-                className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-3 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
-              >
-                {unlockedNonEmptySheets.length > 0 && lockedSheetIndices.length > 0 && (
-                  <option value="unlocked">
-                    Hanya Panel Belum Diprint ({unlockedNonEmptySheets.map((i) => `Panel ${i + 1}`).join(', ')})
-                  </option>
-                )}
-                <option value="all">
-                  Semua Panel Sekaligus (Panel 1 – {sheetCount} · {nonEmptySheets.length} file)
-                </option>
-                {Array.from({ length: sheetCount }).map((_, i) => (
-                  <option key={i} value={String(i)}>
-                    Panel {i + 1} saja ({roll.widthCm} × {getPanelH(i)} cm · {panelItemCounts[i]} desain
-                    {lockedSheetIndices.includes(i) ? ' · Sudah Print' : ''})
-                  </option>
-                ))}
-              </select>
-            </label>
+                })}
+              </div>
+
+              {skippedUnlockedSheets.length > 0 && (
+                <p className="text-[11px] text-sky-200/90 leading-snug pt-0.5">
+                  <span className="font-medium">
+                    {skippedUnlockedSheets.map((i) => `Panel ${i + 1}`).join(', ')}
+                  </span>{' '}
+                  tidak dicentang → tidak ikut terexport &amp; tetap <strong>Terbuka</strong> agar bisa diisi order berikutnya
+                  {exportSettings.autoLockOnExport
+                    ? ' (panel terexport otomatis dikunci).'
+                    : '.'}
+                </p>
+              )}
+              {targetList.length === 0 && (
+                <p className="text-[11px] text-amber-300">
+                  Pilih minimal 1 panel di atas untuk mulai export.
+                </p>
+              )}
+            </div>
           )}
 
           {/* Prefix Nama File & Pengali Jumlah Cetak (Repeat) */}
@@ -394,7 +555,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <span className="block text-[11px] text-slate-400 mb-1">
                     Cetak Berapa Kali (Repeat)
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       type="number"
                       min={1}
@@ -409,7 +570,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                             : 1,
                         });
                       }}
-                      className="w-20 font-mono-num text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+                      className="w-14 font-mono-num text-xs bg-[#141518] border border-[#34373D] rounded px-2 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
                     />
                     <div className="flex items-center gap-1">
                       {[1, 10, 50, 100].map((preset) => (
@@ -418,7 +579,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                           type="button"
                           disabled={isExporting}
                           onClick={() => onUpdateExportSettings({ repeatCount: preset })}
-                          className={`px-2 py-1.5 font-mono-num text-[11px] rounded border transition-colors whitespace-nowrap shrink-0 ${
+                          className={`px-1.5 py-1.5 font-mono-num text-[11px] rounded border transition-colors whitespace-nowrap shrink-0 ${
                             safeRepeatCount === preset
                               ? 'border-sky-500/60 bg-sky-600/20 text-sky-300 font-medium'
                               : 'border-[#34373D] bg-[#232529] text-slate-400 hover:text-slate-200'
@@ -442,7 +603,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     : `${previewFilenames[0]} – ${previewFilenames[previewFilenames.length - 1]} (${previewFilenames.length} file)`}
                 </span>
               </div>
-              {safeRepeatCount > 1 && (
+              {autoRepeatTargets.length > 0 && (
+                <p className="text-sky-200/90 leading-snug">
+                  Keterangan cetak otomatis:{' '}
+                  <span className="font-mono-num">
+                    {autoRepeatTargets.map((t) => `Panel ${t.idx + 1} → ${t.repeat}×`).join(', ')}
+                  </span>{' '}
+                  — atur Copies sesuai nama file di RIP.
+                </p>
+              )}
+              {autoRepeatTargets.length === 0 && safeRepeatCount > 1 && (
                 <p className="text-slate-400 leading-snug">
                   Cukup render 1 file master per panel (hitungan bahan tetap 1 panel) — atur{' '}
                   <span className="font-mono-num text-slate-200">Copies = {safeRepeatCount}</span>{' '}
@@ -706,6 +876,91 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
 
+          {targetList.length > 0 && primaryMemNotice && (
+            <div
+              data-testid="export-memory-guard"
+              data-severity={batchMemory.worstSeverity}
+              className={`rounded border px-3 py-2.5 text-[11px] space-y-1.5 ${
+                batchMemory.worstSeverity === 'blocked'
+                  ? 'border-red-600/60 bg-red-950/45 text-red-100'
+                  : batchMemory.worstSeverity === 'caution'
+                    ? 'border-amber-600/50 bg-amber-950/35 text-amber-100'
+                    : 'border-[#34373D] bg-[#1A1B1E] text-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {batchMemory.worstSeverity === 'ok' ? (
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <ShieldAlert
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        batchMemory.worstSeverity === 'blocked'
+                          ? 'text-red-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                  )}
+                  <span>
+                    {batchMemory.worstSeverity === 'ok'
+                      ? 'Proteksi Memori: Aman'
+                      : primaryMemNotice.headline}
+                  </span>
+                </span>
+                <span className="font-mono-num text-[10px] text-slate-300 shrink-0">
+                  Est. {formatBytesCompact(batchMemory.totalEstimatedOutputBytes)} · RAM ~
+                  {formatBytesCompact(batchMemory.maxPeakRamBytes)}
+                </span>
+              </div>
+              {batchMemory.worstSeverity !== 'ok' && (
+                <p className="text-[11px] leading-snug opacity-90">
+                  {primaryMemNotice.detail}
+                </p>
+              )}
+              {batchMemory.primaryRecommendation && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {batchMemory.primaryRecommendation === 'switch_to_strip_tiff' && (
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() =>
+                        onUpdateExportSettings({ format: 'tiff_cmyk_w1' })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 transition-colors"
+                    >
+                      Gunakan Strip-TIFF (Aman &gt; 2–3 m)
+                    </button>
+                  )}
+                  {(batchMemory.primaryRecommendation === 'lower_dpi_150' ||
+                    (batchMemory.worstSeverity === 'blocked' &&
+                      exportSettings.dpi === 300 &&
+                      exportSettings.format !== 'hoson_prt')) && (
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => onUpdateExportSettings({ dpi: 150 })}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#454A55] text-slate-100 hover:bg-[#353A44] transition-colors"
+                    >
+                      Turunkan ke 150 DPI
+                    </button>
+                  )}
+                  {batchMemory.primaryRecommendation === 'lower_prt_4pass' && (
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() =>
+                        onUpdateExportSettings({ prtQualityMode: '720x1200_4p' })
+                      }
+                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 transition-colors"
+                    >
+                      Turunkan PRT ke 720×1200 4Pass
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="space-y-2 pt-1">
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
               <span>Tambahkan Tanda Potong Sudut (Crop Marks)</span>
@@ -879,7 +1134,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={isExporting || prtExceedsSafeLimit}
+            disabled={isExporting || isMemoryBlocked || targetList.length === 0}
             onClick={handleStartExport}
             className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 whitespace-nowrap"
           >
@@ -891,13 +1146,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span>
               {isExporting
                 ? 'Memproses...'
-                : canDirectWrite
-                  ? targetList.length > 1
-                    ? `Kirim ${targetList.length} Panel ke Hot Folder`
-                    : `Kirim Panel ${Number(targetList[0]) + 1} ke Hot Folder`
-                  : targetList.length > 1
-                    ? `Unduh ${targetList.length} Panel Siap Cetak`
-                    : `Unduh Panel ${Number(targetList[0]) + 1} Siap Cetak`}
+                : targetList.length === 0
+                  ? 'Pilih Panel Dahulu'
+                  : canDirectWrite
+                    ? targetList.length > 1
+                      ? `Kirim ${targetList.length} Panel ke Hot Folder`
+                      : `Kirim Panel ${Number(targetList[0]) + 1} ke Hot Folder`
+                    : targetList.length > 1
+                      ? `Unduh ${targetList.length} Panel Siap Cetak`
+                      : `Unduh Panel ${Number(targetList[0]) + 1} Siap Cetak`}
             </span>
           </button>
         </div>

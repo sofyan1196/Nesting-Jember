@@ -5,7 +5,9 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
+  FolderSearch,
   HardDriveDownload,
+  Image as ImageIcon,
   Plus,
   Save,
   Search,
@@ -20,7 +22,12 @@ import {
   normalizeDateKey,
   type SavedProjectSummary,
 } from '../utils/workspaceStorage';
-import { isElectronDesktop } from '../utils/hotFolderBridge';
+import {
+  isElectronDesktop,
+  openDesktopProjectFileByPath,
+  scanDesktopProjectFolder,
+  type DesktopScannedNestprintItem,
+} from '../utils/hotFolderBridge';
 
 interface ProjectManagerModalProps {
   isOpen: boolean;
@@ -50,6 +57,11 @@ interface ProjectManagerModalProps {
   onLoadProject: (id: string) => Promise<void>;
   onExportSavedProjectFile: (id: string) => Promise<void>;
   onImportProjectFile: (file: File) => Promise<void>;
+  onImportDesktopProjectPayload?: (payload: {
+    name: string;
+    filePath: string;
+    content: string;
+  }) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
 }
 
@@ -88,6 +100,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   onLoadProject,
   onExportSavedProjectFile,
   onImportProjectFile,
+  onImportDesktopProjectPayload,
   onDeleteProject,
 }) => {
   const [nameInput, setNameInput] = useState<string>('');
@@ -97,6 +110,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [scannedFolderDir, setScannedFolderDir] = useState<string | null>(null);
+  const [scannedFolderItems, setScannedFolderItems] = useState<DesktopScannedNestprintItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -216,6 +231,41 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     setBusyAction('import_file');
     try {
       await onImportProjectFile(file);
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuka file .nestprint.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleScanDesktopFolder = async () => {
+    setErrorMsg(null);
+    setBusyAction('scan_folder');
+    try {
+      const res = await scanDesktopProjectFolder();
+      if (!res.handled || res.canceled || !res.dirPath) return;
+      setScannedFolderDir(res.dirPath);
+      setScannedFolderItems(res.items || []);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal memindai folder file .nestprint.'
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenScannedFile = async (item: DesktopScannedNestprintItem) => {
+    if (!onImportDesktopProjectPayload) return;
+    setErrorMsg(null);
+    setBusyAction(`scan_open_${item.filePath}`);
+    try {
+      const payload = await openDesktopProjectFileByPath(item.filePath);
+      if (!payload) {
+        throw new Error(`File "${item.name}" tidak bisa dibaca dari disk.`);
+      }
+      await onImportDesktopProjectPayload(payload);
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membuka file .nestprint.');
@@ -484,7 +534,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               <h3 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
                 Daftar Proyek Tersimpan ({projects.length})
               </h3>
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -492,6 +542,19 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   onChange={handleFilePicked}
                   className="hidden"
                 />
+                {isElectronDesktop() && (
+                  <button
+                    type="button"
+                    onClick={handleScanDesktopFolder}
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5 text-emerald-400" />
+                    {busyAction === 'scan_folder'
+                      ? 'Memindai...'
+                      : 'Pratinjau Folder .nestprint'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -503,6 +566,71 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                 </button>
               </div>
             </div>
+
+            {scannedFolderDir && (
+              <div className="bg-[#1A1B1E] border border-emerald-500/35 rounded-lg p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="block text-[11px] font-semibold text-emerald-300">
+                      Pratinjau Thumbnail Folder ({scannedFolderItems.length} file .nestprint)
+                    </span>
+                    <span className="block text-[10px] font-mono text-slate-400 truncate">
+                      {scannedFolderDir}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScannedFolderDir(null)}
+                    className="px-2 py-1 text-[10px] rounded border border-[#34373D] text-slate-400 hover:text-white"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                {scannedFolderItems.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 py-2">
+                    Tidak ada file .nestprint ditemukan di folder ini.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {scannedFolderItems.map((item) => (
+                      <div
+                        key={item.filePath}
+                        className="flex items-center gap-2.5 p-2 rounded border border-[#2C3036] bg-[#141518]"
+                      >
+                        <div className="w-12 h-14 rounded border border-[#34373D] bg-[#1B1E24] shrink-0 overflow-hidden flex items-center justify-center">
+                          {item.thumbnailDataUrl ? (
+                            <img
+                              src={item.thumbnailDataUrl}
+                              alt={`Thumbnail ${item.projectName || item.name}`}
+                              className="w-full h-full object-contain"
+                            />
+                          ) : (
+                            <ImageIcon className="w-4 h-4 text-slate-500" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-[11px] font-medium text-slate-100 truncate">
+                            {item.projectName || item.name}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400 truncate">
+                            {item.assetCount ?? 0} desain · {item.placedCount ?? 0} pcs ·{' '}
+                            {(item.sizeBytes / 1024).toFixed(0)} KB
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleOpenScannedFile(item)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40"
+                          >
+                            Buka
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Filter & Search Bar */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -584,29 +712,45 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                             key={p.id}
                             className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#232529]/70 transition-colors"
                           >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-medium text-slate-100 truncate">
-                                  {p.name}
-                                </span>
-                                {isCurrent && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">
-                                    Dibuka
-                                  </span>
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className="w-11 h-14 rounded border border-[#34373D] bg-[#14161A] shrink-0 overflow-hidden flex items-center justify-center"
+                                title="Pratinjau susunan gang-sheet"
+                              >
+                                {p.thumbnailDataUrl ? (
+                                  <img
+                                    src={p.thumbnailDataUrl}
+                                    alt={`Pratinjau ${p.name}`}
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <ImageIcon className="w-4 h-4 text-slate-500" />
                                 )}
                               </div>
-                              <div className="text-[11px] text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>{formatTimeHm(p.savedAt)}</span>
-                                <span>·</span>
-                                <span>{p.assetCount} desain</span>
-                                <span>·</span>
-                                <span>{p.placedCount} pcs</span>
-                                <span>·</span>
-                                <span>
-                                  {p.sheetCount} panel ({p.usedLengthCm} cm)
-                                </span>
-                                <span>·</span>
-                                <span>Roll {p.rollLabel}</span>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-medium text-slate-100 truncate">
+                                    {p.name}
+                                  </span>
+                                  {isCurrent && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">
+                                      Dibuka
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span>{formatTimeHm(p.savedAt)}</span>
+                                  <span>·</span>
+                                  <span>{p.assetCount} desain</span>
+                                  <span>·</span>
+                                  <span>{p.placedCount} pcs</span>
+                                  <span>·</span>
+                                  <span>
+                                    {p.sheetCount} panel ({p.usedLengthCm} cm)
+                                  </span>
+                                  <span>·</span>
+                                  <span>Roll {p.rollLabel}</span>
+                                </div>
                               </div>
                             </div>
 

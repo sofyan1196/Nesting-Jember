@@ -515,6 +515,8 @@ export class StreamingTiffBuilder {
       parts.push(strip as unknown as BlobPart);
     }
 
-    return new Blob(parts, { type: 'image/tiff' });
+    const blob = new Blob(parts, { type: 'image/tiff' });
+    this.stripBuffers.length = 0;
+    return blob;
   }
 }
