@@ -13,17 +13,18 @@ import type {
   ColorCalibrationConfig,
   ColorCalibrationPresetId,
   CustomIccMetadata,
+  DeepBlackMode,
   DesignAsset,
   ExportSettings,
   PrtQualityMode,
 } from '../types/dtf';
 import {
   COLOR_CALIBRATION_PRESETS,
-  applyColorCalibrationToImageData,
+  applyCalibrationPreviewToImageData,
   isColorAdjustmentActive,
   normalizeColorCalibration,
 } from '../utils/colorCalibration';
-import { parseIccProfile } from '../utils/iccProfile';
+import { buildRgbToCmykLutFromIcc, parseIccProfile } from '../utils/iccProfile';
 import { PRT_QUALITY_SPECS, resolvePrtQualitySpec } from '../utils/prtEncoder';
 
 const MEDIA_PRESETS = [
@@ -32,11 +33,38 @@ const MEDIA_PRESETS = [
   'PET Film Glitter / Metallic',
 ];
 
+const DEEP_BLACK_OPTIONS: Array<{
+  id: DeepBlackMode;
+  label: string;
+  mix: string;
+  hint: string;
+}> = [
+  {
+    id: 'off',
+    label: 'Standar Pure K100',
+    mix: 'C0·M0·Y0·K100',
+    hint: 'Tinta hitam tunggal; irit tinta namun kadang terlihat lebih matte/abu tua.',
+  },
+  {
+    id: 'rich_dtf',
+    label: 'Hitam Pekat DTF',
+    mix: 'C45·M35·Y35·K100',
+    hint: 'Campuran penebalan DTF agar hitam solid pekat meski memakai profil ICC pabrik.',
+  },
+  {
+    id: 'ultra_rich',
+    label: 'Ekstra Pekat',
+    mix: 'C55·M45·Y45·K100',
+    hint: 'Kepekatan maksimal untuk logo hitam pekat di film PET & kaos gelap.',
+  },
+];
+
 interface ColorCalibrationModalProps {
   isOpen: boolean;
   assets: DesignAsset[];
   selectedAssetId: string | null;
   exportSettings: ExportSettings;
+  customIccBytes?: Uint8Array | null;
   onUpdateExportSettings: (patch: Partial<ExportSettings>) => void;
   onUploadCustomIcc: (bytes: Uint8Array, meta: CustomIccMetadata) => Promise<void>;
   onRemoveCustomIcc: () => Promise<void>;
@@ -56,11 +84,11 @@ function drawDtfCalibrationChart(ctx: CanvasRenderingContext2D, w: number, h: nu
     { label: 'Red', color: '#DC2626' },
     { label: 'Orange', color: '#EA580C' },
     { label: 'Skin Warm', color: '#E0AC69' },
-    { label: 'Skin Fair', color: '#F1C27D' },
+    { label: 'Green', color: '#16A34A' },
     { label: 'Magenta', color: '#EC008C' },
     { label: 'Yellow', color: '#FFF200' },
-    { label: 'Green', color: '#16A34A' },
-    { label: 'Deep K', color: '#18181B' },
+    { label: 'Charcoal 90%', color: '#1F1F23' },
+    { label: 'Pure Black', color: '#000000' },
   ];
 
   const cols = 4;
@@ -102,6 +130,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
   assets,
   selectedAssetId,
   exportSettings,
+  customIccBytes,
   onUpdateExportSettings,
   onUploadCustomIcc,
   onRemoveCustomIcc,
@@ -119,6 +148,11 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
     [exportSettings.colorCalibration]
   );
 
+  const bakedIccLut = useMemo(
+    () => (cal.iccMode === 'custom_icc' ? buildRgbToCmykLutFromIcc(customIccBytes) : null),
+    [cal.iccMode, customIccBytes]
+  );
+
   const activeAsset = useMemo(
     () => assets.find((a) => a.id === selectedAssetId) || assets[0] || null,
     [assets, selectedAssetId]
@@ -132,7 +166,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
     }
   }, [activeAsset]);
 
-  // Render Before / After split preview canvas
+  // Render Before / After split preview canvas (supports live ICC + Rich Black + slider calibration)
   useEffect(() => {
     if (!isOpen) return;
     const canvas = canvasRef.current;
@@ -145,7 +179,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
 
-    // 1. Draw baseline ("Asli") into temp buffer
+    // 1. Draw baseline ("Asli / Simulasi K100") into temp buffer
     const origCanvas = document.createElement('canvas');
     origCanvas.width = w;
     origCanvas.height = h;
@@ -166,7 +200,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
       drawDtfCalibrationChart(oCtx, w, h);
     }
 
-    // 2. Copy calibrated right-half
+    // 2. Copy calibrated right-half BEFORE soft-proofing left baseline blacks
     const calCanvas = document.createElement('canvas');
     calCanvas.width = w;
     calCanvas.height = h;
@@ -174,9 +208,18 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
     if (!cCtx) return;
     cCtx.drawImage(origCanvas, 0, 0);
 
-    if (isColorAdjustmentActive(cal)) {
+    const hasCustomIccPreview = Boolean(bakedIccLut && cal.iccMode === 'custom_icc');
+    const hasRichBlackPreview = Boolean(cal.enabled && cal.richBlackMode && cal.richBlackMode !== 'off');
+
+    if (hasRichBlackPreview || hasCustomIccPreview) {
+      const baseImg = oCtx.getImageData(0, 0, w, h);
+      applyCalibrationPreviewToImageData(baseImg.data, cal, bakedIccLut, 'baseline');
+      oCtx.putImageData(baseImg, 0, 0);
+    }
+
+    if (isColorAdjustmentActive(cal) || hasCustomIccPreview) {
       const imgData = cCtx.getImageData(0, 0, w, h);
-      applyColorCalibrationToImageData(imgData.data, cal);
+      applyCalibrationPreviewToImageData(imgData.data, cal, bakedIccLut, 'calibrated');
       cCtx.putImageData(imgData, 0, 0);
     }
 
@@ -189,7 +232,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
     if (splitX < w) {
       ctx.drawImage(calCanvas, splitX, 0, w - splitX, h, splitX, 0, w - splitX, h);
     }
-  }, [isOpen, previewSourceMode, activeAsset, cal, splitPercent]);
+  }, [isOpen, previewSourceMode, activeAsset, cal, bakedIccLut, splitPercent]);
 
   if (!isOpen) return null;
 
@@ -223,6 +266,7 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
   const handleResetNeutral = () => {
     updateCal({
       ...COLOR_CALIBRATION_PRESETS.neutral.patch,
+      richBlackMode: 'off',
     });
   };
 
@@ -247,12 +291,20 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
           : parsed.meta.xDpi && parsed.meta.xDpi >= 300
             ? 300
             : undefined;
+      const hasLiftedBlackPoint =
+        parsed.meta.colorSpace === 'CMYK' && (parsed.meta.blackPointLStar ?? 0) >= 12;
+      const nextRichBlack: DeepBlackMode | undefined =
+        hasLiftedBlackPoint && (!cal.richBlackMode || cal.richBlackMode === 'off')
+          ? 'rich_dtf'
+          : cal.richBlackMode;
       onUpdateExportSettings({
         prtMediaName: 'auto',
         ...(parsed.meta.qualityMode ? { prtQualityMode: parsed.meta.qualityMode } : {}),
         ...(detectedDpi ? { dpi: detectedDpi } : {}),
         colorCalibration: {
           ...cal,
+          enabled: hasLiftedBlackPoint ? true : cal.enabled,
+          richBlackMode: nextRichBlack,
           iccMode: 'custom_icc',
           customIccMeta: parsed.meta,
         },
@@ -383,10 +435,22 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                   style={{ left: `${splitPercent}%` }}
                 />
                 <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-medium text-slate-200 pointer-events-none">
-                  Asli
+                  {cal.enabled && cal.richBlackMode && cal.richBlackMode !== 'off'
+                    ? 'Simulasi K100'
+                    : 'Asli'}
                 </span>
                 <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-sky-900/80 border border-sky-500/40 text-[10px] font-medium text-sky-200 pointer-events-none">
-                  {cal.enabled ? 'Hasil Kalibrasi' : 'Kalibrasi Nonaktif'}
+                  {cal.enabled && cal.richBlackMode && cal.richBlackMode !== 'off'
+                    ? isCustomIccActive
+                      ? 'Rich Black + ICC'
+                      : 'Rich Black Pekat'
+                    : cal.enabled
+                      ? isCustomIccActive
+                        ? 'Hasil ICC + Kalibrasi'
+                        : 'Hasil Kalibrasi'
+                      : isCustomIccActive
+                        ? 'Simulasi ICC'
+                        : 'Kalibrasi Nonaktif'}
                 </span>
               </div>
 
@@ -551,7 +615,28 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                         {customMeta.resolutionLabel || 'Ikut pilihan di bawah (tidak tertulis di ICC)'}
                       </span>
                     </div>
+                    {typeof customMeta.blackPointLStar === 'number' && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Black Point (bkpt):</span>
+                        <span
+                          className={`font-mono-num truncate ${
+                            customMeta.blackPointLStar >= 12 ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          L* {customMeta.blackPointLStar.toFixed(1)}
+                          {typeof customMeta.b2aGridSize === 'number'
+                            ? ` · B2A ${customMeta.b2aGridSize}³`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
                   </div>
+                  {typeof customMeta.blackPointLStar === 'number' &&
+                    customMeta.blackPointLStar >= 12 && (
+                      <p className="mt-1 text-[10px] leading-snug text-amber-200 bg-amber-950/40 border border-amber-700/45 rounded px-2 py-1.5">
+                        Titik hitam ICC ini terukur <strong>L*={customMeta.blackPointLStar.toFixed(1)}</strong> (agak abu/matte jika pure K100). Aktifkan <strong>Hitam Pekat DTF</strong> di panel kanan agar hitam langsung cetak <strong>K=100% + C·M·Y backing</strong>.
+                      </p>
+                    )}
                 </div>
               )}
 
@@ -721,6 +806,63 @@ export const ColorCalibrationModal: React.FC<ColorCalibrationModalProps> = ({
                   {COLOR_CALIBRATION_PRESETS[cal.preset].description}
                 </p>
               )}
+            </div>
+
+            {/* Deep Black DTF (Rich Black C+M+Y+K) */}
+            <div className="bg-[#1A1B1E] border border-[#34373D] rounded-lg p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-200">
+                  Kepekatan Hitam DTF (Deep Black)
+                </h3>
+                <span className="font-mono-num text-[10px] text-slate-400">
+                  {cal.enabled && cal.richBlackMode && cal.richBlackMode !== 'off'
+                    ? cal.richBlackMode === 'ultra_rich'
+                      ? 'C55·M45·Y45·K100'
+                      : 'C45·M35·Y35·K100'
+                    : 'Pure K100'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {DEEP_BLACK_OPTIONS.map((opt) => {
+                  const activeMode: DeepBlackMode = cal.enabled
+                    ? (cal.richBlackMode ?? 'off')
+                    : 'off';
+                  const isActive = activeMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateCal({
+                          enabled: opt.id !== 'off' ? true : cal.enabled,
+                          richBlackMode: opt.id,
+                        })
+                      }
+                      className={`text-left p-2.5 rounded border text-xs transition-colors ${
+                        isActive
+                          ? 'bg-sky-600/20 border-sky-500/60 text-sky-100'
+                          : 'bg-[#141518] border-[#2E3238] text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span className="block font-medium text-[11px]">{opt.label}</span>
+                      <span className="block font-mono-num text-[10px] text-slate-400 mt-0.5">
+                        {opt.mix}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {
+                  (
+                    DEEP_BLACK_OPTIONS.find(
+                      (o) =>
+                        o.id ===
+                        (cal.enabled ? (cal.richBlackMode ?? 'off') : 'off')
+                    ) || DEEP_BLACK_OPTIONS[0]
+                  ).hint
+                }
+              </p>
             </div>
 
             {/* Tone & Saturation Sliders */}

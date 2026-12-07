@@ -288,6 +288,16 @@ function extractMediaAndResolutionFromIcc(params: {
   };
 }
 
+function extractXyzTagLStar(bytes: Uint8Array, tagOffset: number, tagSize: number): number | undefined {
+  if (tagOffset + 20 > bytes.length || tagSize < 20) return undefined;
+  if (readAscii(bytes, tagOffset, 4).trim() !== 'XYZ') return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const y = Math.max(0, view.getInt32(tagOffset + 12, false) / 65536);
+  const fy = y > 0.008856 ? Math.cbrt(y) : 7.787 * y + 16 / 116;
+  const lStar = Math.max(0, Math.min(100, 116 * fy - 16));
+  return Number(lStar.toFixed(1));
+}
+
 export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccResult {
   if (bytes.byteLength < 132) {
     return { valid: false, error: 'File ICC/ICM terlalu kecil atau rusak.' };
@@ -323,6 +333,10 @@ export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccR
   let deviceManufacturer = '';
   let deviceModel = '';
   let targetText = '';
+  let blackPointLStar: number | undefined;
+  let whitePointLStar: number | undefined;
+  let b2aTagType: string | undefined;
+  let b2aGridSize: number | undefined;
   const privateTexts: string[] = [];
 
   const maxTags = Math.min(tagCount, 200);
@@ -341,6 +355,22 @@ export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccR
       deviceModel = extractIccTagString(bytes, tOff, tSize) || deviceModel;
     } else if (tagSig === 'targ') {
       targetText = extractIccTagString(bytes, tOff, tSize) || targetText;
+    } else if (tagSig === 'bkpt') {
+      blackPointLStar = extractXyzTagLStar(bytes, tOff, tSize) ?? blackPointLStar;
+    } else if (tagSig === 'wtpt') {
+      whitePointLStar = extractXyzTagLStar(bytes, tOff, tSize) ?? whitePointLStar;
+    } else if ((tagSig === 'B2A0' || tagSig === 'B2A1') && !b2aTagType && tOff + 12 <= bytes.length) {
+      const sigType = readAscii(bytes, tOff, 4);
+      if (sigType === 'mft2' || sigType === 'mft1') {
+        b2aTagType = sigType;
+        b2aGridSize = bytes[tOff + 10];
+      } else if (sigType === 'mBA' && tOff + 28 <= bytes.length) {
+        b2aTagType = 'mBA';
+        const offClut = view.getUint32(tOff + 24, false);
+        if (offClut > 0 && tOff + offClut < bytes.length) {
+          b2aGridSize = bytes[tOff + offClut];
+        }
+      }
     } else if (!STANDARD_NON_TEXT_TAGS.has(tagSig) && tagSig !== 'cprt') {
       const str =
         extractIccTagString(bytes, tOff, tSize) ||
@@ -376,6 +406,10 @@ export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccR
       qualityMode: extracted.qualityMode,
       deviceManufacturer: deviceManufacturer || undefined,
       deviceModel: deviceModel || undefined,
+      blackPointLStar,
+      whitePointLStar,
+      b2aTagType,
+      b2aGridSize,
     },
   };
 }
@@ -1053,13 +1087,17 @@ export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToC
         const yB = Math.min(255, Math.max(0, Math.round(y * 255)));
         let kB = Math.min(255, Math.max(0, Math.round(k * 255)));
 
-        // Ensure near-black neutrals don't print washed-out pale gray on DTF film
+        // Ensure solid & near-black neutrals hit full K=255 (dot=3 in .PRT) instead of printing washed-out gray
         const maxRgb = Math.max(r, g, b);
         const chromaRgb = maxRgb - Math.min(r, g, b);
         const lumRgb = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (((maxRgb <= 40 && chromaRgb <= 12) || (lumRgb <= 46.5 && chromaRgb <= 10)) && kB < 245) {
-          const shadowW = Math.min(1, (1 - lumRgb / 52) * (1 - chromaRgb / 14));
-          kB = Math.max(kB, Math.round(kB + (255 - kB) * Math.max(0.65, shadowW)));
+        if ((maxRgb <= 32 && chromaRgb <= 10) || (lumRgb <= 36 && chromaRgb <= 8)) {
+          kB = 255;
+        } else if (lumRgb <= 60 && chromaRgb <= 14 && kB < 252) {
+          const lumT = 1 - (lumRgb - 36) / (60 - 36);
+          const chrT = 1 - chromaRgb / 14;
+          const shadowW = Math.max(0, Math.min(1, lumT * chrT));
+          kB = Math.max(kB, Math.round(kB + (255 - kB) * shadowW));
         }
 
         data[idx] = cB <= 4 ? 0 : cB;

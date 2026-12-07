@@ -155,8 +155,15 @@ export const ImportPickerModal: React.FC<ImportPickerModalProps> = ({
             <h2 className="font-display text-sm font-semibold text-slate-100 truncate">
               Pilih Desain dari {session.fileName}
             </h2>
-            <p className="font-mono-num text-[11px] text-slate-400 mt-0.5">
-              Format {session.sourceFormat.toUpperCase()} · {candidates.length} item terdeteksi
+            <p className="font-mono-num text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+              <span>
+                Format {session.sourceFormat.toUpperCase()} · {candidates.length} item terdeteksi
+              </span>
+              {session.cmykBlackNormalized && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px]">
+                  CMYK → Hitam Pekat #000000
+                </span>
+              )}
             </p>
           </div>
           <button

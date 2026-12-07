@@ -1,7 +1,11 @@
 import type {
   ColorCalibrationConfig,
   ColorCalibrationPresetId,
+  CustomIccMetadata,
+  DeepBlackMode,
 } from '../types/dtf';
+import type { BakedRgbToCmykLut } from './iccProfile';
+import { sampleBakedRgbToCmykLut } from './iccProfile';
 
 export const DEFAULT_COLOR_CALIBRATION: ColorCalibrationConfig = {
   enabled: false,
@@ -17,6 +21,7 @@ export const DEFAULT_COLOR_CALIBRATION: ColorCalibrationConfig = {
   blueDePurple: 0,
   totalInkLimitPercent: 400,
   iccMode: 'built_in_srgb',
+  richBlackMode: 'off',
   customIccMeta: null,
 };
 
@@ -25,7 +30,7 @@ export const COLOR_CALIBRATION_PRESETS: Record<
   {
     label: string;
     description: string;
-    patch: Omit<ColorCalibrationConfig, 'iccMode' | 'customIccMeta'>;
+    patch: Omit<ColorCalibrationConfig, 'iccMode' | 'customIccMeta' | 'richBlackMode'>;
   }
 > = {
   neutral: {
@@ -107,7 +112,8 @@ export function isColorAdjustmentActive(cfg?: ColorCalibrationConfig | null): bo
     cfg.yellowOffset !== 0 ||
     cfg.blackOffset !== 0 ||
     cfg.blueDePurple > 0 ||
-    cfg.totalInkLimitPercent < 399
+    cfg.totalInkLimitPercent < 399 ||
+    Boolean(cfg.richBlackMode && cfg.richBlackMode !== 'off')
   );
 }
 
@@ -120,9 +126,21 @@ function clamp255(v: number): number {
   return n < 0 ? 0 : n > 255 ? 255 : n;
 }
 
+export function isSolidBlackForDtf(rIn: number, gIn: number, bIn: number): boolean {
+  const maxIn = Math.max(rIn, gIn, bIn);
+  const minIn = Math.min(rIn, gIn, bIn);
+  const chromaIn = maxIn - minIn;
+  const lumIn = 0.299 * rIn + 0.587 * gIn + 0.114 * bIn;
+  return (
+    (maxIn <= 40 && chromaIn <= 12) ||
+    (maxIn <= 51 && chromaIn <= 10) ||
+    (lumIn <= 48.5 && chromaIn <= 10)
+  );
+}
+
 /**
  * Applies brightness, contrast, gamma, saturation, CMYK balance simulation,
- * and blue anti-purple compensation in RGB [0..255] space.
+ * and blue anti-purple compensation in RGB [0..255] space while keeping solid #000000 anchored.
  */
 export function calibrateRgbTuple(
   rIn: number,
@@ -130,13 +148,31 @@ export function calibrateRgbTuple(
   bIn: number,
   cfg: ColorCalibrationConfig
 ): [number, number, number] {
-  let r = rIn / 255;
-  let g = gIn / 255;
-  let b = bIn / 255;
+  let srcR = rIn;
+  let srcG = gIn;
+  let srcB = bIn;
 
-  // 1. Brightness (-30..+30 -> -0.18..+0.18)
+  // When Rich Black / Deep Black mode is active, also normalize CMYK-decoded blacks
+  // (#231F20, #30292B, #2C2E35) down to #000000 for RGB exports (TIFF RGB + W1, PNG, PDF).
+  if (cfg.richBlackMode && cfg.richBlackMode !== 'off') {
+    [srcR, srcG, srcB] = normalizeCmykDecodedPixel(srcR, srcG, srcB);
+  }
+
+  const maxSrc = Math.max(srcR, srcG, srcB);
+  const minSrc = Math.min(srcR, srcG, srcB);
+  if (maxSrc <= 8 && maxSrc - minSrc <= 4 && cfg.blackOffset >= -10) {
+    return [0, 0, 0];
+  }
+
+  let r = srcR / 255;
+  let g = srcG / 255;
+  let b = srcB / 255;
+
+  // 1. Brightness (-30..+30 -> -0.18..+0.18), tapered near deep shadows so blacks don't wash out
   if (cfg.brightness !== 0) {
-    const bShift = (cfg.brightness / 30) * 0.16;
+    const lumSrc = 0.299 * r + 0.587 * g + 0.114 * b;
+    const shadowGuard = cfg.brightness > 0 ? smoothstep(0.03, 0.18, lumSrc) : 1;
+    const bShift = (cfg.brightness / 30) * 0.16 * shadowGuard;
     r += bShift;
     g += bShift;
     b += bShift;
@@ -228,12 +264,12 @@ export function normalizeCmykDecodedPixel(
   const chroma = maxRgb - minRgb;
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
-  if (lum >= 115 || chroma >= 44) {
+  if (lum >= 118 || chroma >= 44) {
     return [r, g, b];
   }
 
-  const chromaW = 1 - smoothstep(10, 44, chroma);
-  if (lum <= 47) {
+  const chromaW = 1 - smoothstep(11, 44, chroma);
+  if (lum <= 50 || (maxRgb <= 54 && chroma <= 11)) {
     return [
       Math.round(r * (1 - chromaW)),
       Math.round(g * (1 - chromaW)),
@@ -241,11 +277,11 @@ export function normalizeCmykDecodedPixel(
     ];
   }
 
-  // Smoothly bridge lum 47..115 from 0 up to natural luminance without crushing 90% shadows
-  const tRamp = (lum - 47) / (115 - 47);
+  // Smoothly bridge lum 50..118 from 0 up to natural luminance without crushing 90% shadows
+  const tRamp = (lum - 50) / (118 - 50);
   const lumW = 1 - tRamp;
   const w = lumW * chromaW;
-  const bpFloor = 47 * w;
+  const bpFloor = 50 * w;
   const scale = 255 / Math.max(1, 255 - bpFloor);
 
   const r2 = clamp255((r - bpFloor) * scale);
@@ -276,7 +312,7 @@ export function normalizeCmykDecodedImageData(data: Uint8ClampedArray): void {
 /**
  * Converts sRGB [0..255] to clean, high-density DTF CMYK [0..255].
  * Uses saturation-aware GCR to prevent K pepper noise in vivid colors,
- * locks pure/dark blacks (#000000..#231F20 and decoded CMYK K100) to solid K=255 without CMY cast,
+ * locks pure/dark blacks (#000000..#30292B/#231F20 and decoded CMYK K100) to solid K=255 without CMY cast,
  * prevents warm-shadow yellow amplification, and gates sub-threshold minor-channel dust.
  */
 export function rgbToCleanDtfCmyk(
@@ -299,9 +335,9 @@ export function rgbToCleanDtfCmyk(
     return [0, 0, 0, 0];
   }
 
-  // 2. Solid Black & CMYK K100 lock (covers #000000, SWOP #231F20, FOGRA39 #1D1D1B,
-  //    and ag-psd/pdf.js DeviceCMYK K100 [44,46,53] + warm K100 blacks)
-  if ((maxRgb <= 40 && chroma255 <= 12) || (lum255 <= 46.5 && chroma255 <= 10)) {
+  // 2. Solid Black & CMYK K100 lock (covers #000000, SWOP #231F20, Illustrator RGB/Preview #30292B,
+  //    FOGRA39 #1D1D1B, and ag-psd/pdf.js DeviceCMYK K100 [44,46,53] + warm K100 blacks)
+  if (isSolidBlackForDtf(rr, gg, bb)) {
     return [0, 0, 0, 255];
   }
 
@@ -406,9 +442,61 @@ export function rgbToCleanDtfCmyk(
   ];
 }
 
+const RICH_BLACK_TARGETS: Record<Exclude<DeepBlackMode, 'off'>, [number, number, number]> = {
+  rich_dtf: [115 / 255, 90 / 255, 90 / 255],
+  ultra_rich: [140 / 255, 115 / 255, 115 / 255],
+};
+
+function applyRichBlackToCmyk(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  cIn: number,
+  mIn: number,
+  yIn: number,
+  kIn: number,
+  cfg: ColorCalibrationConfig
+): [number, number, number, number] {
+  const mode = cfg.richBlackMode;
+  if (!mode || mode === 'off') {
+    return [cIn, mIn, yIn, kIn];
+  }
+  const minIn = Math.min(rIn, gIn, bIn);
+  const maxIn = Math.max(rIn, gIn, bIn);
+  const chroma = maxIn - minIn;
+  if (minIn >= 250 && chroma <= 6) {
+    return [0, 0, 0, 0];
+  }
+
+  const lum = 0.299 * rIn + 0.587 * gIn + 0.114 * bIn;
+  if (lum >= 105 || chroma >= 28) {
+    return [cIn, mIn, yIn, kIn];
+  }
+
+  const isDeepNeutral = (maxIn <= 36 && chroma <= 12) || (lum <= 38 && chroma <= 12);
+  const w = isDeepNeutral
+    ? 1
+    : (1 - smoothstep(38, 105, lum)) * (1 - smoothstep(12, 28, chroma));
+  if (w <= 0.001) {
+    return [cIn, mIn, yIn, kIn];
+  }
+
+  const [baseC, baseM, baseY] = RICH_BLACK_TARGETS[mode];
+  const offsetScale = 1 + (cfg.blackOffset || 0) / 100;
+  const targetC = clamp01(baseC * offsetScale);
+  const targetM = clamp01(baseM * offsetScale);
+  const targetY = clamp01(baseY * offsetScale);
+
+  const kOut = Math.max(kIn, kIn + (1 - kIn) * w);
+  const cOut = Math.max(cIn, targetC * w);
+  const mOut = Math.max(mIn, targetM * w);
+  const yOut = Math.max(yIn, targetY * w);
+  return [cOut, mOut, yOut, kOut];
+}
+
 /**
  * Converts sRGB [0..255] to calibrated DTF CMYK [0..255] applying
- * tonal curve, C/M/Y/K channel balance, anti-purple blue trim, and Total Ink Limit (TIL).
+ * tonal curve, C/M/Y/K channel balance, anti-purple blue trim, Rich Black, and Total Ink Limit (TIL).
  */
 export function calibrateRgbToCmyk(
   rIn: number,
@@ -421,12 +509,8 @@ export function calibrateRgbToCmyk(
   let g = gIn;
   let b = bIn;
 
-  const maxIn = Math.max(rIn, gIn, bIn);
-  const minIn = Math.min(rIn, gIn, bIn);
-  const chromaIn = maxIn - minIn;
-  const lumIn = 0.299 * rIn + 0.587 * gIn + 0.114 * bIn;
-  const isSourceSolidBlack =
-    (maxIn <= 40 && chromaIn <= 12) || (lumIn <= 46.5 && chromaIn <= 10);
+  const solidBlack = isSolidBlackForDtf(rIn, gIn, bIn);
+  const isSourceSolidBlack = solidBlack;
 
   if (active && cfg && !isSourceSolidBlack) {
     // Apply tone + saturation in RGB first (without double-applying CMYK offsets)
@@ -482,6 +566,9 @@ export function calibrateRgbToCmyk(
     y = applyInkOffset(y, cfg.yellowOffset);
   }
   k = applyInkOffset(k, cfg.blackOffset);
+
+  // Apply DTF Rich Black (C+M+Y+K) when explicitly enabled
+  [c, m, y, k] = applyRichBlackToCmyk(rIn, gIn, bIn, c, m, y, k, cfg);
 
   // Total Ink Limit (TIL): 220%..400% -> 2.20..4.00
   const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
@@ -581,6 +668,8 @@ export function calibrateRgbToCmykWithIcc(
   y = applyInkOffset(y, cfg.yellowOffset);
   k = applyInkOffset(k, cfg.blackOffset);
 
+  [c, m, y, k] = applyRichBlackToCmyk(rIn, gIn, bIn, c, m, y, k, cfg);
+
   const tilLimit = Math.max(2.0, Math.min(4.0, (cfg.totalInkLimitPercent || 400) / 100));
   const totalInk = c + m + y + k;
   if (totalInk > tilLimit && totalInk > 0.001) {
@@ -626,5 +715,132 @@ export function applyColorCalibrationToImageData(
     data[i] = r;
     data[i + 1] = g;
     data[i + 2] = b;
+  }
+}
+
+function labLStarToSrgb255(lStar: number): number {
+  const fy = (Math.max(0, Math.min(100, lStar)) + 16) / 116;
+  const delta = 6 / 29;
+  const y = fy > delta ? fy * fy * fy : 3 * delta * delta * (fy - 4 / 29);
+  const srgb = y <= 0.0031308 ? 12.92 * y : 1.055 * Math.pow(y, 1 / 2.4) - 0.055;
+  return clamp255(srgb * 255);
+}
+
+/**
+ * Converts exported CMYK [0..255] values into a physical DTF film soft-proof RGB preview.
+ * Models single-channel K100 charcoal reflectance (including measured ICC blackPoint L*)
+ * vs deep jet density when K is backed by C+M+Y ink (Rich Black).
+ */
+export function cmykToDtfSoftProofRgb(
+  c255: number,
+  m255: number,
+  y255: number,
+  k255: number,
+  customIccMeta?: CustomIccMetadata | null
+): [number, number, number] {
+  const c = c255 / 255;
+  const m = m255 / 255;
+  const y = y255 / 255;
+  const k = k255 / 255;
+
+  const baseR = (1 - c * 0.94) * (1 - k * 0.96) * 255;
+  const baseG = (1 - m * 0.94) * (1 - k * 0.96) * 255;
+  const baseB = (1 - y * 0.94) * (1 - k * 0.96) * 255;
+
+  const measuredFloor =
+    customIccMeta?.blackPointLStar && customIccMeta.blackPointLStar >= 8
+      ? Math.min(58, Math.max(24, labLStarToSrgb255(customIccMeta.blackPointLStar)))
+      : 32;
+  const cmyBacking = clamp01((c + m + y) / (0.35 * 3));
+  const floor = measuredFloor * (1 - 0.85 * cmyBacking) * k;
+
+  return [
+    clamp255(Math.max(floor, baseR)),
+    clamp255(Math.max(floor, baseG)),
+    clamp255(Math.max(floor, baseB)),
+  ];
+}
+
+/**
+ * Renders the DTF comparison preview for either the "Asli / K100" side or the
+ * "Hasil Kalibrasi / ICC + Rich Black" side in ColorCalibrationModal.
+ */
+export function applyCalibrationPreviewToImageData(
+  data: Uint8ClampedArray,
+  cfg: ColorCalibrationConfig | null | undefined,
+  bakedIccLut: BakedRgbToCmykLut | null | undefined,
+  side: 'baseline' | 'calibrated'
+): void {
+  const hasRichBlack = Boolean(cfg?.enabled && cfg.richBlackMode && cfg.richBlackMode !== 'off');
+  const useCustomIcc = Boolean(bakedIccLut && cfg?.iccMode === 'custom_icc');
+  const active = isColorAdjustmentActive(cfg);
+
+  if (side === 'baseline') {
+    if (!hasRichBlack && !useCustomIcc) return;
+    // Show matte Pure-K100 / lifted-ICC black floor ONLY on dark neutral blacks so bright colors stay pure
+    const floorVal =
+      cfg?.customIccMeta?.blackPointLStar && cfg.customIccMeta.blackPointLStar >= 8
+        ? Math.min(54, Math.max(28, labLStarToSrgb255(cfg.customIccMeta.blackPointLStar)))
+        : 34;
+    const len = data.length;
+    for (let i = 0; i < len; i += 4) {
+      if (data[i + 3] === 0) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const maxRgb = Math.max(r, g, b);
+      const chroma = maxRgb - Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 56 && chroma < 16) {
+        const w = (1 - smoothstep(18, 56, lum)) * (1 - smoothstep(4, 16, chroma));
+        data[i] = clamp255(r + (floorVal - r) * w * 0.92);
+        data[i + 1] = clamp255(g + (floorVal - g) * w * 0.92);
+        data[i + 2] = clamp255(b + (floorVal - b) * w * 0.92);
+      }
+    }
+    return;
+  }
+
+  // Calibrated / Right half
+  if (!active && !useCustomIcc) return;
+
+  const len = data.length;
+  for (let i = 0; i < len; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+
+    if (useCustomIcc && bakedIccLut) {
+      const [c, m, y, k] = calibrateRgbToCmykWithIcc(r, g, b, cfg, (sr, sg, sb) =>
+        sampleBakedRgbToCmykLut(bakedIccLut, sr, sg, sb)
+      );
+      const [pr, pg, pb] = cmykToDtfSoftProofRgb(c, m, y, k, cfg?.customIccMeta);
+      data[i] = pr;
+      data[i + 1] = pg;
+      data[i + 2] = pb;
+    } else if (hasRichBlack && cfg) {
+      const [rAdj, gAdj, bAdj] = calibrateRgbTuple(r, g, b, cfg);
+      const [c, m, y, k] = calibrateRgbToCmyk(r, g, b, cfg);
+      const maxRgb = Math.max(r, g, b);
+      const chroma = maxRgb - Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 90 && chroma < 24) {
+        const [pr, pg, pb] = cmykToDtfSoftProofRgb(c, m, y, k, null);
+        const w = (1 - smoothstep(32, 90, lum)) * (1 - smoothstep(8, 24, chroma));
+        data[i] = clamp255(rAdj + (pr - rAdj) * w);
+        data[i + 1] = clamp255(gAdj + (pg - gAdj) * w);
+        data[i + 2] = clamp255(bAdj + (pb - bAdj) * w);
+      } else {
+        data[i] = rAdj;
+        data[i + 1] = gAdj;
+        data[i + 2] = bAdj;
+      }
+    } else if (cfg) {
+      const [rAdj, gAdj, bAdj] = calibrateRgbTuple(r, g, b, cfg);
+      data[i] = rAdj;
+      data[i + 1] = gAdj;
+      data[i + 2] = bAdj;
+    }
   }
 }

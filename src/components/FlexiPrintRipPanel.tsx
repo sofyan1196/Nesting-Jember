@@ -1,12 +1,14 @@
 import React from 'react';
 import { Sliders, Zap } from 'lucide-react';
 import type {
+  DeepBlackMode,
   ExportSettings,
   PrtColorCorrectionMode,
   PrtDitherMode,
   PrtQualityMode,
   SpotWhiteConfig,
 } from '../types/dtf';
+import { normalizeColorCalibration } from '../utils/colorCalibration';
 import {
   PRT_MAX_SAFE_BYTES,
   PRT_QUALITY_SPECS,
@@ -57,6 +59,10 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
   const colorCorrection = exportSettings.prtColorCorrection ?? 'use_icc';
   const ditherMode = exportSettings.prtDitherMode ?? 'stochastic_fs';
   const smoothGradients = Boolean(exportSettings.prtSmoothGradients);
+  const currentCal = normalizeColorCalibration(exportSettings.colorCalibration);
+  const richBlackMode: DeepBlackMode = currentCal.enabled
+    ? (currentCal.richBlackMode ?? 'off')
+    : 'off';
 
   const outputProfileLabel =
     colorCorrection === 'none'
@@ -316,6 +322,33 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
                 W {pct}%
               </option>
             ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Row 5b: Deep Black Density */}
+      <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-1.5 sm:gap-2">
+        <span className="sm:col-span-4 text-slate-400">Kepekatan Hitam</span>
+        <div className="sm:col-span-8">
+          <select
+            aria-label="Kepekatan Hitam DTF"
+            value={richBlackMode}
+            disabled={disabled || colorCorrection === 'none'}
+            onChange={(e) => {
+              const mode = e.target.value as DeepBlackMode;
+              onUpdateExportSettings({
+                colorCalibration: {
+                  ...currentCal,
+                  enabled: mode !== 'off' ? true : currentCal.enabled,
+                  richBlackMode: mode,
+                },
+              });
+            }}
+            className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500 disabled:opacity-50"
+          >
+            <option value="off">Standar ICC / Pure K100 (C0·M0·Y0·K100)</option>
+            <option value="rich_dtf">Hitam Pekat DTF — Rich Black (C45·M35·Y35·K100)</option>
+            <option value="ultra_rich">Ekstra Pekat — Ultra Rich (C55·M45·Y45·K100)</option>
           </select>
         </div>
       </div>

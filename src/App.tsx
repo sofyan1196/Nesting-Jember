@@ -2876,6 +2876,7 @@ export default function App() {
         assets={assets}
         selectedAssetId={selectedAssetId}
         exportSettings={exportSettings}
+        customIccBytes={customIccBytes}
         onUpdateExportSettings={(patch) =>
           setExportSettings((prev) => ({ ...prev, ...patch }))
         }

@@ -102,6 +102,8 @@ export type ColorCalibrationPresetId =
 
 export type IccProfileMode = 'none' | 'built_in_srgb' | 'custom_icc';
 
+export type DeepBlackMode = 'off' | 'rich_dtf' | 'ultra_rich';
+
 export interface CustomIccMetadata {
   fileName: string;
   description: string;
@@ -117,6 +119,10 @@ export interface CustomIccMetadata {
   qualityMode?: PrtQualityMode;
   deviceManufacturer?: string;
   deviceModel?: string;
+  blackPointLStar?: number;
+  whitePointLStar?: number;
+  b2aTagType?: string;
+  b2aGridSize?: number;
 }
 
 export interface ColorCalibrationConfig {
@@ -133,6 +139,7 @@ export interface ColorCalibrationConfig {
   blueDePurple: number;
   totalInkLimitPercent: number;
   iccMode: IccProfileMode;
+  richBlackMode?: DeepBlackMode;
   customIccMeta?: CustomIccMetadata | null;
 }
 
@@ -202,11 +209,13 @@ export interface ImportCandidate {
   autoTrim: boolean;
   selected: boolean;
   quantity: number;
+  cmykBlackNormalized?: boolean;
 }
 
 export interface ImportSession {
   fileName: string;
   sourceFormat: SourceFormat;
   totalArtboardsOrGroups: number;
+  cmykBlackNormalized?: boolean;
   candidates: ImportCandidate[];
 }

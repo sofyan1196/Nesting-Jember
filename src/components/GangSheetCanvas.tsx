@@ -1221,6 +1221,21 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                           Sisa {fillPct}%
                         </span>
                       )}
+                      {includeColorBar && (
+                        <span
+                          title="Color Bar CMYK-W aktif di sisi bawah panel saat preview & ekspor"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141518] border border-[#34373D] text-slate-200 font-sans text-[10px] whitespace-nowrap"
+                        >
+                          <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                            <span className="w-1.5 h-1.5 rounded-[1px] bg-[#00AEEF]" />
+                            <span className="w-1.5 h-1.5 rounded-[1px] bg-[#EC008C]" />
+                            <span className="w-1.5 h-1.5 rounded-[1px] bg-[#FFF200]" />
+                            <span className="w-1.5 h-1.5 rounded-[1px] bg-black border border-slate-600" />
+                            <span className="w-1.5 h-1.5 rounded-[1px] bg-white border border-slate-500" />
+                          </span>
+                          <span>CMYK-W</span>
+                        </span>
+                      )}
                       {isLockedPanel && (
                         <span className="font-sans text-amber-300 font-medium whitespace-nowrap">
                           · Terkunci (Sudah Print)
@@ -1324,8 +1339,9 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                       )}
 
                       {/* Automatic Bottom CMYK+W Purge Color Bar */}
-                      {includeColorBar && panel.items.length > 0 && (
+                      {includeColorBar && (
                         <div
+                          data-testid={`panel-${panel.sheetIndex}-color-bar`}
                           className="absolute left-0 right-0 pointer-events-none z-0"
                           style={{
                             top: colorBarPlacement.topCm * pxPerCm,
