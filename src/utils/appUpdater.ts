@@ -183,7 +183,7 @@ export function getInitialWebUpdaterStatus(): AppUpdaterStatus {
     autoCheckOnStartup: prefs.autoCheckOnStartup,
     message: prefs.feedUrl
       ? 'Siap memeriksa pembaruan dari server rilis.'
-      : 'Isi URL server rilis (GitHub Releases / hosting) untuk mengaktifkan Auto-Updater Windows .exe.',
+      : 'Tempel URL repo GitHub publik (contoh: https://github.com/username/Nesting-Jember) untuk cek pembaruan Windows .exe.',
   };
 }
 

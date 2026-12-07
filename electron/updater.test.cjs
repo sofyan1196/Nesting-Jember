@@ -75,3 +75,29 @@ test('electron updater parses GitHub Releases style JSON payload', () => {
     'https://github.com/org/repo/releases/download/v2.0.0/setup.exe'
   );
 });
+
+test('electron updater prioritizes Setup installer over Portable EXE in GitHub Releases assets', () => {
+  const ghJson = JSON.stringify({
+    tag_name: 'v2.1.0',
+    body: 'Tambah auto-release',
+    assets: [
+      {
+        name: 'SofNest-Studio-Portable-2.1.0.exe',
+        browser_download_url:
+          'https://github.com/org/Nesting-Jember/releases/download/v2.1.0/SofNest-Studio-Portable-2.1.0.exe',
+      },
+      {
+        name: 'SofNest-Studio-Setup-2.1.0.exe',
+        browser_download_url:
+          'https://github.com/org/Nesting-Jember/releases/download/v2.1.0/SofNest-Studio-Setup-2.1.0.exe',
+      },
+    ],
+  });
+  const parsed = parseReleaseFeedText(ghJson, '1.0.0', 'https://api.github.com');
+  assert.ok(parsed);
+  assert.equal(parsed.version, '2.1.0');
+  assert.equal(
+    parsed.downloadUrl,
+    'https://github.com/org/Nesting-Jember/releases/download/v2.1.0/SofNest-Studio-Setup-2.1.0.exe'
+  );
+});

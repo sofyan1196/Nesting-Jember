@@ -133,11 +133,20 @@ function parseReleaseFeedText(rawText, currentVersion, baseUrl) {
       if (!parseSemver(ver)) return null;
       let downloadUrl = json.downloadUrl || json.url || '';
       if (!downloadUrl && Array.isArray(json.assets)) {
-        const exeAsset = json.assets.find(
-          (a) => a && typeof a.name === 'string' && /\.exe$/i.test(a.name)
+        const exeAssets = json.assets.filter(
+          (a) =>
+            a &&
+            typeof a.name === 'string' &&
+            /\.exe$/i.test(a.name) &&
+            typeof a.browser_download_url === 'string' &&
+            a.browser_download_url.length > 0
         );
-        if (exeAsset && exeAsset.browser_download_url) {
-          downloadUrl = exeAsset.browser_download_url;
+        const preferredExe =
+          exeAssets.find((a) => /(setup|installer)/i.test(a.name) && !/portable/i.test(a.name)) ||
+          exeAssets.find((a) => !/portable/i.test(a.name)) ||
+          exeAssets[0];
+        if (preferredExe) {
+          downloadUrl = preferredExe.browser_download_url;
         }
       }
       downloadUrl = resolveRelativeDownloadUrl(downloadUrl, baseUrl);
@@ -156,17 +165,23 @@ function parseReleaseFeedText(rawText, currentVersion, baseUrl) {
   if (!verMatch) return null;
   const ver = verMatch[1].trim().replace(/^v/i, '');
   if (!parseSemver(ver)) return null;
-  const pathMatch = /^path:\s*['"]?([^\r\n'"]+)['"]?/m.exec(text);
+  const pathMatch = /^(?:path|url):\s*['"]?([^\r\n'"]+)['"]?/m.exec(text);
   const downloadUrl = resolveRelativeDownloadUrl(
     pathMatch ? pathMatch[1].trim() : '',
     baseUrl
   );
-  const notesMatch = /^releaseNotes:\s*\|?\s*\r?\n([\s\S]*?)(?:\r?\n[a-zA-Z0-9_-]+:|\s*$)/m.exec(
+  const multiNotesMatch = /^releaseNotes:\s*\|?\s*\r?\n([\s\S]*?)(?:\r?\n[a-zA-Z0-9_-]+:|\s*$)/m.exec(
     text
   );
+  const inlineNotesMatch = /^releaseNotes:\s*['"]?([^\r\n|'"]+)['"]?/m.exec(text);
+  const releaseNotes = multiNotesMatch
+    ? multiNotesMatch[1].trim()
+    : inlineNotesMatch
+      ? inlineNotesMatch[1].trim()
+      : '';
   return {
     version: ver,
-    releaseNotes: notesMatch ? notesMatch[1].trim() : '',
+    releaseNotes,
     downloadUrl,
     hasUpdate: compareSemver(currentVersion, ver) < 0,
   };
@@ -405,7 +420,7 @@ function createDesktopUpdaterController({ app, shell, getMainWindow }) {
     if (!prefs.feedUrl) {
       return broadcast({
         state: 'unconfigured',
-        message: 'Masukkan URL server rilis terlebih dahulu (contoh: https://domain.com/releases/win).',
+        message: 'Tempel URL repo GitHub publik terlebih dahulu (contoh: https://github.com/username/Nesting-Jember).',
       });
     }
 

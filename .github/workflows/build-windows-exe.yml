@@ -10,6 +10,8 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -20,6 +22,10 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Read app version from package.json
+        id: pkg
+        run: node -e "const fs=require('fs'); const v=require('./package.json').version; fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + v + '\n');"
+
       - name: Install application dependencies
         run: npm install
 
@@ -29,10 +35,26 @@ jobs:
       - name: Build Windows Installer & Portable EXE
         run: npm run dist:win
 
-      - name: Upload EXE artifacts
+      - name: Upload EXE & update metadata artifacts
         uses: actions/upload-artifact@v4
         with:
           name: nestprint-studio-windows-exe
           path: |
             release/*.exe
+            release/*.blockmap
+            release/latest.yml
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pkg.outputs.version }}
+          name: SofNest Studio v${{ steps.pkg.outputs.version }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

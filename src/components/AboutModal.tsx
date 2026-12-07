@@ -122,7 +122,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
         feedUrl: '',
         state: 'unconfigured',
         message:
-          'Masukkan URL server rilis terlebih dahulu (contoh: https://rilis.tokoanda.com/win) lalu klik Cek Pembaruan.',
+          'Tempel URL repo GitHub publik terlebih dahulu (contoh: https://github.com/username/Nesting-Jember) lalu klik Cek Pembaruan.',
       }));
       return;
     }
@@ -289,7 +289,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
               <div className="flex flex-col sm:flex-row sm:items-end gap-2">
                 <label className="flex-1 block">
                   <span className="block text-[11px] text-slate-400 mb-1">
-                    URL Server Pembaruan (Folder Rilis <span className="font-mono-num">latest.yml</span> / GitHub Releases)
+                    URL Repositori GitHub Public / Folder Rilis (<span className="font-mono-num">latest.yml</span>)
                   </span>
                   <input
                     type="url"
@@ -297,7 +297,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
                     disabled={isBusyUpdater}
                     onChange={(e) => setFeedUrlInput(e.target.value)}
                     onBlur={() => void handleSaveFeedPrefs()}
-                    placeholder="https://rilis.domainanda.com/sofnest/win"
+                    placeholder="https://github.com/username/Nesting-Jember"
                     className="w-full h-9 px-3 text-xs font-mono-num bg-[#141518] border border-[#34373D] rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
                   />
                 </label>
@@ -352,6 +352,16 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
                 </div>
               )}
 
+              {(updaterStatus.state === 'available' || updaterStatus.state === 'downloaded') &&
+                updaterStatus.releaseNotes && (
+                  <div className="rounded border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-[11px] text-emerald-100/90 whitespace-pre-line max-h-28 overflow-y-auto">
+                    <div className="font-semibold text-emerald-300 mb-0.5">
+                      Catatan Rilis v{updaterStatus.availableVersion}:
+                    </div>
+                    {updaterStatus.releaseNotes}
+                  </div>
+                )}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-[#2A2D33]">
                 <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer select-none">
                   <input
@@ -373,6 +383,23 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
                   </span>
                 </span>
               </div>
+
+              <details className="pt-1 border-t border-[#2A2D33] text-[11px] text-slate-400">
+                <summary className="cursor-pointer select-none text-slate-300 hover:text-sky-300 transition-colors">
+                  Cara rilis &amp; update otomatis lewat GitHub Releases (Public)
+                </summary>
+                <ol className="mt-2 space-y-1 pl-4 list-decimal text-slate-400 leading-relaxed">
+                  <li>
+                    Pastikan repositori GitHub bersifat <strong className="text-slate-200">Public</strong>, lalu tempel URL repo (contoh <span className="font-mono-num text-slate-300">https://github.com/username/Nesting-Jember</span>) pada kolom di atas.
+                  </li>
+                  <li>
+                    Setiap kali ada perubahan fitur, naikkan nomor <span className="font-mono-num text-slate-300">version</span> di <span className="font-mono-num text-slate-300">package.json</span> (misal <span className="font-mono-num text-slate-300">1.0.0 → 1.0.1</span>) lalu <span className="font-mono-num text-slate-300">push</span> ke branch <span className="font-mono-num text-slate-300">main</span> atau <span className="font-mono-num text-slate-300">master</span>.
+                  </li>
+                  <li>
+                    GitHub Actions otomatis menerbitkan GitHub Release baru berisi installer <span className="font-mono-num text-slate-300">Setup .exe</span> &amp; <span className="font-mono-num text-slate-300">latest.yml</span>. Di aplikasi PC produksi tinggal klik <strong className="text-slate-200">Cek Pembaruan → Unduh → Restart &amp; Pasang</strong>.
+                  </li>
+                </ol>
+              </details>
             </div>
           </section>
 

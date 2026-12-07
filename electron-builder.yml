@@ -35,6 +35,6 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: SofNest Studio
-  artifactName: "${productName} Setup ${version}.${ext}"
+  artifactName: "SofNest-Studio-Setup-${version}.${ext}"
 portable:
-  artifactName: "${productName} Portable ${version}.${ext}"
+  artifactName: "SofNest-Studio-Portable-${version}.${ext}"
