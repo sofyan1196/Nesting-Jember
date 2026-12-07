@@ -1056,9 +1056,10 @@ export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToC
         // Ensure near-black neutrals don't print washed-out pale gray on DTF film
         const maxRgb = Math.max(r, g, b);
         const chromaRgb = maxRgb - Math.min(r, g, b);
-        if (maxRgb <= 28 && chromaRgb <= 10 && kB < 245) {
-          const shadowW = (1 - maxRgb / 28) * (1 - chromaRgb / 10);
-          kB = Math.max(kB, Math.round(kB + (255 - kB) * shadowW));
+        const lumRgb = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (((maxRgb <= 40 && chromaRgb <= 12) || (lumRgb <= 46.5 && chromaRgb <= 10)) && kB < 245) {
+          const shadowW = Math.min(1, (1 - lumRgb / 52) * (1 - chromaRgb / 14));
+          kB = Math.max(kB, Math.round(kB + (255 - kB) * Math.max(0.65, shadowW)));
         }
 
         data[idx] = cB <= 4 ? 0 : cB;

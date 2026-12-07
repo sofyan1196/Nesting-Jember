@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Calendar,
+  Check,
   CheckCircle2,
   Download,
   FolderOpen,
@@ -8,6 +10,7 @@ import {
   FolderSearch,
   HardDriveDownload,
   Image as ImageIcon,
+  Layers,
   Plus,
   Save,
   Search,
@@ -15,11 +18,13 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
+import type { DesignAsset } from '../types/dtf';
 import {
   buildProjectFilename,
   formatProjectDateLabel,
   getTodayDateKey,
   normalizeDateKey,
+  type RestoredProjectState,
   type SavedProjectSummary,
 } from '../utils/workspaceStorage';
 import {
@@ -28,6 +33,11 @@ import {
   scanDesktopProjectFolder,
   type DesktopScannedNestprintItem,
 } from '../utils/hotFolderBridge';
+import {
+  buildAssetArchiveFilename,
+  dedupeArchiveFilenames,
+  formatCmCompact,
+} from '../utils/assetArchive';
 
 interface ProjectManagerModalProps {
   isOpen: boolean;
@@ -63,6 +73,21 @@ interface ProjectManagerModalProps {
     content: string;
   }) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
+  onInspectSavedProject: (id: string) => Promise<RestoredProjectState | null>;
+  onInspectProjectFile: (file: File) => Promise<RestoredProjectState>;
+  onInspectDesktopProjectPayload?: (payload: {
+    name: string;
+    filePath: string;
+    content: string;
+  }) => Promise<RestoredProjectState>;
+  onDownloadArchivedAssetPng: (
+    asset: DesignAsset,
+    filenameOverride?: string
+  ) => Promise<void>;
+  onAddArchivedAssetsToCanvas: (
+    assets: DesignAsset[],
+    options?: { preserveArchiveQuantity?: boolean; sourceProjectName?: string }
+  ) => void;
 }
 
 function formatTimeHm(ts: number): string {
@@ -102,6 +127,11 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   onImportProjectFile,
   onImportDesktopProjectPayload,
   onDeleteProject,
+  onInspectSavedProject,
+  onInspectProjectFile,
+  onInspectDesktopProjectPayload,
+  onDownloadArchivedAssetPng,
+  onAddArchivedAssetsToCanvas,
 }) => {
   const [nameInput, setNameInput] = useState<string>('');
   const [dateInput, setDateInput] = useState<string>(getTodayDateKey());
@@ -112,11 +142,25 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [scannedFolderDir, setScannedFolderDir] = useState<string | null>(null);
   const [scannedFolderItems, setScannedFolderItems] = useState<DesktopScannedNestprintItem[]>([]);
+  const [inspectedArchive, setInspectedArchive] = useState<RestoredProjectState | null>(null);
+  const [inspectSearchQuery, setInspectSearchQuery] = useState<string>('');
+  const [batchDownloadProgress, setBatchDownloadProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [recentlyAddedIds, setRecentlyAddedIds] = useState<Record<string, boolean>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inspectFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setInspectedArchive(null);
+      setInspectSearchQuery('');
+      setBatchDownloadProgress(null);
+      setRecentlyAddedIds({});
+      return;
+    }
     const today = getTodayDateKey();
     setDateInput(normalizeDateKey(activeProjectDate || today));
     setNameInput(activeProjectName || `Order DTF ${today}`);
@@ -152,6 +196,16 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     }
     return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [projects, searchQuery, dateFilter]);
+
+  const filteredInspectedAssets = useMemo(() => {
+    if (!inspectedArchive) return [];
+    const q = inspectSearchQuery.trim().toLowerCase();
+    if (!q) return inspectedArchive.assets;
+    return inspectedArchive.assets.filter((a) => {
+      const archiveName = buildAssetArchiveFilename(a.name, a.widthCm, a.heightCm).toLowerCase();
+      return a.name.toLowerCase().includes(q) || archiveName.includes(q);
+    });
+  }, [inspectedArchive, inspectSearchQuery]);
 
   if (!isOpen) return null;
 
@@ -287,6 +341,112 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     }
   };
 
+  const handleInspectSaved = async (id: string) => {
+    setErrorMsg(null);
+    setBusyAction(`inspect_${id}`);
+    try {
+      const restored = await onInspectSavedProject(id);
+      if (!restored) {
+        throw new Error('Data proyek tidak ditemukan atau sudah terhapus.');
+      }
+      setInspectedArchive(restored);
+      setInspectSearchQuery('');
+      setRecentlyAddedIds({});
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca isi proyek.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInspectFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    setBusyAction('inspect_file');
+    try {
+      const restored = await onInspectProjectFile(file);
+      setInspectedArchive(restored);
+      setInspectSearchQuery('');
+      setRecentlyAddedIds({});
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca isi file .nestprint.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInspectScannedFile = async (item: DesktopScannedNestprintItem) => {
+    if (!onInspectDesktopProjectPayload) return;
+    setErrorMsg(null);
+    setBusyAction(`scan_inspect_${item.filePath}`);
+    try {
+      const payload = await openDesktopProjectFileByPath(item.filePath);
+      if (!payload) {
+        throw new Error(`File "${item.name}" tidak bisa dibaca dari disk.`);
+      }
+      const restored = await onInspectDesktopProjectPayload(payload);
+      setInspectedArchive(restored);
+      setInspectSearchQuery('');
+      setRecentlyAddedIds({});
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membaca isi file .nestprint.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadOneArchiveAsset = async (asset: DesignAsset) => {
+    setErrorMsg(null);
+    setBusyAction(`dl_asset_${asset.id}`);
+    try {
+      await onDownloadArchivedAssetPng(asset);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor file PNG.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadAllArchiveAssets = async (targetAssets: DesignAsset[]) => {
+    if (targetAssets.length === 0) return;
+    setErrorMsg(null);
+    setBusyAction('dl_all_assets');
+    const filenames = dedupeArchiveFilenames(
+      targetAssets.map((a) => buildAssetArchiveFilename(a.name, a.widthCm, a.heightCm))
+    );
+    try {
+      for (let i = 0; i < targetAssets.length; i++) {
+        setBatchDownloadProgress({ current: i + 1, total: targetAssets.length });
+        await onDownloadArchivedAssetPng(targetAssets[i], filenames[i]);
+        if (i < targetAssets.length - 1) {
+          await new Promise((r) => setTimeout(r, 180));
+        }
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunduh seluruh file PNG.');
+    } finally {
+      setBatchDownloadProgress(null);
+      setBusyAction(null);
+    }
+  };
+
+  const markAssetAddedFeedback = (assetIds: string[]) => {
+    setRecentlyAddedIds((prev) => {
+      const next = { ...prev };
+      for (const id of assetIds) next[id] = true;
+      return next;
+    });
+    window.setTimeout(() => {
+      setRecentlyAddedIds((prev) => {
+        const next = { ...prev };
+        for (const id of assetIds) delete next[id];
+        return next;
+      });
+    }, 2200);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
@@ -297,22 +457,51 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
       <div className="w-full max-w-3xl max-h-[88vh] flex flex-col bg-[#232529] border border-[#34373D] rounded-lg shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#34373D] flex items-start justify-between gap-4 shrink-0">
-          <div>
-            <h2
-              id="project-manager-title"
-              className="font-display text-base font-semibold text-slate-100"
-            >
-              Simpan &amp; Buka Proyek Per Tanggal
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Simpan susunan nesting beserta ukuran &amp; pengaturan Spot White per tanggal agar
-              tinggal buka kembali saat cetak ulang.
-            </p>
-          </div>
+          {inspectedArchive ? (
+            <div className="flex items-start gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedArchive(null);
+                  setInspectSearchQuery('');
+                }}
+                disabled={busyAction !== null}
+                className="mt-0.5 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Kembali</span>
+              </button>
+              <div className="min-w-0">
+                <h2
+                  id="project-manager-title"
+                  className="font-display text-base font-semibold text-slate-100 truncate"
+                >
+                  Isi Desain: {inspectedArchive.name}
+                </h2>
+                <p className="text-xs font-mono tabular-nums text-slate-400 mt-0.5 truncate">
+                  {inspectedArchive.projectDate} · {inspectedArchive.assets.length} file desain ·{' '}
+                  {inspectedArchive.placedItems.length} pcs tersusun
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <h2
+                id="project-manager-title"
+                className="font-display text-base font-semibold text-slate-100"
+              >
+                Simpan &amp; Buka Proyek Per Tanggal
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Simpan susunan nesting beserta ukuran &amp; pengaturan Spot White per tanggal agar
+                tinggal buka kembali atau ambil filenya saat cetak ulang.
+              </p>
+            </div>
+          )}
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-[#2C2F35] transition-colors"
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-[#2C2F35] transition-colors shrink-0"
             aria-label="Tutup jendela proyek"
           >
             <X className="w-4 h-4" />
@@ -326,6 +515,171 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               {errorMsg}
             </div>
           )}
+
+          {inspectedArchive ? (
+            <section className="space-y-4">
+              {/* Archive Inspector Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={inspectSearchQuery}
+                    onChange={(e) => setInspectSearchQuery(e.target.value)}
+                    placeholder="Cari file desain di dalam arsip..."
+                    className="w-full h-9 pl-8 pr-3 text-xs bg-[#1A1B1E] border border-[#34373D] rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={filteredInspectedAssets.length === 0 || busyAction !== null}
+                    onClick={() => handleDownloadAllArchiveAssets(filteredInspectedAssets)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-emerald-500/40 disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>
+                      {batchDownloadProgress
+                        ? `Mengunduh ${batchDownloadProgress.current}/${batchDownloadProgress.total}...`
+                        : `Unduh Semua PNG (${filteredInspectedAssets.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredInspectedAssets.length === 0 || busyAction !== null}
+                    onClick={() => {
+                      onAddArchivedAssetsToCanvas(filteredInspectedAssets, {
+                        preserveArchiveQuantity: true,
+                        sourceProjectName: inspectedArchive.name,
+                      });
+                      markAssetAddedFeedback(filteredInspectedAssets.map((a) => a.id));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Semua ke Kanvas</span>
+                  </button>
+                </div>
+              </div>
+
+              {inspectedArchive.assets.length === 0 ? (
+                <div className="py-10 px-4 text-center bg-[#1A1B1E] border border-[#34373D] rounded-lg space-y-2">
+                  <p className="text-xs text-slate-300 font-medium">
+                    Arsip proyek ini tidak memiliki file desain.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedArchive(null)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#232529] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35]"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Kembali ke Daftar Proyek</span>
+                  </button>
+                </div>
+              ) : filteredInspectedAssets.length === 0 ? (
+                <div className="py-10 px-4 text-center bg-[#1A1B1E] border border-[#34373D] rounded-lg">
+                  <p className="text-xs text-slate-300">
+                    Tidak ada file desain yang cocok dengan &ldquo;{inspectSearchQuery}&rdquo;.
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-[#1A1B1E] border border-[#34373D] rounded-lg divide-y divide-[#2B2E34] overflow-hidden">
+                  {filteredInspectedAssets.map((asset) => {
+                    const outFilename = buildAssetArchiveFilename(
+                      asset.name,
+                      asset.widthCm,
+                      asset.heightCm
+                    );
+                    const isAdded = Boolean(recentlyAddedIds[asset.id]);
+                    const isDownloadingThis = busyAction === `dl_asset_${asset.id}`;
+                    return (
+                      <div
+                        key={asset.id}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#232529]/60 transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-12 h-12 rounded checkerboard-sm border border-[#34373D] shrink-0 overflow-hidden flex items-center justify-center p-0.5">
+                            <img
+                              src={asset.previewUrl}
+                              alt={asset.name}
+                              decoding="async"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                          <div className="min-w-0 space-y-0.5">
+                            <p
+                              className="text-xs font-medium text-slate-100 truncate"
+                              title={asset.name}
+                            >
+                              {asset.name}
+                            </p>
+                            <p
+                              className="text-[11px] font-mono text-sky-300/90 truncate"
+                              title={outFilename}
+                            >
+                              {outFilename}
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums text-slate-400 truncate">
+                              {formatCmCompact(asset.widthCm)} × {formatCmCompact(asset.heightCm)} cm
+                              {' · '}
+                              {asset.pixelWidth} × {asset.pixelHeight} px
+                              {' · '}
+                              {asset.sourceDpi} DPI
+                              {' · '}
+                              Qty arsip {asset.quantity} pcs
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => handleDownloadOneArchiveAsset(asset)}
+                            title={`Unduh PNG transparan (${outFilename})`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#232529] border border-[#34373D] text-slate-200 hover:text-emerald-300 hover:border-emerald-500/40 disabled:opacity-40 transition-colors whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>{isDownloadingThis ? 'Menyimpan...' : 'Unduh PNG'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => {
+                              onAddArchivedAssetsToCanvas([asset], {
+                                preserveArchiveQuantity: false,
+                                sourceProjectName: inspectedArchive.name,
+                              });
+                              markAssetAddedFeedback([asset.id]);
+                            }}
+                            title="Tambahkan desain ini ke kanvas aktif tanpa menimpa susunan lain"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-white transition-colors whitespace-nowrap disabled:opacity-40 ${
+                              isAdded
+                                ? 'bg-emerald-600 hover:bg-emerald-500'
+                                : 'bg-sky-600 hover:bg-sky-500'
+                            }`}
+                          >
+                            {isAdded ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Ditambahkan</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>+ Ke Kanvas</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
 
           {/* Save Current Workspace Card */}
           <section className="bg-[#1A1B1E] border border-[#34373D] rounded-lg p-4 space-y-3">
@@ -542,12 +896,19 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   onChange={handleFilePicked}
                   className="hidden"
                 />
+                <input
+                  ref={inspectFileInputRef}
+                  type="file"
+                  accept=".nestprint,.json"
+                  onChange={handleInspectFilePicked}
+                  className="hidden"
+                />
                 {isElectronDesktop() && (
                   <button
                     type="button"
                     onClick={handleScanDesktopFolder}
                     disabled={busyAction !== null}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors whitespace-nowrap"
                   >
                     <FolderSearch className="w-3.5 h-3.5 text-emerald-400" />
                     {busyAction === 'scan_folder'
@@ -557,9 +918,19 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                 )}
                 <button
                   type="button"
+                  onClick={() => inspectFileInputRef.current?.click()}
+                  disabled={busyAction !== null}
+                  title="Ambil atau unduh file desain tertentu dari file .nestprint tanpa menimpa kanvas aktif"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-emerald-500/50 transition-colors whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                  {busyAction === 'inspect_file' ? 'Membaca isi...' : 'Ambil dari .nestprint'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={busyAction !== null}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-sky-500/50 transition-colors whitespace-nowrap"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
                   {busyAction === 'import_file' ? 'Membuka file...' : 'Buka File .nestprint'}
@@ -608,7 +979,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                             <ImageIcon className="w-4 h-4 text-slate-500" />
                           )}
                         </div>
-                        <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="min-w-0 flex-1 space-y-1">
                           <div className="text-[11px] font-medium text-slate-100 truncate">
                             {item.projectName || item.name}
                           </div>
@@ -616,14 +987,31 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                             {item.assetCount ?? 0} desain · {item.placedCount ?? 0} pcs ·{' '}
                             {(item.sizeBytes / 1024).toFixed(0)} KB
                           </div>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => handleOpenScannedFile(item)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40"
-                          >
-                            Buka
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleOpenScannedFile(item)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
+                            >
+                              Buka
+                            </button>
+                            {onInspectDesktopProjectPayload && (
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => handleInspectScannedFile(item)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded bg-[#232529] border border-[#34373D] text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 disabled:opacity-40 whitespace-nowrap"
+                              >
+                                <Layers className="w-2.5 h-2.5" />
+                                <span>
+                                  {busyAction === `scan_inspect_${item.filePath}`
+                                    ? 'Memuat...'
+                                    : 'Isi File'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -757,19 +1145,31 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
+                                onClick={() => handleInspectSaved(p.id)}
+                                disabled={busyAction !== null}
+                                title="Lihat daftar desain di proyek ini untuk diunduh PNG atau diambil ke kanvas"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-[#232529] border border-[#34373D] text-slate-200 hover:text-emerald-300 hover:border-emerald-500/40 disabled:opacity-40 transition-colors whitespace-nowrap"
+                              >
+                                <Layers className="w-3.5 h-3.5" />
+                                <span>
+                                  {busyAction === `inspect_${p.id}` ? 'Memuat...' : 'Isi File'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleOpenSaved(p.id)}
                                 disabled={busyAction !== null}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 transition-colors"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 transition-colors whitespace-nowrap"
                               >
                                 <FolderOpen className="w-3.5 h-3.5" />
-                                {busyAction === `load_${p.id}` ? 'Membuka...' : 'Buka'}
+                                <span>{busyAction === `load_${p.id}` ? 'Membuka...' : 'Buka'}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleDownloadSavedFile(p.id)}
                                 disabled={busyAction !== null}
                                 title="Simpan ke file .nestprint"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded bg-[#232529] border border-[#34373D] text-slate-300 hover:text-slate-100 hover:bg-[#2C2F35] disabled:opacity-40 transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded bg-[#232529] border border-[#34373D] text-slate-300 hover:text-slate-100 hover:bg-[#2C2F35] disabled:opacity-40 transition-colors whitespace-nowrap"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span className="hidden md:inline">.nestprint</span>
@@ -815,6 +1215,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
       </div>
     </div>

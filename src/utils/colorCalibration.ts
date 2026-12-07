@@ -203,11 +203,81 @@ export function calibrateRgbTuple(
   return [clamp255(r * 255), clamp255(g * 255), clamp255(b * 255)];
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Applies smooth Black-Point Compensation (BPC) to sRGB pixels decoded from CMYK
+ * sources (e.g. Photoshop CMYK PSD / DeviceCMYK PDF / CMYK JPEG) where pure K=100%
+ * is decoded with a lifted coated-paper black floor (~RGB [44,46,53] or [35,31,32]).
+ * Midtones, skin tones, and chromatic colors remain untouched.
+ */
+export function normalizeCmykDecodedPixel(
+  rIn: number,
+  gIn: number,
+  bIn: number
+): [number, number, number] {
+  const r = clamp255(rIn);
+  const g = clamp255(gIn);
+  const b = clamp255(bIn);
+
+  const maxRgb = Math.max(r, g, b);
+  const minRgb = Math.min(r, g, b);
+  const chroma = maxRgb - minRgb;
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+  if (lum >= 115 || chroma >= 44) {
+    return [r, g, b];
+  }
+
+  const chromaW = 1 - smoothstep(10, 44, chroma);
+  if (lum <= 47) {
+    return [
+      Math.round(r * (1 - chromaW)),
+      Math.round(g * (1 - chromaW)),
+      Math.round(b * (1 - chromaW)),
+    ];
+  }
+
+  // Smoothly bridge lum 47..115 from 0 up to natural luminance without crushing 90% shadows
+  const tRamp = (lum - 47) / (115 - 47);
+  const lumW = 1 - tRamp;
+  const w = lumW * chromaW;
+  const bpFloor = 47 * w;
+  const scale = 255 / Math.max(1, 255 - bpFloor);
+
+  const r2 = clamp255((r - bpFloor) * scale);
+  const g2 = clamp255((g - bpFloor) * scale);
+  const b2 = clamp255((b - bpFloor) * scale);
+
+  const neutPull = lumW * lumW * (1 - smoothstep(8, 22, chroma));
+  const avg = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
+
+  return [
+    clamp255(r2 + (avg - r2) * neutPull),
+    clamp255(g2 + (avg - g2) * neutPull),
+    clamp255(b2 + (avg - b2) * neutPull),
+  ];
+}
+
+export function normalizeCmykDecodedImageData(data: Uint8ClampedArray): void {
+  const len = data.length;
+  for (let i = 0; i < len; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const [r, g, b] = normalizeCmykDecodedPixel(data[i], data[i + 1], data[i + 2]);
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}
+
 /**
  * Converts sRGB [0..255] to clean, high-density DTF CMYK [0..255].
  * Uses saturation-aware GCR to prevent K pepper noise in vivid colors,
- * locks pure/dark blacks (#000000..#231F20) to solid K=255 without CMY speckles,
- * and gates sub-threshold minor-channel dust.
+ * locks pure/dark blacks (#000000..#231F20 and decoded CMYK K100) to solid K=255 without CMY cast,
+ * prevents warm-shadow yellow amplification, and gates sub-threshold minor-channel dust.
  */
 export function rgbToCleanDtfCmyk(
   rIn: number,
@@ -221,14 +291,17 @@ export function rgbToCleanDtfCmyk(
   const maxRgb = Math.max(rr, gg, bb);
   const minRgb = Math.min(rr, gg, bb);
   const chroma255 = maxRgb - minRgb;
+  const lum01 = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255;
+  const lum255 = lum01 * 255;
 
   // 1. White / near-white highlight gate (zero speckle dots on white background)
   if (minRgb >= 250 && chroma255 <= 6) {
     return [0, 0, 0, 0];
   }
 
-  // 2. Solid Black & near-black lock (covers #000000 and Illustrator/Corel #231F20 K100)
-  if (maxRgb <= 36 && chroma255 <= 10) {
+  // 2. Solid Black & CMYK K100 lock (covers #000000, SWOP #231F20, FOGRA39 #1D1D1B,
+  //    and ag-psd/pdf.js DeviceCMYK K100 [44,46,53] + warm K100 blacks)
+  if ((maxRgb <= 40 && chroma255 <= 12) || (lum255 <= 46.5 && chroma255 <= 10)) {
     return [0, 0, 0, 255];
   }
 
@@ -242,12 +315,15 @@ export function rgbToCleanDtfCmyk(
     return v + (boosted - v) * w;
   };
 
-  const lum01 = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255;
   const neutralKRaw = clamp01(1 - lum01);
-  const neutralK =
-    maxRgb <= 36
-      ? 1
-      : boostDominantInk(Math.min(1, neutralKRaw * 1.04));
+  let neutralK = boostDominantInk(Math.min(1, neutralKRaw * 1.04));
+  if (lum255 <= 46.5) {
+    neutralK = 1;
+  } else if (lum255 < 110) {
+    // Smooth shadow density curve bridging CMYK K100 into neutral gray ramp
+    const shadowT = 1 - (lum255 - 46.5) / (110 - 46.5);
+    neutralK = neutralK + (1 - neutralK) * (shadowT * shadowT * 0.42);
+  }
 
   if (chroma255 <= 4) {
     const outK = clamp255(neutralK * 255);
@@ -276,11 +352,14 @@ export function rgbToCleanDtfCmyk(
   let y = k >= 0.996 ? 0 : Math.max(0, (y0 - k) / invK);
 
   // 5. Opposite-channel noise suppression + dominant ink density lift
+  // Only boost dominant CMY channel when the color actually has meaningful chroma;
+  // prevents amplifying minor warm/yellow tints inside dark blacks!
   const minCh = Math.min(c, m, y);
   const maxCh = Math.max(c, m, y);
   const spanCh = Math.max(0.001, maxCh - minCh);
   const dustFloor = chroma01 > 0.35 ? 0.096 * chroma01 : 0.018;
   const dustZero = dustFloor * 0.88;
+  const vividBoostWeight = clamp01((chroma01 - 0.08) / 0.16);
 
   const shapeChannel = (ch: number): number => {
     if (ch <= dustZero) return 0;
@@ -289,10 +368,11 @@ export function rgbToCleanDtfCmyk(
       return ch * t;
     }
     const rel = (ch - minCh) / spanCh;
-    if (rel < 0.22) {
+    if (rel < 0.22 || vividBoostWeight <= 0) {
       return ch;
     }
-    return boostDominantInk(ch);
+    const boosted = boostDominantInk(ch);
+    return ch + (boosted - ch) * vividBoostWeight;
   };
 
   c = shapeChannel(c);
@@ -302,12 +382,14 @@ export function rgbToCleanDtfCmyk(
     k = boostDominantInk(k);
   }
 
-  // Smooth transition out of neutral gray lock (chroma 4..16)
-  if (chroma255 < 16) {
-    const cw = (chroma255 - 4) / 12;
-    c *= cw;
-    m *= cw;
-    y *= cw;
+  // Deep shadow low-chroma stabilization: avoids 1/(1-k) magnifying tiny warm RGB deltas into yellow ink
+  const shadowNeutralEnd = lum255 < 85 ? 16 + 10 * (1 - lum255 / 85) : 16;
+  if (chroma255 < shadowNeutralEnd) {
+    const cw = (chroma255 - 4) / (shadowNeutralEnd - 4);
+    const damped = cw * cw;
+    c *= damped;
+    m *= damped;
+    y *= damped;
     k = neutralK + (k - neutralK) * cw;
   }
 
@@ -339,7 +421,14 @@ export function calibrateRgbToCmyk(
   let g = gIn;
   let b = bIn;
 
-  if (active && cfg) {
+  const maxIn = Math.max(rIn, gIn, bIn);
+  const minIn = Math.min(rIn, gIn, bIn);
+  const chromaIn = maxIn - minIn;
+  const lumIn = 0.299 * rIn + 0.587 * gIn + 0.114 * bIn;
+  const isSourceSolidBlack =
+    (maxIn <= 40 && chromaIn <= 12) || (lumIn <= 46.5 && chromaIn <= 10);
+
+  if (active && cfg && !isSourceSolidBlack) {
     // Apply tone + saturation in RGB first (without double-applying CMYK offsets)
     const toneOnly: ColorCalibrationConfig = {
       ...cfg,
@@ -352,7 +441,9 @@ export function calibrateRgbToCmyk(
     [r, g, b] = calibrateRgbTuple(rIn, gIn, bIn, toneOnly);
   }
 
-  const [baseC, baseM, baseY, baseK] = rgbToCleanDtfCmyk(r, g, b);
+  const [baseC, baseM, baseY, baseK] = isSourceSolidBlack
+    ? ([0, 0, 0, 255] as [number, number, number, number])
+    : rgbToCleanDtfCmyk(r, g, b);
   if (!active || !cfg) {
     return [baseC, baseM, baseY, baseK];
   }
@@ -367,7 +458,7 @@ export function calibrateRgbToCmyk(
   const bf = b / 255;
 
   // Blue Anti-Purple directly trims Magenta inside blue-dominant shades
-  if (cfg.blueDePurple > 0) {
+  if (cfg.blueDePurple > 0 && !isSourceSolidBlack) {
     const blueDom = bf - Math.max(rf, gf);
     if (blueDom > 0.03) {
       const strength = (cfg.blueDePurple / 100) * Math.min(1, blueDom * 2.1);
@@ -385,9 +476,11 @@ export function calibrateRgbToCmyk(
     return clamp01(ink * (1 + offsetPct / 100));
   };
 
-  c = applyInkOffset(c, cfg.cyanOffset);
-  m = applyInkOffset(m, cfg.magentaOffset);
-  y = applyInkOffset(y, cfg.yellowOffset);
+  if (!(baseC === 0 && baseM === 0 && baseY === 0 && baseK >= 250)) {
+    c = applyInkOffset(c, cfg.cyanOffset);
+    m = applyInkOffset(m, cfg.magentaOffset);
+    y = applyInkOffset(y, cfg.yellowOffset);
+  }
   k = applyInkOffset(k, cfg.blackOffset);
 
   // Total Ink Limit (TIL): 220%..400% -> 2.20..4.00

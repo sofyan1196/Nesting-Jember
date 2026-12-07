@@ -13,6 +13,7 @@ import {
   makeThumbUrl,
   splitCanvasIntoIslands,
 } from './canvasTrimmer';
+import { normalizeCmykDecodedImageData } from './colorCalibration';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -345,6 +346,100 @@ export function extractRasterDpiFromBytes(
   return null;
 }
 
+/**
+ * Detects 4-channel (CMYK / YCCK) JPEGs by reading the SOF frame component count.
+ */
+export function isCmykJpegBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = 2;
+
+  while (pos + 4 <= bytes.length) {
+    if (bytes[pos] !== 0xff) break;
+    while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (pos + 2 > bytes.length) break;
+
+    const segLen = view.getUint16(pos, false);
+    if (segLen < 2 || pos + segLen > bytes.length) break;
+
+    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+    if (
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc
+    ) {
+      if (segLen >= 8 && pos + 7 < bytes.length) {
+        const numComponents = bytes[pos + 7];
+        return numComponents === 4;
+      }
+      return false;
+    }
+
+    pos += segLen;
+  }
+  return false;
+}
+
+function pdfBytesDeclareDeviceCmyk(bytes: Uint8Array): boolean {
+  const target = '/DeviceCMYK';
+  const len = bytes.length;
+  const tLen = target.length;
+  const scanLimit = Math.min(len, 4 * 1024 * 1024);
+  for (let i = 0; i <= scanLimit - tLen; i++) {
+    if (bytes[i] !== 0x2f) continue; // '/'
+    let match = true;
+    for (let j = 1; j < tLen; j++) {
+      if (bytes[i + j] !== target.charCodeAt(j)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+function pdfOpListUsesCmyk(opList: { fnArray?: number[]; argsArray?: unknown[] }): boolean {
+  const fns = opList.fnArray;
+  const args = opList.argsArray;
+  if (!fns) return false;
+  for (let i = 0; i < fns.length; i++) {
+    const fn = fns[i];
+    if (fn === pdfjsLib.OPS.setFillCMYKColor || fn === pdfjsLib.OPS.setStrokeCMYKColor) {
+      return true;
+    }
+    if (
+      (fn === pdfjsLib.OPS.setFillColorSpace || fn === pdfjsLib.OPS.setStrokeColorSpace) &&
+      args &&
+      args[i]
+    ) {
+      const arg = args[i];
+      if (
+        arg === 'DeviceCMYK' ||
+        (Array.isArray(arg) && arg[0] === 'DeviceCMYK')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizeCmykDecodedCanvas(canvas: HTMLCanvasElement): void {
+  if (canvas.width === 0 || canvas.height === 0) return;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  normalizeCmykDecodedImageData(imgData.data);
+  ctx.putImageData(imgData, 0, 0);
+}
+
 function buildImportCandidate(params: {
   label: string;
   kind: ImportCandidate['kind'];
@@ -458,6 +553,7 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
     }
 
     const pdfBytes = pdfOffset === 0 ? rawBytes : rawBytes.slice(pdfOffset);
+    const pdfHasDeviceCmykDecl = pdfBytesDeclareDeviceCmyk(pdfBytes);
     const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
     const pdfDoc = await loadingTask.promise;
 
@@ -491,6 +587,19 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
         canvas,
         background: 'rgba(0,0,0,0)',
       }).promise;
+
+      let pageUsesCmyk = pdfHasDeviceCmykDecl;
+      if (!pageUsesCmyk) {
+        try {
+          const opList = await page.getOperatorList();
+          pageUsesCmyk = pdfOpListUsesCmyk(opList);
+        } catch {
+          // Ignore operator list inspection errors
+        }
+      }
+      if (pageUsesCmyk) {
+        normalizeCmykDecodedCanvas(canvas);
+      }
 
       const effectiveDpi = Math.round(72 * scale);
 
@@ -534,6 +643,8 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
 
     const candidates: ImportCandidate[] = [];
 
+    const isCmykPsd = psd.colorMode === 4;
+
     // 1. Composite image
     let compCanvas = psd.canvas as HTMLCanvasElement | undefined;
     if (!compCanvas || scale < 1) {
@@ -552,6 +663,10 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
         }
       }
       compCanvas = scaledComp;
+    }
+
+    if (isCmykPsd) {
+      normalizeCmykDecodedCanvas(compCanvas);
     }
 
     const visibleChildren = (psd.children || []).filter((c) => !c.hidden);
@@ -573,6 +688,9 @@ export async function extractImportSession(file: File): Promise<ImportSession> {
     for (let i = 0; i < visibleChildren.length; i++) {
       const layer = visibleChildren[i];
       const layerCanvas = renderPsdLayerBranch(layer, psd.width, psd.height, scale);
+      if (isCmykPsd) {
+        normalizeCmykDecodedCanvas(layerCanvas);
+      }
       const cand = buildImportCandidate({
         label: layer.name?.trim() || `Grup / Layer ${i + 1}`,
         kind: 'psd_group',
@@ -747,6 +865,10 @@ export async function parseDesignFile(
       canvas.height = img.naturalHeight;
       const ctx = canvas.getContext('2d');
       ctx?.drawImage(img, 0, 0);
+
+      if ((ext === 'jpg' || ext === 'jpeg') && isCmykJpegBytes(rawBytes)) {
+        normalizeCmykDecodedCanvas(canvas);
+      }
 
       let widthCm = (canvas.width / resolvedDpiX) * 2.54;
       let heightCm = (canvas.height / resolvedDpiY) * 2.54;

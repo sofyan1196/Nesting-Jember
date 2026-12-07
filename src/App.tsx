@@ -100,6 +100,12 @@ import {
   saveCustomIccBytes,
 } from './utils/iccProfile';
 import { getElectronUpdaterBridge } from './utils/appUpdater';
+import {
+  buildAssetArchiveFilename,
+  cloneAssetForCanvasAppend,
+  exportAssetToPngBlob,
+  triggerBlobDownload,
+} from './utils/assetArchive';
 
 interface HistorySnapshot {
   assets: DesignAsset[];
@@ -1284,6 +1290,66 @@ export default function App() {
         `"${target.name}" dipecah menjadi ${parts.length} desain terpisah.`,
     });
   };
+
+  const handleDownloadSingleAssetPng = useCallback(
+    async (asset: DesignAsset, filenameOverride?: string) => {
+      try {
+        const blob = await exportAssetToPngBlob(asset);
+        const filename =
+          filenameOverride ||
+          buildAssetArchiveFilename(asset.name, asset.widthCm, asset.heightCm);
+        triggerBlobDownload(blob, filename);
+        showToast(`File "${filename}" diunduh.`);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal mengekspor desain ke PNG.';
+        showToast(msg);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleAddArchivedAssetsToCanvas = useCallback(
+    (
+      archivedAssets: DesignAsset[],
+      options?: { preserveArchiveQuantity?: boolean; sourceProjectName?: string }
+    ) => {
+      if (archivedAssets.length === 0) return;
+      hasUserInteractedRef.current = true;
+      pushHistory();
+      const cloned = archivedAssets.map((a, idx) =>
+        cloneAssetForCanvasAppend(a, {
+          quantity: options?.preserveArchiveQuantity
+            ? Math.max(1, a.quantity || 1)
+            : 1,
+          idGenerator: () =>
+            `arch_${Date.now().toString(36)}_${idx}_${Math.random()
+              .toString(36)
+              .slice(2, 7)}`,
+        })
+      );
+      const nextAssets = [...assets, ...cloned];
+      setSelectedAssetId(cloned[0].id);
+      setActiveTab('nesting');
+      commitAssetsIncremental(nextAssets, {
+        toastBuilder: (landed) => {
+          const targetTxt =
+            landed.length > 0
+              ? `Panel ${landed.map((i) => i + 1).join(', ')}`
+              : 'antrean';
+          const sourceLabel = options?.sourceProjectName
+            ? ` dari "${options.sourceProjectName}"`
+            : '';
+          if (cloned.length === 1) {
+            return `"${cloned[0].name}"${sourceLabel} ditambahkan ke ${targetTxt}.`;
+          }
+          return `${cloned.length} desain${sourceLabel} ditambahkan ke ${targetTxt}.`;
+        },
+      });
+    },
+    [assets, commitAssetsIncremental, pushHistory]
+  );
 
   const handleLoadSamples = () => {
     pushHistory();
@@ -2663,6 +2729,11 @@ export default function App() {
                 setSelectedAssetId(assetId);
                 setActiveTab('spot_white');
               }}
+              onDownloadAssetPng={(assetId) => {
+                const target = assets.find((a) => a.id === assetId);
+                if (!target) return;
+                return handleDownloadSingleAssetPng(target);
+              }}
               onResetWorkspace={handleResetWorkspace}
               onClearError={() => setParseError(null)}
             />
@@ -2848,6 +2919,13 @@ export default function App() {
           await importRestoredProjectRef.current(restored);
         }}
         onDeleteProject={handleDeleteSavedProject}
+        onInspectSavedProject={loadProjectFromLibrary}
+        onInspectProjectFile={parseProjectFile}
+        onInspectDesktopProjectPayload={(payload) =>
+          parseProjectContent(payload.content, payload.name)
+        }
+        onDownloadArchivedAssetPng={handleDownloadSingleAssetPng}
+        onAddArchivedAssetsToCanvas={handleAddArchivedAssetsToCanvas}
       />
 
       <ShortcutsModal

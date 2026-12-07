@@ -14,12 +14,14 @@ import {
   Scissors,
   RotateCcw,
   Zap,
+  Download,
 } from 'lucide-react';
 import type { DesignAsset } from '../types/dtf';
 import type { RasterImportDpiMode } from '../utils/fileParsers';
 import { PWAInstallButton } from './PWAInstallButton';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
 import { compareAssetPriority } from '../utils/nestingEngine';
+import { buildAssetArchiveFilename } from '../utils/assetArchive';
 
 interface AssetSidebarProps {
   assets: DesignAsset[];
@@ -37,6 +39,7 @@ interface AssetSidebarProps {
   onTrimAsset: (assetId: string) => void;
   onSplitAsset: (assetId: string) => void;
   onInspectSpotWhite: (assetId: string) => void;
+  onDownloadAssetPng: (assetId: string) => Promise<void> | void;
   onResetWorkspace: () => void;
   onClearError: () => void;
 }
@@ -57,12 +60,14 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onTrimAsset,
   onSplitAsset,
   onInspectSpotWhite,
+  onDownloadAssetPng,
   onResetWorkspace,
   onClearError,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
 
   const orderedAssets = React.useMemo(
     () =>
@@ -432,14 +437,14 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 </div>
 
                 <div
-                  className="mt-1.5 grid grid-cols-3 gap-1"
+                  className="mt-1.5 grid grid-cols-4 gap-1"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
                     onClick={() => onTrimAsset(asset.id)}
                     title="Potong tepi transparan kosong (Auto-Trim)"
-                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
                   >
                     <Crop className="w-3 h-3 shrink-0" />
                     <span>Trim</span>
@@ -448,7 +453,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                     type="button"
                     onClick={() => onSplitAsset(asset.id)}
                     title="Pecah objek terpisah di dalam desain ini"
-                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
                   >
                     <Scissors className="w-3 h-3 shrink-0" />
                     <span>Pecah</span>
@@ -456,10 +461,28 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                   <button
                     type="button"
                     onClick={() => onInspectSpotWhite(asset.id)}
-                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    title="Lihat pratinjau lapisan tinta putih (Spot White)"
+                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
                   >
                     <Eye className="w-3 h-3 shrink-0" />
                     <span>W1</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingAssetId === asset.id}
+                    onClick={async () => {
+                      setDownloadingAssetId(asset.id);
+                      try {
+                        await onDownloadAssetPng(asset.id);
+                      } finally {
+                        setDownloadingAssetId((prev) => (prev === asset.id ? null : prev));
+                      }
+                    }}
+                    title={`Unduh PNG transparan (${buildAssetArchiveFilename(asset.name, asset.widthCm, asset.heightCm)})`}
+                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 disabled:opacity-50 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3 shrink-0" />
+                    <span>{downloadingAssetId === asset.id ? '...' : 'PNG'}</span>
                   </button>
                 </div>
               </div>
