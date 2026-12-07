@@ -1,12 +1,14 @@
 import type {
   DesignAsset,
   ExportSettings,
+  PanelDimensionsMap,
   PlacedItem,
   RollConfig,
   SourceFormat,
   SpotWhiteConfig,
 } from '../types/dtf';
 import { makeThumbUrl } from './canvasTrimmer';
+import { normalizePanelDimensionsMap } from './panelDimensions';
 import { normalizePanelRepeatCounts } from './repeatPlanner';
 import { generateProjectSheetThumbnail } from './projectThumbnail';
 
@@ -61,6 +63,7 @@ export interface PersistedWorkspaceData {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }
@@ -71,6 +74,7 @@ export interface RestoredWorkspaceState {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }
@@ -93,6 +97,7 @@ interface SavedProjectRecord extends SavedProjectSummary {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
@@ -109,6 +114,7 @@ export interface RestoredProjectState {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
@@ -128,6 +134,7 @@ interface NestPrintProjectFileV1 {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll?: RollConfig;
@@ -360,6 +367,7 @@ export async function saveWorkspaceState(params: {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
 }): Promise<void> {
@@ -401,6 +409,7 @@ export async function saveWorkspaceState(params: {
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
     panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
   };
@@ -499,6 +508,7 @@ export async function loadSavedWorkspace(): Promise<RestoredWorkspaceState | nul
       ? record.lockedSheetIndices
       : [],
     panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
   };
@@ -529,6 +539,7 @@ export async function saveProjectToLibrary(params: {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   sheetCount: number;
@@ -578,6 +589,7 @@ export async function saveProjectToLibrary(params: {
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
     panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
     roll: params.roll,
@@ -672,6 +684,7 @@ export async function loadProjectFromLibrary(id: string): Promise<RestoredProjec
       ? record.lockedSheetIndices
       : [],
     panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
     roll: record.roll,
@@ -703,6 +716,7 @@ export async function serializeProjectToFileContent(params: {
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
   roll: RollConfig;
@@ -754,6 +768,7 @@ export async function serializeProjectToFileContent(params: {
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
     panelRepeatCounts: normalizePanelRepeatCounts(params.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
     roll: params.roll,
@@ -816,6 +831,7 @@ export async function serializeSavedProjectIdToFileContent(
     placedItems: record.placedItems || [],
     lockedSheetIndices: record.lockedSheetIndices || [],
     panelRepeatCounts: normalizePanelRepeatCounts(record.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
     roll: record.roll,
@@ -923,6 +939,7 @@ export async function parseProjectContent(
       ? data.lockedSheetIndices
       : [],
     panelRepeatCounts: normalizePanelRepeatCounts(data.panelRepeatCounts),
+    panelDimensionsCm: normalizePanelDimensionsMap(data.panelDimensionsCm),
     effectiveSheetLengthCm: data.effectiveSheetLengthCm || 100,
     activeSheetIndex: data.activeSheetIndex || 0,
     roll: data.roll,

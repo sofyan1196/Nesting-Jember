@@ -8,9 +8,6 @@ files:
   - electron/**/*
   - public/pwa-512x512.png
   - package.json
-extraResources:
-  - from: build/win-shell
-    to: win-shell
 asar: true
 publish:
   provider: generic
@@ -38,7 +35,6 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: SofNest Studio
-  include: build/installer.nsh
   artifactName: "${productName} Setup ${version}.${ext}"
 portable:
   artifactName: "${productName} Portable ${version}.${ext}"

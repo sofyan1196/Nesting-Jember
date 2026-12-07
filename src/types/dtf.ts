@@ -72,6 +72,13 @@ export interface RollConfig {
   pricePerMeterIdr: number;
 }
 
+export interface PanelDimensionSpec {
+  widthCm: number;
+  lengthCm: number;
+}
+
+export type PanelDimensionsMap = Record<number, PanelDimensionSpec>;
+
 export interface SpotWhiteConfig {
   mode: 'all_opaque' | 'exclude_pure_white';
   chokeMm: number;
@@ -161,6 +168,7 @@ export interface ExportSettings {
 export interface SheetMetrics {
   sheetCount: number;
   totalPrintSheets?: number;
+  activeSheetWidthCm?: number;
   activeSheetHeightCm: number;
   activeUsedLengthCm?: number;
   totalUsedRollLengthCm: number;

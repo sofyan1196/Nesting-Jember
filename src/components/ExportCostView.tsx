@@ -3,6 +3,7 @@ import { Download, FolderOutput, Lock, Sliders, Unlock } from 'lucide-react';
 import type {
   DesignAsset,
   ExportSettings,
+  PanelDimensionsMap,
   PlacedItem,
   RipPresetId,
   RollConfig,
@@ -12,6 +13,7 @@ import type {
 } from '../types/dtf';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { getPanelHeightCm } from '../utils/nestingEngine';
+import { getPanelWidthCm } from '../utils/panelDimensions';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { buildExportFilename } from '../utils/exportPipeline';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
@@ -39,6 +41,7 @@ interface ExportCostViewProps {
   hotFolderError: string | null;
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onUpdateExportSettings: (patch: Partial<ExportSettings>) => void;
@@ -60,6 +63,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   hotFolderError,
   lockedSheetIndices,
   panelRepeatCounts = {},
+  panelDimensionsCm = {},
   onUpdateRoll,
   onUpdateSpot,
   onUpdateExportSettings,
@@ -81,6 +85,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
       sheetIndex: number;
       itemCount: number;
       repeatCount: number;
+      panelWidthCm: number;
       panelHeightCm: number;
       usedLengthCm: number;
       fillPercent: number;
@@ -92,12 +97,15 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     for (let s = 0; s < metrics.sheetCount; s++) {
       const items = placedItems.filter((it) => it.sheetIndex === s);
       const repeatCount = getSheetRepeatCount(panelRepeatCounts, s);
+      const panelWidthCm = getPanelWidthCm(s, roll, panelDimensionsCm);
       const panelHeightCm = getPanelHeightCm(
         placedItems,
         s,
         roll,
         metrics.activeSheetHeightCm,
-        exportSettings.includeColorBar
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
       );
       let maxBottom = 0;
       let area = 0;
@@ -110,18 +118,21 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
         items.length === 0 || panelHeightCm <= 0
           ? 0
           : Math.min(100, Math.round((usedLengthCm / panelHeightCm) * 100));
+      const hasCustomLength = Boolean(panelDimensionsCm[s]);
       const isPartial =
         items.length > 0 &&
         isFixedLength &&
+        !hasCustomLength &&
         repeatCount <= 1 &&
         panelHeightCm > 0 &&
         usedLengthCm < panelHeightCm * PARTIAL_PANEL_FILL_THRESHOLD;
-      const denom = roll.widthCm * Math.max(0.5, maxBottom);
+      const denom = panelWidthCm * Math.max(0.5, maxBottom);
       const eff = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       rows.push({
         sheetIndex: s,
         itemCount: items.length,
         repeatCount,
+        panelWidthCm,
         panelHeightCm,
         usedLengthCm,
         fillPercent,
@@ -138,6 +149,8 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     roll,
     exportSettings.includeColorBar,
     panelRepeatCounts,
+    panelDimensionsCm,
+    lockedSheetIndices,
   ]);
 
   const fullUnlockedCount = sheetBreakdown.filter(
@@ -154,22 +167,23 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   const totalRevenue = Math.round(totalMeters * sellPricePerMeter);
   const estimatedProfit = totalRevenue - totalMaterialCost;
 
+  const activeSheetWidthCm = metrics.activeSheetWidthCm ?? roll.widthCm;
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
   const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
   const prtMetrics = isHosonPrt
-    ? resolvePrtMetrics(roll.widthCm, metrics.activeSheetHeightCm, prtQualityMode, customIccMeta)
+    ? resolvePrtMetrics(activeSheetWidthCm, metrics.activeSheetHeightCm, prtQualityMode, customIccMeta)
     : null;
   const estWidthPx = prtMetrics
     ? prtMetrics.widthPx
-    : Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
+    : Math.round((activeSheetWidthCm / 2.54) * exportSettings.dpi);
   const estHeightPx = prtMetrics
     ? prtMetrics.heightPx
     : Math.round((metrics.activeSheetHeightCm / 2.54) * exportSettings.dpi);
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
   const activePanelMemory = assessPanelMemorySafety({
     sheetIndex: 0,
-    rollWidthCm: roll.widthCm,
+    rollWidthCm: activeSheetWidthCm,
     sheetHeightCm: metrics.activeSheetHeightCm,
     format: exportSettings.format,
     dpi: exportSettings.dpi,
@@ -187,7 +201,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               Kalkulasi Efisiensi Bahan &amp; Biaya Produksi
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Rincian pemakaian roll film {roll.widthCm} × {metrics.activeSheetHeightCm} cm dan estimasi HPP per meter.
+              Rincian pemakaian roll film {activeSheetWidthCm} × {metrics.activeSheetHeightCm} cm dan estimasi HPP per meter.
             </p>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-5 pt-4 border-t border-[#34373D]">
@@ -322,7 +336,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                             )}
                           </div>
                           <span className="block text-[10px] text-slate-400 font-normal font-mono-num">
-                            {roll.widthCm} × {row.panelHeightCm} cm
+                            {row.panelWidthCm} × {row.panelHeightCm} cm
                           </span>
                         </td>
                         <td className="py-2.5 px-2.5 whitespace-nowrap">
@@ -510,7 +524,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
             <FlexiPrintRipPanel
               exportSettings={exportSettings}
               spotConfig={spotConfig}
-              rollWidthCm={roll.widthCm}
+              rollWidthCm={activeSheetWidthCm}
               previewHeightCm={metrics.activeSheetHeightCm}
               onUpdateExportSettings={onUpdateExportSettings}
               onUpdateSpot={onUpdateSpot}
@@ -638,7 +652,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               <div className="flex justify-between">
                 <dt className="text-slate-400">Dimensi Fisik Output</dt>
                 <dd className="font-mono-num text-slate-200">
-                  {roll.widthCm} × {metrics.activeSheetHeightCm} cm
+                  {activeSheetWidthCm} × {metrics.activeSheetHeightCm} cm
                 </dd>
               </div>
               <div className="flex justify-between">

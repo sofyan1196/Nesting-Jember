@@ -142,3 +142,30 @@ test('resolveInitialExportSelection falls back cleanly when only partial unlocke
     [1]
   );
 });
+
+test('summarizePanelsForExport respects per-panel overrides and skips partial flag on custom-fitted panels', () => {
+  const placedItems: PlacedItem[] = [
+    makeItem(0, 1, 90, 'locked0'),
+    makeItem(1, 1, 25, 'fitted1'),
+  ];
+
+  const summaries = summarizePanelsForExport({
+    placedItems,
+    roll: BASE_ROLL,
+    sheetCount: 2,
+    activeSheetHeightCm: 100,
+    includeColorBar: true,
+    lockedSheetIndices: [0],
+    panelDimensionsCm: {
+      0: { widthCm: 57, lengthCm: 100 },
+      1: { widthCm: 57, lengthCm: 28.4 },
+    },
+  });
+
+  assert.equal(summaries[0].panelWidthCm, 57);
+  assert.equal(summaries[0].panelHeightCm, 100);
+  assert.equal(summaries[1].panelWidthCm, 57);
+  assert.equal(summaries[1].panelHeightCm, 28.4);
+  assert.equal(summaries[1].isPartial, false);
+});
+

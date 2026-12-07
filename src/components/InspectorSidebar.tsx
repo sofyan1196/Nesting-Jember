@@ -18,7 +18,13 @@ interface InspectorSidebarProps {
   includeColorBar?: boolean;
   colorCalibration?: ColorCalibrationConfig;
   metrics: SheetMetrics;
+  activeSheetIndex: number;
+  isActiveSheetLocked: boolean;
+  hasCustomActivePanelDimensions?: boolean;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
+  onFitActivePanelToObjects: () => void;
+  onSetActivePanelLength: (lengthCm: number) => void;
+  onResetActivePanelDimensions: () => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onToggleColorBar?: (enabled: boolean) => void;
   onOpenSpotTab: () => void;
@@ -40,7 +46,13 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   includeColorBar = true,
   colorCalibration,
   metrics,
+  activeSheetIndex,
+  isActiveSheetLocked,
+  hasCustomActivePanelDimensions = false,
   onUpdateRoll,
+  onFitActivePanelToObjects,
+  onSetActivePanelLength,
+  onResetActivePanelDimensions,
   onUpdateSpot,
   onToggleColorBar,
   onOpenSpotTab,
@@ -50,9 +62,8 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const chokeMm = resolveChokeMm(spotConfig, exportDpi);
   const chokeUnit = spotConfig.chokeUnit ?? 'mm';
 
-  const displayedLengthCm = roll.fitToObjects
-    ? metrics.activeSheetHeightCm
-    : roll.lengthCm;
+  const activePanelWidthCm = metrics.activeSheetWidthCm ?? roll.widthCm;
+  const displayedLengthCm = metrics.activeSheetHeightCm;
   const [lengthDraft, setLengthDraft] = useState<string>(String(displayedLengthCm));
 
   useEffect(() => {
@@ -62,15 +73,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   const fittedObjectLengthCm = metrics.activeUsedLengthCm ?? 0;
 
   const commitLengthInput = (raw: string) => {
+    if (isActiveSheetLocked) {
+      setLengthDraft(String(displayedLengthCm));
+      return;
+    }
     const parsed = parseFloat(raw);
     if (Number.isFinite(parsed) && parsed > 0) {
       const clamped = Math.max(0.5, Math.min(500, Number(parsed.toFixed(1))));
       setLengthDraft(String(clamped));
-      onUpdateRoll({
-        presetName: 'custom',
-        fitToObjects: false,
-        lengthCm: clamped,
-      });
+      onSetActivePanelLength(clamped);
     } else {
       setLengthDraft(String(displayedLengthCm));
     }
@@ -127,12 +138,25 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
       {/* Roll & Nesting Settings */}
       <div className="p-4 space-y-3">
-        <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
-          Pengaturan Roll &amp; Nesting
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-xs font-semibold text-slate-200 tracking-wide">
+            Pengaturan Roll &amp; Nesting
+          </h2>
+          <span
+            className={`font-mono-num text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap ${
+              isActiveSheetLocked
+                ? 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+                : hasCustomActivePanelDimensions
+                  ? 'bg-sky-500/15 border-sky-500/45 text-sky-300'
+                  : 'bg-[#1A1B1E] border-[#34373D] text-slate-400'
+            }`}
+          >
+            Panel {activeSheetIndex + 1} · {activePanelWidthCm}×{displayedLengthCm} cm
+          </span>
+        </div>
 
         <label className="block">
-          <span className="block text-[11px] text-slate-400 mb-1">Preset Ukuran Film PET</span>
+          <span className="block text-[11px] text-slate-400 mb-1">Preset Ukuran Film PET (Panel Baru/Terbuka)</span>
           <select
             value={roll.presetName}
             onChange={(e) => handlePresetChange(e.target.value)}
@@ -191,23 +215,19 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
           </label>
           <div className="block">
             <div className="flex items-center justify-between gap-1 mb-1">
-              <span className="text-[11px] text-slate-400">Panjang / Lembar (cm)</span>
+              <span className="text-[11px] text-slate-400">
+                Panjang Panel {activeSheetIndex + 1} (cm)
+              </span>
               <button
                 type="button"
-                disabled={fittedObjectLengthCm <= 0}
-                onClick={() => {
-                  if (fittedObjectLengthCm <= 0) return;
-                  const target = Math.max(0.5, fittedObjectLengthCm);
-                  setLengthDraft(String(target));
-                  onUpdateRoll({
-                    presetName: 'custom',
-                    fitToObjects: false,
-                    autoExtendLength: false,
-                    lengthCm: target,
-                  });
-                }}
-                title="Sesuaikan panjang lembar agar pas dengan tinggi objek saat ini (tanpa batas minimal 20 cm)"
-                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/35 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                disabled={isActiveSheetLocked || fittedObjectLengthCm <= 0}
+                onClick={onFitActivePanelToObjects}
+                title={
+                  isActiveSheetLocked
+                    ? `Panel ${activeSheetIndex + 1} terkunci. Buka kunci untuk menyesuaikan panjang.`
+                    : `Sesuaikan panjang Panel ${activeSheetIndex + 1} saja agar pas dengan tinggi objek saat ini (panel terkunci & panel lain tetap utuh)`
+                }
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-600/20 border border-sky-500/40 text-sky-300 hover:bg-sky-600/35 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
               >
                 Pas Objek
               </button>
@@ -217,18 +237,15 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
               min="0.5"
               max="500"
               step="0.5"
-              disabled={Boolean(roll.fitToObjects)}
+              disabled={isActiveSheetLocked || Boolean(roll.fitToObjects)}
               value={lengthDraft}
               onChange={(e) => {
+                if (isActiveSheetLocked) return;
                 const raw = e.target.value;
                 setLengthDraft(raw);
                 const parsed = parseFloat(raw);
                 if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 500) {
-                  onUpdateRoll({
-                    presetName: 'custom',
-                    fitToObjects: false,
-                    lengthCm: Number(parsed.toFixed(1)),
-                  });
+                  onSetActivePanelLength(Number(parsed.toFixed(1)));
                 }
               }}
               onBlur={() => commitLengthInput(lengthDraft)}
@@ -241,6 +258,25 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             />
           </div>
         </div>
+
+        {isActiveSheetLocked ? (
+          <p className="text-[10px] text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1 leading-snug">
+            Panel {activeSheetIndex + 1} terkunci ({activePanelWidthCm} × {displayedLengthCm} cm). Klik panel terbuka atau Buka Kunci untuk mengubah panjang.
+          </p>
+        ) : (
+          hasCustomActivePanelDimensions && (
+            <div className="flex items-center justify-between gap-2 text-[10px] bg-sky-500/10 border border-sky-500/30 rounded px-2 py-1 text-sky-200">
+              <span>Panel {activeSheetIndex + 1} pakai ukuran khusus ({displayedLengthCm} cm)</span>
+              <button
+                type="button"
+                onClick={onResetActivePanelDimensions}
+                className="underline text-sky-300 hover:text-white whitespace-nowrap shrink-0"
+              >
+                Reset ke {roll.lengthCm} cm
+              </button>
+            </div>
+          )
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block">

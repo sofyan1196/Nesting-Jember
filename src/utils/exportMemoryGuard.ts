@@ -281,7 +281,7 @@ export function assessPanelMemorySafety(params: {
 }
 
 export function assessBatchMemorySafety(params: {
-  sheetTargets: Array<{ sheetIndex: number; sheetHeightCm: number }>;
+  sheetTargets: Array<{ sheetIndex: number; sheetHeightCm: number; rollWidthCm?: number }>;
   rollWidthCm: number;
   format: ExportSettings['format'];
   dpi: 150 | 300;
@@ -291,7 +291,7 @@ export function assessBatchMemorySafety(params: {
   const panels = params.sheetTargets.map((target) =>
     assessPanelMemorySafety({
       sheetIndex: target.sheetIndex,
-      rollWidthCm: params.rollWidthCm,
+      rollWidthCm: target.rollWidthCm ?? params.rollWidthCm,
       sheetHeightCm: target.sheetHeightCm,
       format: params.format,
       dpi: params.dpi,

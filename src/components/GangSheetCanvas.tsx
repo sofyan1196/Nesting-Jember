@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   DesignAsset,
+  PanelDimensionsMap,
   PlacedItem,
   RollConfig,
   SpotWhiteConfig,
@@ -27,6 +28,7 @@ import type {
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
+import { getPanelWidthCm } from '../utils/panelDimensions';
 import {
   buildColorBarBlocksCm,
   getBottomReserveCm,
@@ -55,6 +57,7 @@ interface GangSheetCanvasProps {
   unplacedCount: number;
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -268,6 +271,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   unplacedCount,
   lockedSheetIndices,
   panelRepeatCounts = {},
+  panelDimensionsCm = {},
   canUndo,
   canRedo,
   onUndo,
@@ -365,9 +369,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   const fitToViewport = () => {
     const el = viewportRef.current;
     if (!el) return;
+    const activeW = getPanelWidthCm(activeSheetIndex, roll, panelDimensionsCm);
     const availW = Math.max(320, el.clientWidth - 96);
     const availH = Math.max(320, el.clientHeight - 110);
-    const fitW = availW / roll.widthCm;
+    const fitW = availW / activeW;
     const fitH = availH / sheetHeightCm;
     const nextBase = Math.max(3.5, Math.min(14, Math.min(fitW, fitH)));
     setBasePxPerCm(nextBase);
@@ -383,7 +388,6 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   }, [roll.widthCm, sheetHeightCm]);
 
   const pxPerCm = basePxPerCm * zoomFactor;
-  const sheetPxW = roll.widthCm * pxPerCm;
 
   // Cursor-anchored Ctrl/Meta + Wheel Zoom
   useEffect(() => {
@@ -498,17 +502,28 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
     const minX = 0;
     const minY = 0;
+    const currentPanelW = getPanelWidthCm(
+      dragState.sheetIndex,
+      roll,
+      panelDimensionsCm
+    );
     const currentPanelH = getPanelHeightCm(
       placedItems,
       dragState.sheetIndex,
       roll,
       sheetHeightCm,
-      includeColorBar
+      includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
     );
-    const dragLimitH = roll.fitToObjects
-      ? Math.max(roll.lengthCm, currentPanelH)
-      : currentPanelH;
-    const maxX = Math.max(0, roll.widthCm - dragState.itemWidthCm);
+    const isFixedDragPanel =
+      lockedSheetIndices.includes(dragState.sheetIndex) ||
+      Boolean(panelDimensionsCm[dragState.sheetIndex]);
+    const dragLimitH =
+      roll.fitToObjects && !isFixedDragPanel
+        ? Math.max(roll.lengthCm, currentPanelH)
+        : currentPanelH;
+    const maxX = Math.max(0, currentPanelW - dragState.itemWidthCm);
     const maxY = Math.max(0, dragLimitH - dragState.itemHeightCm);
     const snapThresholdCm = 0.35;
 
@@ -597,7 +612,18 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [dragState, pxPerCm, roll, sheetHeightCm, includeColorBar, placedItems, onBeginDragHistory, onMoveItem]);
+  }, [
+    dragState,
+    pxPerCm,
+    roll,
+    sheetHeightCm,
+    includeColorBar,
+    placedItems,
+    panelDimensionsCm,
+    lockedSheetIndices,
+    onBeginDragHistory,
+    onMoveItem,
+  ]);
 
   const handleItemPointerDown = React.useCallback(
     (e: React.PointerEvent, item: PlacedItem, isLockedPanel: boolean) => {
@@ -610,17 +636,20 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         return;
       }
 
+      const panelW = getPanelWidthCm(item.sheetIndex, roll, panelDimensionsCm);
       const panelH = getPanelHeightCm(
         placedItems,
         item.sheetIndex,
         roll,
         sheetHeightCm,
-        includeColorBar
+        includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
       );
       const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
       const snapXs = [
         roll.marginCm,
-        Math.max(0, roll.widthCm - roll.marginCm - item.widthCm),
+        Math.max(0, panelW - roll.marginCm - item.widthCm),
       ];
       const snapYs = [
         roll.marginCm,
@@ -666,6 +695,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       sheetHeightCm,
       includeColorBar,
       placedItems,
+      panelDimensionsCm,
+      lockedSheetIndices,
     ]
   );
 
@@ -678,29 +709,19 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           ? 'bg-[#F1F5F9]'
           : 'bg-[#1D2430]';
 
-  const horizontalTicks = useMemo(() => {
-    const ticks: number[] = [];
-    for (let cm = 0; cm <= Math.ceil(roll.widthCm); cm++) ticks.push(cm);
-    return ticks;
-  }, [roll.widthCm]);
-
-  const colorBarBlocksCm = useMemo(
-    () => buildColorBarBlocksCm(roll.widthCm, roll.marginCm),
-    [roll.widthCm, roll.marginCm]
-  );
-
   const bottomReserveCm = getBottomReserveCm(roll.marginCm, includeColorBar);
 
   const panelSummaries = useMemo(() => {
     return Array.from({ length: sheetCount }).map((_, idx) => {
       const items = placedItems.filter((it) => it.sheetIndex === idx);
+      const panelW = getPanelWidthCm(idx, roll, panelDimensionsCm);
       let maxBottom = 0;
       let area = 0;
       for (const it of items) {
         area += it.widthCm * it.heightCm;
         maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserveCm);
       }
-      const denom = roll.widthCm * Math.max(0.5, maxBottom);
+      const denom = panelW * Math.max(0.5, maxBottom);
       const efficiency = items.length === 0 ? 0 : Math.min(99.9, (area / denom) * 100);
       return {
         sheetIndex: idx,
@@ -709,7 +730,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         efficiency: Number(efficiency.toFixed(1)),
       };
     });
-  }, [placedItems, sheetCount, roll.widthCm, bottomReserveCm]);
+  }, [placedItems, sheetCount, roll, panelDimensionsCm, bottomReserveCm]);
 
   const visiblePanelIndices = useMemo(
     () =>
@@ -959,10 +980,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 p.sheetIndex,
                 roll,
                 sheetHeightCm,
-                includeColorBar
+                includeColorBar,
+                panelDimensionsCm,
+                lockedSheetIndices
               );
+              const hasCustomPanelLength = Boolean(panelDimensionsCm[p.sheetIndex]);
               const isPartialTab =
                 !isLockedTab &&
+                !hasCustomPanelLength &&
                 tabRepeat <= 1 &&
                 p.items.length > 0 &&
                 !roll.autoExtendLength &&
@@ -1073,20 +1098,40 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             {panelsToRender.map((panel) => {
               const isFocusedPanel = panel.sheetIndex === activeSheetIndex;
               const isLockedPanel = lockedSheetIndices.includes(panel.sheetIndex);
+              const hasCustomDim = Boolean(panelDimensionsCm[panel.sheetIndex]);
               const panelRepeat = getSheetRepeatCount(panelRepeatCounts, panel.sheetIndex);
+              const panelWidthCm = getPanelWidthCm(
+                panel.sheetIndex,
+                roll,
+                panelDimensionsCm
+              );
+              const panelPxW = panelWidthCm * pxPerCm;
+              const panelHorizontalTicks: number[] = [];
+              for (let cm = 0; cm <= Math.ceil(panelWidthCm); cm++) {
+                panelHorizontalTicks.push(cm);
+              }
+              const panelColorBarBlocksCm = buildColorBarBlocksCm(
+                panelWidthCm,
+                roll.marginCm
+              );
               const basePanelHeightCm = getPanelHeightCm(
                 placedItems,
                 panel.sheetIndex,
                 roll,
                 sheetHeightCm,
-                includeColorBar
+                includeColorBar,
+                panelDimensionsCm,
+                lockedSheetIndices
               );
               const dragBottomCm =
                 dragPreview && dragState && dragState.sheetIndex === panel.sheetIndex
                   ? dragPreview.yCm + dragState.itemHeightCm + bottomReserveCm
                   : 0;
               const panelHeightCm =
-                roll.fitToObjects && dragBottomCm > basePanelHeightCm
+                roll.fitToObjects &&
+                !isLockedPanel &&
+                !hasCustomDim &&
+                dragBottomCm > basePanelHeightCm
                   ? Math.max(0.5, Math.ceil(dragBottomCm * 10) / 10)
                   : basePanelHeightCm;
               const panelPxH = panelHeightCm * pxPerCm;
@@ -1096,6 +1141,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               const isPartialPanel =
                 sheetCount > 1 &&
                 !isLockedPanel &&
+                !hasCustomDim &&
                 panelRepeat <= 1 &&
                 panel.items.length > 0 &&
                 !roll.autoExtendLength &&
@@ -1127,7 +1173,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                           ? 'bg-[#232529] border-sky-500/40 text-slate-100'
                           : 'bg-[#1C1E22] border-[#34373D] text-slate-300'
                     }`}
-                    style={{ width: Math.max(sheetPxW, 280) }}
+                    style={{ width: Math.max(panelPxW, 280) }}
                   >
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-[11px] min-w-0">
                       <span className="font-sans font-semibold text-slate-100 whitespace-nowrap">
@@ -1139,7 +1185,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         </span>
                       )}
                       <span className="text-slate-400 whitespace-nowrap">
-                        {roll.widthCm} × {panelHeightCm} cm
+                        {panelWidthCm} × {panelHeightCm} cm
                       </span>
                       <span className="text-slate-300 whitespace-nowrap">
                         {panel.items.length} desain
@@ -1209,10 +1255,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
 
                   {/* Top Horizontal Ruler (cm) */}
                   <HorizontalRuler
-                    ticks={horizontalTicks}
+                    ticks={panelHorizontalTicks}
                     pxPerCm={pxPerCm}
-                    sheetPxW={sheetPxW}
-                    rollWidthCm={roll.widthCm}
+                    sheetPxW={panelPxW}
+                    rollWidthCm={panelWidthCm}
                   />
 
                   <div className="flex items-start">
@@ -1234,7 +1280,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                             : 'border-[#434750]'
                       }`}
                       style={{
-                        width: sheetPxW,
+                        width: panelPxW,
                         height: panelPxH,
                         contain: 'layout style paint',
                       }}
@@ -1251,7 +1297,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                           style={{
                             left: roll.marginCm * pxPerCm,
                             top: roll.marginCm * pxPerCm,
-                            width: Math.max(0, (roll.widthCm - roll.marginCm * 2) * pxPerCm),
+                            width: Math.max(0, (panelWidthCm - roll.marginCm * 2) * pxPerCm),
                             height: Math.max(
                               0,
                               (panelHeightCm - roll.marginCm - bottomReserveCm) * pxPerCm
@@ -1269,7 +1315,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                             height: colorBarPlacement.heightCm * pxPerCm,
                           }}
                         >
-                          {colorBarBlocksCm.map((blk, blkIdx) => (
+                          {panelColorBarBlocksCm.map((blk, blkIdx) => (
                             <div
                               key={`${blk.kind}_${blkIdx}`}
                               className={`absolute top-0 bottom-0 flex items-center justify-center ${

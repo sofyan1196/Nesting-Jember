@@ -14,6 +14,7 @@ import {
 import type {
   DesignAsset,
   ExportSettings,
+  PanelDimensionsMap,
   PlacedItem,
   RipPresetId,
   RollConfig,
@@ -33,6 +34,7 @@ import {
 } from '../utils/hotFolderBridge';
 import { collectLowDpiWarningsForSheets } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
+import { getPanelWidthCm } from '../utils/panelDimensions';
 import {
   PRT_MAX_SAFE_BYTES,
   resolvePrtMetrics,
@@ -67,6 +69,7 @@ interface ExportModalProps {
   hotFolderError: string | null;
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
   customIccBytes?: Uint8Array | null;
   onPickHotFolder: () => void;
   onClearHotFolder: () => void;
@@ -103,6 +106,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   hotFolderError,
   lockedSheetIndices,
   panelRepeatCounts = {},
+  panelDimensionsCm = {},
   customIccBytes,
   onPickHotFolder,
   onClearHotFolder,
@@ -137,6 +141,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         includeColorBar: exportSettings.includeColorBar,
         lockedSheetIndices,
         panelRepeatCounts,
+        panelDimensionsCm,
       }),
     [
       placedItems,
@@ -146,6 +151,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       exportSettings.includeColorBar,
       lockedSheetIndices,
       panelRepeatCounts,
+      panelDimensionsCm,
     ]
   );
 
@@ -201,28 +207,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     );
   };
 
+  const getPanelW = (sheetIdx: number) =>
+    getPanelWidthCm(sheetIdx, roll, panelDimensionsCm);
   const getPanelH = (sheetIdx: number) =>
     getPanelHeightCm(
       placedItems,
       sheetIdx,
       roll,
       sheetHeightCm,
-      exportSettings.includeColorBar
+      exportSettings.includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
     );
   const previewSheetIdx = targetList[0] ?? 0;
+  const previewPanelW = getPanelW(previewSheetIdx);
+  const previewPanelH = getPanelH(previewSheetIdx);
   const isHosonPrt = exportSettings.format === 'hoson_prt';
   const prtQualityMode = exportSettings.prtQualityMode ?? '720x2400_8p';
   const customIccMeta = exportSettings.colorCalibration?.customIccMeta;
   const activePrtSpec = resolvePrtQualitySpec(prtQualityMode, customIccMeta);
   const prtPreviewMetrics = isHosonPrt
-    ? resolvePrtMetrics(roll.widthCm, getPanelH(previewSheetIdx), prtQualityMode, customIccMeta)
+    ? resolvePrtMetrics(previewPanelW, previewPanelH, prtQualityMode, customIccMeta)
     : null;
   const estW = prtPreviewMetrics
     ? prtPreviewMetrics.widthPx
-    : Math.round((roll.widthCm / 2.54) * exportSettings.dpi);
+    : Math.round((previewPanelW / 2.54) * exportSettings.dpi);
   const estH = prtPreviewMetrics
     ? prtPreviewMetrics.heightPx
-    : Math.round((getPanelH(previewSheetIdx) / 2.54) * exportSettings.dpi);
+    : Math.round((previewPanelH / 2.54) * exportSettings.dpi);
   const prtExceedsSafeLimit = Boolean(
     prtPreviewMetrics && prtPreviewMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES
   );
@@ -230,9 +242,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const batchMemory = assessBatchMemorySafety({
     sheetTargets: targetList.map((idx) => ({
       sheetIndex: idx,
+      rollWidthCm: getPanelW(idx),
       sheetHeightCm: getPanelH(idx),
     })),
-    rollWidthCm: roll.widthCm,
+    rollWidthCm: previewPanelW,
     format: exportSettings.format,
     dpi: exportSettings.dpi,
     prtQualityMode,
@@ -295,13 +308,18 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     try {
       for (let i = 0; i < targetList.length; i++) {
         const sheetIdx = targetList[i];
+        const panelSheetWidthCm = getPanelW(sheetIdx);
         const panelSheetHeightCm = getPanelH(sheetIdx);
         const sheetRepeat = getEffectiveRepeat(sheetIdx);
         const result = await exportSheetPrintFile({
           assets,
           placedItems,
           sheetIndex: sheetIdx,
-          roll,
+          roll: {
+            ...roll,
+            widthCm: panelSheetWidthCm,
+            lengthCm: panelSheetHeightCm,
+          },
           sheetHeightCm: panelSheetHeightCm,
           spotConfig,
           exportSettings: {
@@ -504,7 +522,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         )}
                       </span>
                       <span className="font-mono-num text-[10px] text-slate-400 whitespace-nowrap shrink-0">
-                        {s.usedLengthCm}/{s.panelHeightCm} cm ({s.fillPercent}%) · {s.itemCount} desain
+                        {s.panelWidthCm}×{s.panelHeightCm} cm · {s.usedLengthCm} cm ({s.fillPercent}%) · {s.itemCount} desain
                       </span>
                     </label>
                   );
@@ -664,8 +682,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <FlexiPrintRipPanel
             exportSettings={exportSettings}
             spotConfig={spotConfig}
-            rollWidthCm={roll.widthCm}
-            previewHeightCm={getPanelH(previewSheetIdx)}
+            rollWidthCm={previewPanelW}
+            previewHeightCm={previewPanelH}
             disabled={isExporting}
             onUpdateExportSettings={onUpdateExportSettings}
             onUpdateSpot={onUpdateSpot}

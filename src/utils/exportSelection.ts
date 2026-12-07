@@ -1,6 +1,7 @@
-import type { PlacedItem, RollConfig } from '../types/dtf';
+import type { PanelDimensionsMap, PlacedItem, RollConfig } from '../types/dtf';
 import { getBottomReserveCm } from './colorBarLayout';
 import { getPanelHeightCm } from './nestingEngine';
+import { getPanelWidthCm } from './panelDimensions';
 import { getSheetRepeatCount } from './repeatPlanner';
 
 export const PARTIAL_PANEL_FILL_THRESHOLD = 0.75;
@@ -9,6 +10,7 @@ export interface PanelExportSummary {
   sheetIndex: number;
   itemCount: number;
   repeatCount: number;
+  panelWidthCm: number;
   panelHeightCm: number;
   usedLengthCm: number;
   fillRatio: number;
@@ -27,6 +29,7 @@ export function summarizePanelsForExport(params: {
   includeColorBar: boolean;
   lockedSheetIndices: number[];
   panelRepeatCounts?: Record<number, number>;
+  panelDimensionsCm?: PanelDimensionsMap;
 }): PanelExportSummary[] {
   const {
     placedItems,
@@ -36,6 +39,7 @@ export function summarizePanelsForExport(params: {
     includeColorBar,
     lockedSheetIndices,
     panelRepeatCounts = {},
+    panelDimensionsCm = {},
   } = params;
 
   const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
@@ -47,12 +51,15 @@ export function summarizePanelsForExport(params: {
   for (let s = 0; s < count; s++) {
     const items = placedItems.filter((it) => it.sheetIndex === s);
     const repeatCount = getSheetRepeatCount(panelRepeatCounts, s);
+    const panelWidthCm = getPanelWidthCm(s, roll, panelDimensionsCm);
     const panelHeightCm = getPanelHeightCm(
       placedItems,
       s,
       roll,
       activeSheetHeightCm,
-      includeColorBar
+      includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
     );
 
     let maxBottom = 0;
@@ -67,9 +74,11 @@ export function summarizePanelsForExport(params: {
         : Math.min(1, usedLengthCm / panelHeightCm);
     const fillPercent = Math.round(fillRatio * 100);
     const isLocked = lockedSet.has(s);
+    const hasCustomLength = Boolean(panelDimensionsCm[s]);
     const isPartial =
       items.length > 0 &&
       isFixedLength &&
+      !hasCustomLength &&
       repeatCount <= 1 &&
       panelHeightCm > 0 &&
       usedLengthCm < panelHeightCm * PARTIAL_PANEL_FILL_THRESHOLD;
@@ -78,6 +87,7 @@ export function summarizePanelsForExport(params: {
       sheetIndex: s,
       itemCount: items.length,
       repeatCount,
+      panelWidthCm,
       panelHeightCm,
       usedLengthCm,
       fillRatio,

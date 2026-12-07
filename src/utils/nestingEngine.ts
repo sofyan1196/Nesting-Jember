@@ -1,12 +1,14 @@
 import type {
   DesignAsset,
   PackingMode,
+  PanelDimensionsMap,
   PlacedItem,
   RollConfig,
   RotationDeg,
   SheetMetrics,
 } from '../types/dtf';
 import { getBottomReserveCm } from './colorBarLayout';
+import { getPanelWidthCm, resolvePanelHeightCm } from './panelDimensions';
 import {
   computeMasterRepeatAllocation,
   getSheetRepeatCount,
@@ -1847,7 +1849,8 @@ export function reconcileIncrementalNesting(
   lockedSheetIndices: number[],
   roll: RollConfig,
   includeColorBar: boolean = false,
-  existingRepeatCounts: Record<number, number> = {}
+  existingRepeatCounts: Record<number, number> = {},
+  panelDimensionsCm: PanelDimensionsMap = {}
 ): IncrementalNestingResult {
   const lockedSet = new Set(lockedSheetIndices);
   const assetMap = new Map(assets.map((a) => [a.id, a]));
@@ -1860,15 +1863,26 @@ export function reconcileIncrementalNesting(
   }
 
   const isAutoExtend = Boolean(roll.autoExtendLength);
-  const sheetHeightLimit = isAutoExtend ? 500 : roll.lengthCm;
+
+  const getOpenSheetBounds = (sheetIdx: number) => {
+    const sheetW = getPanelWidthCm(sheetIdx, roll, panelDimensionsCm);
+    const override = panelDimensionsCm[sheetIdx];
+    const sheetH = isAutoExtend
+      ? 500
+      : override && override.lengthCm > 0
+        ? override.lengthCm
+        : roll.lengthCm;
+    return { widthCm: sheetW, heightCm: sheetH };
+  };
 
   const openCandidates = existingPlaced.filter((it) => {
     if (lockedSet.has(it.sheetIndex)) return false;
     const asset = assetMap.get(it.assetId);
     if (!asset) return false;
     if (!itemMatchesAssetSize(it, asset)) return false;
-    if (it.xCm + it.widthCm > roll.widthCm + 0.08) return false;
-    if (it.yCm + it.heightCm > sheetHeightLimit + 0.08) return false;
+    const bounds = getOpenSheetBounds(it.sheetIndex);
+    if (it.xCm + it.widthCm > bounds.widthCm + 0.08) return false;
+    if (it.yCm + it.heightCm > bounds.heightCm + 0.08) return false;
     return true;
   });
 
@@ -1998,7 +2012,15 @@ export function reconcileIncrementalNesting(
     if (!roll.fitToObjects && !roll.autoExtendLength) return roll.lengthCm;
     if (roll.fitToObjects) {
       const firstOpen = getNextUnlockedSheetIndex(0, lockedSet);
-      return getPanelHeightCm(items, firstOpen, roll, roll.lengthCm, includeColorBar);
+      return getPanelHeightCm(
+        items,
+        firstOpen,
+        roll,
+        roll.lengthCm,
+        includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
     }
     let maxB = 0;
     for (const it of items) {
@@ -2056,26 +2078,39 @@ export function reconcileIncrementalNesting(
     }
 
     const bins: Array<{ sheetIndex: number; bin: ContourBin }> = openSheetIndices.map(
-      (sheetIndex) => ({
-        sheetIndex,
-        bin: createPrepopulatedContourBin(
-          keptOpenItems.filter((it) => it.sheetIndex === sheetIndex),
-          assetMap,
-          prepopCache,
-          roll,
-          usableW,
-          usableH
-        ),
-      })
+      (sheetIndex) => {
+        const bounds = getOpenSheetBounds(sheetIndex);
+        const binUsableW = Math.max(0.5, bounds.widthCm - margin * 2);
+        const binUsableH = Math.max(0.25, bounds.heightCm - margin - bottomReserve);
+        return {
+          sheetIndex,
+          bin: createPrepopulatedContourBin(
+            keptOpenItems.filter((it) => it.sheetIndex === sheetIndex),
+            assetMap,
+            prepopCache,
+            roll,
+            binUsableW,
+            binUsableH
+          ),
+        };
+      }
     );
+
+    const defaultWCells = Math.max(1, Math.floor(usableW / CONTOUR_CELL_CM));
+    const defaultHCells = Math.max(1, Math.floor(usableH / CONTOUR_CELL_CM));
 
     for (let i = 0; i < newQueue.length; i++) {
       const q = newQueue[i];
       const variants = insertCache.get(q.asset.id) || [];
-      const fitsSheet = variants.some(
-        (v) => v.wCells <= bins[0].bin.wCells && v.hCells <= bins[0].bin.hCells
+      const fitsNewSheet = variants.some(
+        (v) => v.wCells <= defaultWCells && v.hCells <= defaultHCells
       );
-      if (!fitsSheet) {
+      const fitsExistingBin = bins.some((entry) =>
+        variants.some(
+          (v) => v.wCells <= entry.bin.wCells && v.hCells <= entry.bin.hCells
+        )
+      );
+      if (!fitsNewSheet && !fitsExistingBin) {
         unplacedCount++;
         continue;
       }
@@ -2108,7 +2143,10 @@ export function reconcileIncrementalNesting(
           openSheetSet
         );
         openSheetSet.add(nextIdx);
-        const newBin = new ContourBin(usableW, usableH, gap);
+        const nextBounds = getOpenSheetBounds(nextIdx);
+        const nextUsableW = Math.max(0.5, nextBounds.widthCm - margin * 2);
+        const nextUsableH = Math.max(0.25, nextBounds.heightCm - margin - bottomReserve);
+        const newBin = new ContourBin(nextUsableW, nextUsableH, gap);
         const fit = newBin.insertBest(variants);
         if (fit) {
           bins.push({ sheetIndex: nextIdx, bin: newBin });
@@ -2133,15 +2171,20 @@ export function reconcileIncrementalNesting(
     const maxUsableH = usableH + gap;
 
     const bins: Array<{ sheetIndex: number; bin: MaxRectsBin }> = openSheetIndices.map(
-      (sheetIndex) => ({
-        sheetIndex,
-        bin: createPrepopulatedMaxRectsBin(
-          keptOpenItems.filter((it) => it.sheetIndex === sheetIndex),
-          roll,
-          usableW,
-          usableH
-        ),
-      })
+      (sheetIndex) => {
+        const bounds = getOpenSheetBounds(sheetIndex);
+        const binUsableW = Math.max(0.5, bounds.widthCm - margin * 2);
+        const binUsableH = Math.max(0.25, bounds.heightCm - margin - bottomReserve);
+        return {
+          sheetIndex,
+          bin: createPrepopulatedMaxRectsBin(
+            keptOpenItems.filter((it) => it.sheetIndex === sheetIndex),
+            roll,
+            binUsableW,
+            binUsableH
+          ),
+        };
+      }
     );
 
     for (let i = 0; i < newQueue.length; i++) {
@@ -2150,7 +2193,12 @@ export function reconcileIncrementalNesting(
       const boxH = q.h + gap;
       const fitsWidth = boxW <= maxUsableW && boxH <= maxUsableH;
       const fitsRot = roll.allowRotation && boxH <= maxUsableW && boxW <= maxUsableH;
-      if (!fitsWidth && !fitsRot) {
+      const fitsAnyExisting = bins.some(
+        (entry) =>
+          (boxW <= entry.bin.width && boxH <= entry.bin.height) ||
+          (roll.allowRotation && boxH <= entry.bin.width && boxW <= entry.bin.height)
+      );
+      if (!fitsWidth && !fitsRot && !fitsAnyExisting) {
         unplacedCount++;
         continue;
       }
@@ -2185,7 +2233,10 @@ export function reconcileIncrementalNesting(
           openSheetSet
         );
         openSheetSet.add(nextIdx);
-        const newBin = new MaxRectsBin(maxUsableW, maxUsableH);
+        const nextBounds = getOpenSheetBounds(nextIdx);
+        const nextMaxW = Math.max(0.5, nextBounds.widthCm - margin * 2) + gap;
+        const nextMaxH = Math.max(0.25, nextBounds.heightCm - margin - bottomReserve) + gap;
+        const newBin = new MaxRectsBin(nextMaxW, nextMaxH);
         const fit = newBin.insert(boxW, boxH, roll.allowRotation);
         if (fit) {
           bins.push({ sheetIndex: nextIdx, bin: newBin });
@@ -2312,25 +2363,19 @@ export function getPanelHeightCm(
   sheetIndex: number,
   roll: RollConfig,
   effectiveSheetLengthCm?: number,
-  includeColorBar: boolean = false
+  includeColorBar: boolean = false,
+  panelDimensionsCm?: PanelDimensionsMap,
+  lockedSheetIndices?: number[]
 ): number {
-  const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
-  if (roll.fitToObjects) {
-    let maxBottom = 0;
-    for (const it of placedItems) {
-      if (it.sheetIndex === sheetIndex) {
-        maxBottom = Math.max(maxBottom, it.yCm + it.heightCm + bottomReserve);
-      }
-    }
-    if (maxBottom <= 0) {
-      return Math.max(0.5, roll.lengthCm);
-    }
-    return Math.max(0.5, Number((Math.ceil(maxBottom * 10) / 10).toFixed(1)));
-  }
-  if (roll.autoExtendLength) {
-    return effectiveSheetLengthCm ?? roll.lengthCm;
-  }
-  return roll.lengthCm;
+  return resolvePanelHeightCm({
+    placedItems,
+    sheetIndex,
+    roll,
+    effectiveSheetLengthCm,
+    includeColorBar,
+    panelDimensionsCm,
+    lockedSheetIndices,
+  });
 }
 
 export function calculateSheetMetrics(
@@ -2341,7 +2386,8 @@ export function calculateSheetMetrics(
   activeSheetIndex: number,
   lockedSheetIndices: number[] = [],
   includeColorBar: boolean = false,
-  panelRepeatCounts: Record<number, number> = {}
+  panelRepeatCounts: Record<number, number> = {},
+  panelDimensionsCm: PanelDimensionsMap = {}
 ): SheetMetrics {
   const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
   const requestedCount = assets.reduce(
@@ -2364,6 +2410,7 @@ export function calculateSheetMetrics(
   let totalDesignAreaCm2 = 0;
   let totalUsedLengthCm = 0;
   let totalFittedFilmAreaCm2 = 0;
+  let totalWeightedUsedAreaCm2 = 0;
   let totalPlacedPieces = 0;
   let totalPrintSheets = 0;
 
@@ -2379,46 +2426,55 @@ export function calculateSheetMetrics(
       sheetArea += it.widthCm * it.heightCm;
       sheetBottom = Math.max(sheetBottom, it.yCm + it.heightCm + bottomReserve);
     }
+    const panelW = getPanelWidthCm(s, roll, panelDimensionsCm);
+    const panelH = getPanelHeightCm(
+      placedItems,
+      s,
+      roll,
+      effectiveSheetLengthCm,
+      includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
+    );
     totalPlacedPieces += items.length * rep;
     totalDesignAreaCm2 += sheetArea * rep;
     totalUsedLengthCm += sheetBottom * rep;
-    totalFittedFilmAreaCm2 +=
-      roll.widthCm *
-      getPanelHeightCm(placedItems, s, roll, effectiveSheetLengthCm, includeColorBar) *
-      rep;
+    totalWeightedUsedAreaCm2 += panelW * sheetBottom * rep;
+    totalFittedFilmAreaCm2 += panelW * panelH * rep;
   }
 
   if (totalPrintSheets === 0) {
     totalPrintSheets = 1;
   }
 
+  const activeSheetWidthCm = getPanelWidthCm(activeSheetIndex, roll, panelDimensionsCm);
   const sheetH = getPanelHeightCm(
     placedItems,
     activeSheetIndex,
     roll,
     effectiveSheetLengthCm,
-    includeColorBar
+    includeColorBar,
+    panelDimensionsCm,
+    lockedSheetIndices
   );
   const activeUsedLengthCm =
     activeItems.length === 0
       ? 0
       : Math.max(0.5, Number((Math.ceil(activeMaxBottom * 10) / 10).toFixed(1)));
-  const activeRep = getSheetRepeatCount(panelRepeatCounts, activeSheetIndex);
+  const hasPerPanelOverrides = Object.keys(panelDimensionsCm).length > 0;
   const totalFilmAreaCm2 =
     placedItems.length === 0
-      ? roll.widthCm * sheetH
-      : roll.fitToObjects
+      ? activeSheetWidthCm * sheetH
+      : roll.fitToObjects || hasPerPanelOverrides
         ? totalFittedFilmAreaCm2
-        : roll.widthCm *
-          Math.max(
-            totalUsedLengthCm,
-            totalPrintSheets > 1 ? totalPrintSheets * sheetH : activeMaxBottom * activeRep
-          );
+        : totalPrintSheets > 1
+          ? Math.max(totalWeightedUsedAreaCm2, totalFittedFilmAreaCm2)
+          : Math.max(totalWeightedUsedAreaCm2, activeSheetWidthCm * activeMaxBottom);
 
   const efficiencyBaseArea =
     placedItems.length === 0
-      ? roll.widthCm * sheetH
-      : roll.widthCm * Math.max(0.5, totalUsedLengthCm);
+      ? activeSheetWidthCm * sheetH
+      : Math.max(0.5, totalWeightedUsedAreaCm2);
 
   const efficiencyPercent =
     placedItems.length === 0
@@ -2434,6 +2490,7 @@ export function calculateSheetMetrics(
   return {
     sheetCount,
     totalPrintSheets,
+    activeSheetWidthCm,
     activeSheetHeightCm: sheetH,
     activeUsedLengthCm,
     totalUsedRollLengthCm: Number(totalUsedLengthCm.toFixed(1)),
