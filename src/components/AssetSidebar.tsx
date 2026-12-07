@@ -13,11 +13,13 @@ import {
   Crop,
   Scissors,
   RotateCcw,
+  Zap,
 } from 'lucide-react';
 import type { DesignAsset } from '../types/dtf';
 import type { RasterImportDpiMode } from '../utils/fileParsers';
 import { PWAInstallButton } from './PWAInstallButton';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
+import { compareAssetPriority } from '../utils/nestingEngine';
 
 interface AssetSidebarProps {
   assets: DesignAsset[];
@@ -30,6 +32,7 @@ interface AssetSidebarProps {
   onLoadSamples: () => void;
   onSelectAsset: (assetId: string) => void;
   onUpdateAsset: (assetId: string, patch: Partial<DesignAsset>) => void;
+  onTogglePriority: (assetId: string) => void;
   onRemoveAsset: (assetId: string) => void;
   onTrimAsset: (assetId: string) => void;
   onSplitAsset: (assetId: string) => void;
@@ -49,6 +52,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onLoadSamples,
   onSelectAsset,
   onUpdateAsset,
+  onTogglePriority,
   onRemoveAsset,
   onTrimAsset,
   onSplitAsset,
@@ -59,6 +63,20 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  const orderedAssets = React.useMemo(
+    () =>
+      assets
+        .map((asset, index) => ({ asset, index }))
+        .sort((a, b) => compareAssetPriority(a.asset, b.asset) || a.index - b.index)
+        .map((entry) => entry.asset),
+    [assets]
+  );
+
+  const priorityCount = React.useMemo(
+    () => assets.filter((a) => a.isPriority).length,
+    [assets]
+  );
 
   useEffect(() => {
     if (!confirmReset) return;
@@ -118,6 +136,9 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
             </h2>
             <span className="font-mono-num text-[11px] text-slate-400 whitespace-nowrap">
               {assets.length} file
+              {priorityCount > 0 && (
+                <span className="text-amber-300"> · {priorityCount} Express</span>
+              )}
             </span>
           </div>
           {assets.length > 0 && (
@@ -239,7 +260,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
             </p>
           </div>
         ) : (
-          assets.map((asset) => {
+          orderedAssets.map((asset) => {
             const isSelected = asset.id === selectedAssetId;
             const dpiReport = evaluateAssetDpi(asset);
             return (
@@ -247,7 +268,13 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 key={asset.id}
                 onClick={() => onSelectAsset(asset.id)}
                 className={`p-3.5 transition-colors cursor-pointer ${
-                  isSelected ? 'bg-[#2A2E35]' : 'hover:bg-[#272A2F]'
+                  asset.isPriority
+                    ? isSelected
+                      ? 'bg-[#2C2B27] border-l-2 border-l-amber-400'
+                      : 'bg-amber-500/[0.03] border-l-2 border-l-amber-400/80 hover:bg-[#2A2925]'
+                    : isSelected
+                      ? 'bg-[#2A2E35]'
+                      : 'hover:bg-[#272A2F]'
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -348,7 +375,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 </div>
 
                 <div
-                  className="mt-2.5 flex items-center justify-between gap-1.5"
+                  className="mt-2.5 flex items-center justify-between gap-2"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center border border-[#34373D] rounded bg-[#1A1B1E] shrink-0">
@@ -384,34 +411,56 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => onTrimAsset(asset.id)}
-                      title="Potong tepi transparan kosong (Auto-Trim)"
-                      className="flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                    >
-                      <Crop className="w-3 h-3" />
-                      <span>Trim</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSplitAsset(asset.id)}
-                      title="Pecah objek terpisah di dalam desain ini"
-                      className="flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                    >
-                      <Scissors className="w-3 h-3" />
-                      <span>Pecah</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onInspectSpotWhite(asset.id)}
-                      className="flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                    >
-                      <Eye className="w-3 h-3" />
-                      <span>W1</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTogglePriority(asset.id)}
+                    aria-pressed={Boolean(asset.isPriority)}
+                    title={
+                      asset.isPriority
+                        ? 'Matikan prioritas Express untuk file ini'
+                        : 'Prioritaskan file ini ke bagian bawah panel terbuka agar keluar cetak lebih dulu'
+                    }
+                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                      asset.isPriority
+                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                        : 'border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-amber-300 hover:border-amber-500/40'
+                    }`}
+                  >
+                    <Zap className={`w-3 h-3 shrink-0 ${asset.isPriority ? 'fill-amber-300/30' : ''}`} />
+                    <span>{asset.isPriority ? 'Express Aktif' : 'Express'}</span>
+                  </button>
+                </div>
+
+                <div
+                  className="mt-1.5 grid grid-cols-3 gap-1"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onTrimAsset(asset.id)}
+                    title="Potong tepi transparan kosong (Auto-Trim)"
+                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                  >
+                    <Crop className="w-3 h-3 shrink-0" />
+                    <span>Trim</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSplitAsset(asset.id)}
+                    title="Pecah objek terpisah di dalam desain ini"
+                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                  >
+                    <Scissors className="w-3 h-3 shrink-0" />
+                    <span>Pecah</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInspectSpotWhite(asset.id)}
+                    className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                  >
+                    <Eye className="w-3 h-3 shrink-0" />
+                    <span>W1</span>
+                  </button>
                 </div>
               </div>
             );

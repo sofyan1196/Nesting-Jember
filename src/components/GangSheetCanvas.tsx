@@ -212,12 +212,14 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
           isLockedPanel ? 'cursor-default' : 'cursor-move'
         } ${
           isSelected
-            ? isLockedPanel
+            ? isLockedPanel || asset.isPriority
               ? 'ring-2 ring-amber-400'
               : 'ring-2 ring-sky-400'
-            : isLockedPanel
-              ? 'hover:ring-1 hover:ring-amber-400/50'
-              : 'hover:ring-1 hover:ring-sky-400/60'
+            : asset.isPriority
+              ? 'ring-1 ring-amber-400/80 hover:ring-amber-300'
+              : isLockedPanel
+                ? 'hover:ring-1 hover:ring-amber-400/50'
+                : 'hover:ring-1 hover:ring-sky-400/60'
         }`}
       >
         <div className="w-full h-full relative overflow-visible flex items-center justify-center">
@@ -229,6 +231,21 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
             style={imgStyle}
             className="object-fill pointer-events-none select-none"
           />
+
+          {asset.isPriority && (
+            <div
+              aria-hidden="true"
+              className="absolute top-0 left-0 pointer-events-none select-none z-20"
+            >
+              {width >= 44 && height >= 20 ? (
+                <span className="inline-flex items-center px-1 py-0.5 bg-amber-500/90 text-[#1A1B1E] font-mono-num text-[9px] font-bold leading-none rounded-br">
+                  EXPRESS
+                </span>
+              ) : (
+                <span className="block w-2 h-2 bg-amber-400 rounded-br" />
+              )}
+            </div>
+          )}
 
           {showSpotOverlay && (
             <div

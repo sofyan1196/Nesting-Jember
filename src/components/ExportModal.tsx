@@ -127,7 +127,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [statusLabel, setStatusLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [doneFiles, setDoneFiles] = useState<
-    Array<{ name: string; sizeMb: string; sentToHotFolder: boolean }>
+    Array<{ name: string; sizeMb: string; sentToHotFolder: boolean; locked: boolean }>
   >([]);
   const wasOpenRef = useRef(false);
 
@@ -302,7 +302,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       }
     }
 
-    const completed: Array<{ name: string; sizeMb: string; sentToHotFolder: boolean }> = [];
+    const completed: Array<{
+      name: string;
+      sizeMb: string;
+      sentToHotFolder: boolean;
+      locked: boolean;
+    }> = [];
     const exportedIndices: number[] = [];
 
     try {
@@ -351,17 +356,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         }
 
         exportedIndices.push(sheetIdx);
+        if (exportSettings.autoLockOnExport) {
+          onLockSheets([sheetIdx]);
+        }
         const sizeMb = (result.blob.size / (1024 * 1024)).toFixed(2);
-        completed.push({ name: result.filename, sizeMb, sentToHotFolder });
+        completed.push({
+          name: result.filename,
+          sizeMb,
+          sentToHotFolder,
+          locked: exportSettings.autoLockOnExport,
+        });
         setDoneFiles([...completed]);
 
         if (!sentToHotFolder && i < targetList.length - 1) {
           await new Promise((r) => setTimeout(r, 250));
         }
-      }
-
-      if (exportedIndices.length > 0 && exportSettings.autoLockOnExport) {
-        onLockSheets(exportedIndices);
       }
 
       setProgress(100);
@@ -392,9 +401,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         );
       }
     } catch (err) {
-      if (exportedIndices.length > 0 && exportSettings.autoLockOnExport) {
-        onLockSheets(exportedIndices);
-      }
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor file cetak.');
     } finally {
       setIsExporting(false);
@@ -1129,11 +1135,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {doneFiles.length > 0 && (
             <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800/60 rounded p-2.5 space-y-1 max-h-28 overflow-y-auto">
               {doneFiles.map((df) => (
-                <div key={df.name} className="flex items-center gap-2">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                  <span className="truncate">
-                    <strong>{df.name}</strong> ({df.sizeMb} MB){' '}
-                    {df.sentToHotFolder ? '→ Hot Folder' : ''}
+                <div key={df.name} className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                    <span className="truncate">
+                      <strong>{df.name}</strong> ({df.sizeMb} MB){' '}
+                      {df.sentToHotFolder ? '→ Hot Folder' : ''}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10px] font-medium ${
+                      df.locked ? 'text-amber-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {df.locked ? 'Panel Terkunci' : 'Auto-kunci nonaktif'}
                   </span>
                 </div>
               ))}

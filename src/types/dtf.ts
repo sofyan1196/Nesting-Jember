@@ -41,6 +41,8 @@ export interface DesignAsset {
   hasTransparency: boolean;
   layerCount?: number;
   fileSizeBytes?: number;
+  isPriority?: boolean;
+  priorityOrder?: number;
 }
 
 export type RotationDeg = number;

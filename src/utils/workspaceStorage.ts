@@ -33,6 +33,8 @@ interface SerializedAssetMeta {
   hasTransparency: boolean;
   layerCount?: number;
   fileSizeBytes?: number;
+  isPriority?: boolean;
+  priorityOrder?: number;
   pngBlob?: Blob; // Optional legacy inline blob (v1/v2 records)
 }
 
@@ -54,6 +56,8 @@ interface PortableSerializedAsset {
   hasTransparency: boolean;
   layerCount?: number;
   fileSizeBytes?: number;
+  isPriority?: boolean;
+  priorityOrder?: number;
   pngDataUrl: string;
 }
 
@@ -327,6 +331,8 @@ async function serializeAssetsToBlobs(assets: DesignAsset[]): Promise<Serialized
         hasTransparency: a.hasTransparency,
         layerCount: a.layerCount,
         fileSizeBytes: a.fileSizeBytes,
+        isPriority: a.isPriority ? true : undefined,
+        priorityOrder: typeof a.priorityOrder === 'number' ? a.priorityOrder : undefined,
         pngBlob,
       };
     })
@@ -354,6 +360,8 @@ async function deserializeBlobAssets(serialized: SerializedAsset[]): Promise<Des
         hasTransparency: sa.hasTransparency,
         layerCount: sa.layerCount,
         fileSizeBytes: sa.fileSizeBytes,
+        isPriority: sa.isPriority ? true : undefined,
+        priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
       };
     })
   );
@@ -401,6 +409,8 @@ export async function saveWorkspaceState(params: {
     hasTransparency: a.hasTransparency,
     layerCount: a.layerCount,
     fileSizeBytes: a.fileSizeBytes,
+    isPriority: a.isPriority ? true : undefined,
+    priorityOrder: typeof a.priorityOrder === 'number' ? a.priorityOrder : undefined,
   }));
 
   const payload: PersistedWorkspaceData = {
@@ -744,6 +754,8 @@ export async function serializeProjectToFileContent(params: {
         hasTransparency: sa.hasTransparency,
         layerCount: sa.layerCount,
         fileSizeBytes: sa.fileSizeBytes,
+        isPriority: sa.isPriority ? true : undefined,
+        priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
         pngDataUrl,
       };
     })
@@ -816,6 +828,8 @@ export async function serializeSavedProjectIdToFileContent(
       hasTransparency: sa.hasTransparency,
       layerCount: sa.layerCount,
       fileSizeBytes: sa.fileSizeBytes,
+      isPriority: sa.isPriority ? true : undefined,
+      priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
       pngDataUrl: await blobToDataUrl(sa.pngBlob),
     }))
   );
@@ -903,6 +917,8 @@ export async function parseProjectContent(
         hasTransparency: pa.hasTransparency ?? true,
         layerCount: pa.layerCount,
         fileSizeBytes: pa.fileSizeBytes,
+        isPriority: pa.isPriority ? true : undefined,
+        priorityOrder: typeof pa.priorityOrder === 'number' ? pa.priorityOrder : undefined,
       };
     })
   );

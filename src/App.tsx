@@ -801,22 +801,25 @@ export default function App() {
 
   const handleLockSheets = useCallback(
     (sheetIndices: number[]) => {
-      const hasNewLocks = !sheetIndices.every((idx) => lockedSheetIndices.includes(idx));
-      const merged = new Set([...lockedSheetIndices, ...sheetIndices]);
+      const current = stateSnapshotRef.current;
+      const currentLocked = current.lockedSheetIndices;
+      const hasNewLocks = !sheetIndices.every((idx) => currentLocked.includes(idx));
+      const merged = new Set([...currentLocked, ...sheetIndices]);
       const nextLocked = Array.from(merged).sort((a, b) => a - b);
       const totalSheets = Math.max(
         1,
-        placedItems.reduce((m, it) => Math.max(m, it.sheetIndex + 1), 1)
+        current.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex + 1), 1)
       );
       const nextFocus = resolveActiveSheetIndexAfterLock({
         sheetCount: totalSheets,
         lockedSheetIndices: nextLocked,
-        currentActiveIndex: activeSheetIndex,
+        currentActiveIndex: current.activeSheetIndex,
         newlyLockedIndices: sheetIndices,
       });
 
       if (!hasNewLocks) {
-        if (nextFocus !== activeSheetIndex) {
+        if (nextFocus !== current.activeSheetIndex) {
+          stateSnapshotRef.current = { ...current, activeSheetIndex: nextFocus };
           setActiveSheetIndex(nextFocus);
         }
         return;
@@ -825,27 +828,45 @@ export default function App() {
       pushHistory();
       const frozenDims = freezePanelDimensionsForIndices({
         targetIndices: sheetIndices,
-        placedItems,
+        placedItems: current.placedItems,
         roll,
-        effectiveSheetLengthCm,
+        effectiveSheetLengthCm: current.effectiveSheetLengthCm,
         includeColorBar: exportSettings.includeColorBar,
-        existingDimensions: panelDimensionsCm,
-        lockedSheetIndices,
+        existingDimensions: current.panelDimensionsCm,
+        lockedSheetIndices: currentLocked,
       });
+
+      stateSnapshotRef.current = {
+        ...current,
+        panelDimensionsCm: frozenDims,
+        lockedSheetIndices: nextLocked,
+        activeSheetIndex: nextFocus,
+      };
+
       setPanelDimensionsCm(frozenDims);
       setLockedSheetIndices(nextLocked);
-      if (nextFocus !== activeSheetIndex) {
+      if (nextFocus !== current.activeSheetIndex) {
         setActiveSheetIndex(nextFocus);
+      }
+
+      if (isWorkspaceHydrated) {
+        saveWorkspaceState({
+          assets: current.assets,
+          placedItems: current.placedItems,
+          lockedSheetIndices: nextLocked,
+          panelRepeatCounts: current.panelRepeatCounts,
+          panelDimensionsCm: frozenDims,
+          effectiveSheetLengthCm: current.effectiveSheetLengthCm,
+          activeSheetIndex: nextFocus,
+        }).catch(() => {
+          // Ignore silent persistence failures
+        });
       }
     },
     [
-      lockedSheetIndices,
-      placedItems,
       roll,
-      effectiveSheetLengthCm,
       exportSettings.includeColorBar,
-      panelDimensionsCm,
-      activeSheetIndex,
+      isWorkspaceHydrated,
       pushHistory,
     ]
   );
@@ -1310,6 +1331,105 @@ export default function App() {
       focusLanded: patch.quantity !== undefined,
     });
   };
+
+  const handleToggleAssetPriority = useCallback(
+    (assetId: string) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target) return;
+
+      const nextPriority = !target.isPriority;
+      const maxPriorityOrder = assets.reduce(
+        (max, a) =>
+          a.isPriority && typeof a.priorityOrder === 'number'
+            ? Math.max(max, a.priorityOrder)
+            : max,
+        0
+      );
+      const nextPriorityOrder = nextPriority ? maxPriorityOrder + 1 : undefined;
+
+      const lockedCount = placedItems.reduce((sum, it) => {
+        if (it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex)) {
+          return sum + getSheetRepeatCount(panelRepeatCounts, it.sheetIndex);
+        }
+        return sum;
+      }, 0);
+
+      pushHistory();
+      const nextAssets = assets.map((a) =>
+        a.id === assetId
+          ? { ...a, isPriority: nextPriority, priorityOrder: nextPriorityOrder }
+          : a
+      );
+      setAssets(nextAssets);
+      if (nextPriority) {
+        setSelectedAssetId(assetId);
+      }
+
+      const result = runAutoNesting(
+        nextAssets,
+        roll,
+        placedItems,
+        lockedSheetIndices,
+        exportSettings.includeColorBar,
+        panelRepeatCounts
+      );
+
+      setPlacedItems(result.placedItems);
+      setPanelRepeatCounts(result.panelRepeatCounts);
+      setPanelDimensionsCm(retainLockedPanelDimensions(panelDimensionsCm, lockedSheetIndices));
+      setEffectiveSheetLengthCm(result.effectiveSheetLengthCm);
+      setUnplacedCount(result.unplacedCount);
+      setSelectedItemId(null);
+
+      const lockedSet = new Set(lockedSheetIndices);
+      const unlockedTargetSheets = Array.from(
+        new Set(
+          result.placedItems
+            .filter((it) => it.assetId === assetId && !lockedSet.has(it.sheetIndex))
+            .map((it) => it.sheetIndex)
+        )
+      ).sort((a, b) => a - b);
+
+      if (nextPriority) {
+        if (unlockedTargetSheets.length > 0) {
+          setActiveSheetIndex(unlockedTargetSheets[0]);
+          showToast(
+            `"${target.name}" diprioritaskan (Express) ke bagian bawah Panel ${unlockedTargetSheets[0] + 1} agar keluar cetak lebih dulu.`
+          );
+        } else if (target.quantity <= 0) {
+          showToast(
+            `"${target.name}" ditandai Express. Tambah qty cetak agar masuk ke kanvas.`
+          );
+        } else if (lockedCount >= target.quantity) {
+          showToast(
+            `"${target.name}" ditandai Express, seluruh pcs sudah berada di panel terkunci.`
+          );
+        } else {
+          showToast(`"${target.name}" ditandai Express dan antrean diperbarui.`);
+        }
+      } else {
+        const maxSheet = result.placedItems.reduce(
+          (m, it) => Math.max(m, it.sheetIndex),
+          0
+        );
+        setActiveSheetIndex((prev) =>
+          findBestUnlockedSheetIndex(maxSheet + 1, lockedSheetIndices, Math.min(prev, maxSheet))
+        );
+        showToast(`Prioritas Express "${target.name}" dimatikan.`);
+      }
+    },
+    [
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      roll,
+      exportSettings.includeColorBar,
+      pushHistory,
+      showToast,
+    ]
+  );
 
   const handleRemoveAsset = (assetId: string) => {
     const lockedPanels = Array.from(
@@ -2535,6 +2655,7 @@ export default function App() {
               onLoadSamples={handleLoadSamples}
               onSelectAsset={(id) => setSelectedAssetId(id)}
               onUpdateAsset={handleUpdateAsset}
+              onTogglePriority={handleToggleAssetPriority}
               onRemoveAsset={handleRemoveAsset}
               onTrimAsset={handleTrimAsset}
               onSplitAsset={handleSplitAsset}
