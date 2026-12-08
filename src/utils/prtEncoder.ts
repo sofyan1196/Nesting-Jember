@@ -434,13 +434,14 @@ export class StreamingPrtBuilder {
     }
 
     // Step 2: Emit `rowsOut` scanlines at `yDpi` with Serpentine 2-bit Floyd-Steinberg
-    // Calibrated Epson 4720 / I3200 physical drop density levels [0, ~24%, ~54%, 100%]
-    const DOT_LEVEL_1 = 62;
-    const DOT_LEVEL_2 = 138;
+    // Calibrated Epson 4720 / I3200 physical drop area + PET film dot-gain [0, ~42%, ~74%, 100%]
+    // Accounts for droplet spread (Area ~ Volume^(2/3)) so highlights/midtones match FlexiPRINT lightness.
+    const DOT_LEVEL_1 = 108;
+    const DOT_LEVEL_2 = 189;
     const DOT_LEVEL_3 = 255;
-    const THRESH_1 = 31;
-    const THRESH_2 = 100;
-    const THRESH_3 = 196.5;
+    const THRESH_1 = 54;
+    const THRESH_2 = 148.5;
+    const THRESH_3 = 222;
 
     const cOff = bpl;
     const mOff = bpl * 2;

@@ -820,15 +820,22 @@ function evalIccCurve(
 function buildEvaluatorFromIccTag(
   bytes: Uint8Array,
   pcs: 'Lab' | 'XYZ'
-): { evalPcs: (p0: number, p1: number, p2: number) => [number, number, number, number]; isV4: boolean } | null {
+): {
+  evalPcs: (p0: number, p1: number, p2: number) => [number, number, number, number];
+  isV4: boolean;
+  tagUsed: string;
+} | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tagCount = view.getUint32(128, false);
   const maxTags = Math.min(tagCount, 200);
 
   let targetOff = -1;
   let targetSize = 0;
+  let tagUsed = '';
 
-  for (const preferred of ['B2A0', 'B2A1']) {
+  // Prefer B2A1 (Relative Colorimetric) over B2A0 (Perceptual): B2A1 preserves bright DTF hues
+  // and paper white cleanly without B2A0's heavy perceptual gamut darkening on yellow/magenta/cyan.
+  for (const preferred of ['B2A1', 'B2A0']) {
     for (let i = 0; i < maxTags; i++) {
       const entryOff = 132 + i * 12;
       if (entryOff + 12 > bytes.length) break;
@@ -838,6 +845,7 @@ function buildEvaluatorFromIccTag(
         if (off + 52 <= bytes.length && off + sz <= bytes.length) {
           targetOff = off;
           targetSize = sz;
+          tagUsed = preferred;
           break;
         }
       }
@@ -881,6 +889,7 @@ function buildEvaluatorFromIccTag(
 
     return {
       isV4: false,
+      tagUsed,
       evalPcs: (raw0, raw1, raw2) => {
         let p0 = raw0;
         let p1 = raw1;
@@ -980,6 +989,7 @@ function buildEvaluatorFromIccTag(
 
     return {
       isV4: true,
+      tagUsed,
       evalPcs: (raw0, raw1, raw2) => {
         let p0 = raw0;
         let p1 = raw1;
@@ -1065,7 +1075,7 @@ function buildEvaluatorFromIccTag(
 }
 
 /**
- * Parses a custom CMYK .ICC/.ICM profile's B2A0/B2A1 table and pre-bakes a fast 33x33x33
+ * Parses a custom CMYK .ICC/.ICM profile's B2A1/B2A0 table and pre-bakes a fast 33x33x33
  * sRGB [0..255] -> CMYK [0..255] 3D lookup table (~143 KB) for direct PRT raster conversion.
  */
 export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToCmykLut | null {
@@ -1094,15 +1104,37 @@ export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToC
         }
         const [p0, p1, p2] = srgbToPcs01(r, g, b, pcs, evaluator.isV4);
         const [c, m, y, k] = evaluator.evalPcs(p0, p1, p2);
-        const cB = Math.min(255, Math.max(0, Math.round(c * 255)));
-        const mB = Math.min(255, Math.max(0, Math.round(m * 255)));
-        const yB = Math.min(255, Math.max(0, Math.round(y * 255)));
+        let cB = Math.min(255, Math.max(0, Math.round(c * 255)));
+        let mB = Math.min(255, Math.max(0, Math.round(m * 255)));
+        let yB = Math.min(255, Math.max(0, Math.round(y * 255)));
         let kB = Math.min(255, Math.max(0, Math.round(k * 255)));
 
-        // Ensure solid & near-black neutrals hit full K=255 (dot=3 in .PRT) instead of printing washed-out gray
+        const minRgb = Math.min(r, g, b);
         const maxRgb = Math.max(r, g, b);
-        const chromaRgb = maxRgb - Math.min(r, g, b);
+        const chromaRgb = maxRgb - minRgb;
         const lumRgb = 0.299 * r + 0.587 * g + 0.114 * b;
+
+        // Pure Hue / Highlight Guard (matching FlexiPRINT Pure Primaries):
+        // Prevents out-of-gamut bright sRGB yellows, cyans, magentas, pinks, and neon greens
+        // from getting darkened/muddied by stray K or minor complementary-channel ink dust.
+        if (maxRgb >= 210 && minRgb <= 45 && chromaRgb >= 170) {
+          const vividW =
+            clamp01((maxRgb - 210) / 35) *
+            clamp01((chromaRgb - 170) / 60) *
+            clamp01(1 - minRgb / 45);
+          if (vividW > 0.01) {
+            kB = Math.round(kB * (1 - 0.94 * vividW));
+            if (kB <= 12) kB = 0;
+            const maxCmy = Math.max(cB, mB, yB);
+            if (maxCmy >= 150) {
+              if (r >= 215 && cB > 0 && cB <= 24) cB = Math.round(cB * (1 - vividW));
+              if (g >= 215 && mB > 0 && mB <= 24) mB = Math.round(mB * (1 - vividW));
+              if (b >= 215 && yB > 0 && yB <= 24) yB = Math.round(yB * (1 - vividW));
+            }
+          }
+        }
+
+        // Ensure solid & near-black neutrals hit full K=255 (dot=3 in .PRT) instead of printing washed-out gray
         if ((maxRgb <= 32 && chromaRgb <= 10) || (lumRgb <= 36 && chromaRgb <= 8)) {
           kB = 255;
         } else if (lumRgb <= 60 && chromaRgb <= 14 && kB < 252) {
@@ -1120,7 +1152,7 @@ export function buildRgbToCmykLutFromIcc(bytes?: Uint8Array | null): BakedRgbToC
     }
   }
 
-  return { size, data, tagUsed: 'B2A0/B2A1' };
+  return { size, data, tagUsed: evaluator.tagUsed || 'B2A1/B2A0' };
 }
 
 export function sampleBakedRgbToCmykLut(

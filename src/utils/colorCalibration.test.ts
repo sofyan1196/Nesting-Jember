@@ -463,3 +463,129 @@ test('Repeat-order parity: StreamingTiffBuilder rgb_w1 in Neutral mode outputs b
   ]);
 });
 
+test('buildRgbToCmykLutFromIcc prefers B2A1 over B2A0 and cleans stray K/mud on bright primaries', () => {
+  // Build a synthetic ICC containing BOTH B2A0 (muddy perceptual) and B2A1 (relative colorimetric with minor K/C)
+  const makeB2aMft2 = (c16: number, m16: number, y16: number, k16: number): Uint8Array => {
+    const sz = 52 + 3 * 2 * 2 + 2 * 2 * 2 * 4 * 2 + 4 * 2 * 2;
+    const b = new Uint8Array(sz);
+    const dv = new DataView(b.buffer);
+    b.set([0x6d, 0x66, 0x74, 0x32], 0);
+    b[8] = 3;
+    b[9] = 4;
+    b[10] = 2;
+    dv.setInt32(12, 65536, false);
+    dv.setInt32(28, 65536, false);
+    dv.setInt32(44, 65536, false);
+    dv.setUint16(48, 2, false);
+    dv.setUint16(50, 2, false);
+    let cur = 52;
+    for (let i = 0; i < 3; i++) {
+      dv.setUint16(cur, 0, false);
+      dv.setUint16(cur + 2, 65535, false);
+      cur += 4;
+    }
+    for (let l = 0; l < 2; l++) {
+      for (let a = 0; a < 2; a++) {
+        for (let bb = 0; bb < 2; bb++) {
+          dv.setUint16(cur, c16, false);
+          dv.setUint16(cur + 2, m16, false);
+          dv.setUint16(cur + 4, y16, false);
+          dv.setUint16(cur + 6, l === 0 ? 52000 : k16, false);
+          cur += 8;
+        }
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      dv.setUint16(cur, 0, false);
+      dv.setUint16(cur + 2, 65535, false);
+      cur += 4;
+    }
+    return b;
+  };
+
+  // B2A0: heavy muddy CMYK; B2A1: yellow with minor C=12/255, K=20/255 contamination
+  const b2a0 = makeB2aMft2(16000, 18000, 50000, 15000);
+  const b2a1 = makeB2aMft2(3000, 0, 65535, 5100);
+  const align4 = (n: number) => (n + 3) & ~3;
+  const off0 = align4(128 + 4 + 2 * 12);
+  const off1 = align4(off0 + b2a0.length);
+  const icc = new Uint8Array(off1 + b2a1.length);
+  const dv = new DataView(icc.buffer);
+  dv.setUint32(0, icc.length, false);
+  icc[8] = 4;
+  icc[9] = 0x20;
+  icc.set([0x70, 0x72, 0x74, 0x72], 12);
+  icc.set([0x43, 0x4d, 0x59, 0x4b], 16);
+  icc.set([0x4c, 0x61, 0x62, 0x20], 20);
+  icc.set([0x61, 0x63, 0x73, 0x70], 36);
+  dv.setUint32(128, 2, false);
+  const writeTag = (idx: number, sig: string, off: number, len: number) => {
+    const base = 132 + idx * 12;
+    for (let i = 0; i < 4; i++) icc[base + i] = sig.charCodeAt(i);
+    dv.setUint32(base + 4, off, false);
+    dv.setUint32(base + 8, len, false);
+  };
+  writeTag(0, 'B2A0', off0, b2a0.length);
+  writeTag(1, 'B2A1', off1, b2a1.length);
+  icc.set(b2a0, off0);
+  icc.set(b2a1, off1);
+
+  const lut = buildRgbToCmykLutFromIcc(icc);
+  assert.ok(lut);
+  assert.equal(lut.tagUsed, 'B2A1');
+
+  // Bright yellow (255,242,0) must have stray K & C dust cleaned to 0 while Y stays full
+  const [c, m, y, k] = sampleBakedRgbToCmykLut(lut, 255, 242, 0);
+  assert.equal(c, 0, `Expected stray Cyan=0 on bright yellow, got ${c}`);
+  assert.equal(m, 0);
+  assert.equal(y, 255);
+  assert.equal(k, 0, `Expected stray K=0 on bright yellow, got ${k}`);
+
+  // Pure white remains zero ink
+  assert.deepEqual(Array.from(sampleBakedRgbToCmykLut(lut, 255, 255, 255)), [0, 0, 0, 0]);
+});
+
+test('StreamingPrtBuilder calibrated midtone dot-gain avoids flooding medium/large dots on light ~42% Cyan', async () => {
+  // Light bright cyan (#00F0FF -> ~42% Cyan via calibrated LUT) should fire dot=1 (small droplets), not dot=2/3 flood
+  const size = 2;
+  const data = new Uint8Array(size * size * size * 4);
+  for (let i = 0; i < size * size * size; i++) {
+    data[i * 4] = 108; // ~42% Cyan
+  }
+  const prt = new StreamingPrtBuilder({
+    widthPx: 4,
+    heightPx: 1,
+    xDpi: 720,
+    yDpi: 600,
+    passes: 2,
+    useColorCorrection: true,
+    colorCalibration: {
+      ...DEFAULT_COLOR_CALIBRATION,
+      enabled: true,
+      iccMode: 'custom_icc',
+      richBlackMode: 'off',
+    },
+    iccLut: { size, data, tagUsed: 'B2A1' },
+  });
+  const rgba = new Uint8ClampedArray([
+    0, 240, 255, 255,
+    0, 240, 255, 255,
+    0, 240, 255, 255,
+    0, 240, 255, 255,
+  ]);
+  prt.appendStripFrom720(rgba, new Uint8Array([255, 255, 255, 255]), 1, 0, 0, 1);
+  const bytes = new Uint8Array(await prt.buildBlob().arrayBuffer());
+  const cByte = bytes[48 + 4]; // bpl = 4 -> C channel at offset 4
+  const cDots = [
+    (cByte >> 6) & 0x03,
+    (cByte >> 4) & 0x03,
+    (cByte >> 2) & 0x03,
+    cByte & 0x03,
+  ];
+  assert.ok(
+    cDots.every((d) => d <= 1) && cDots.some((d) => d === 1),
+    `Expected light ~42% Cyan to use small dot=1 drops instead of medium/large flood, got dots=${cDots.join(',')}`
+  );
+});
+
+
