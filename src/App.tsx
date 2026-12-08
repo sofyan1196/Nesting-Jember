@@ -11,6 +11,8 @@ import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { AboutModal } from './components/AboutModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { ColorCalibrationModal } from './components/ColorCalibrationModal';
+import { PantoneChartModal } from './components/PantoneChartModal';
+import { UserManualModal } from './components/UserManualModal';
 import { SplashScreen } from './components/SplashScreen';
 import { BRANDING } from './config/branding';
 import type {
@@ -245,6 +247,8 @@ export default function App() {
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
   const [isColorModalOpen, setIsColorModalOpen] = useState<boolean>(false);
+  const [isPantoneModalOpen, setIsPantoneModalOpen] = useState<boolean>(false);
+  const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
   const [customIccBytes, setCustomIccBytes] = useState<Uint8Array | null>(null);
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const globalImportInputRef = useRef<HTMLInputElement>(null);
@@ -1362,6 +1366,20 @@ export default function App() {
         landed.length > 0 && lockedSheetIndices.length > 0
           ? `4 contoh desain ditambahkan ke Panel ${landed.map((i) => i + 1).join(', ')}.`
           : `4 contoh desain DTF dimuat ke roll ${roll.widthCm} × ${roll.lengthCm} cm.`,
+    });
+  };
+
+  const handleAddPantoneAsset = (asset: DesignAsset) => {
+    pushHistory();
+    const nextAssets = [...assets, asset];
+    setSelectedAssetId(asset.id);
+    setActiveTab('nesting');
+    setParseError(null);
+    commitAssetsIncremental(nextAssets, {
+      toastBuilder: (landed) =>
+        landed.length > 0
+          ? `Chart Pantone (${asset.widthCm} × ${asset.heightCm} cm) ditambahkan ke Panel ${landed.map((i) => i + 1).join(', ')}.`
+          : `Chart Pantone (${asset.widthCm} × ${asset.heightCm} cm) ditambahkan ke antrean.`,
     });
   };
 
@@ -2693,6 +2711,7 @@ export default function App() {
         onOpenProjects={() => setIsProjectModalOpen(true)}
         onOpenExport={() => openExportForTarget(smartTopBarExportTarget)}
         onOpenAbout={() => setIsAboutModalOpen(true)}
+        onOpenManual={() => setIsManualModalOpen(true)}
         onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
         onOpenColorCalibration={() => setIsColorModalOpen(true)}
         isColorCalibrationActive={Boolean(exportSettings.colorCalibration?.enabled)}
@@ -2719,6 +2738,7 @@ export default function App() {
               }}
               onFilesSelected={handleFilesSelected}
               onLoadSamples={handleLoadSamples}
+              onOpenPantoneChart={() => setIsPantoneModalOpen(true)}
               onSelectAsset={(id) => setSelectedAssetId(id)}
               onUpdateAsset={handleUpdateAsset}
               onTogglePriority={handleToggleAssetPriority}
@@ -2885,6 +2905,12 @@ export default function App() {
         onClose={() => setIsColorModalOpen(false)}
       />
 
+      <PantoneChartModal
+        isOpen={isPantoneModalOpen}
+        onClose={() => setIsPantoneModalOpen(false)}
+        onAddChartToCanvas={handleAddPantoneAsset}
+      />
+
       <ImportPickerModal
         session={activeImportSession}
         onConfirm={handleConfirmImportSession}
@@ -2937,6 +2963,13 @@ export default function App() {
       <AboutModal
         isOpen={isAboutModalOpen}
         onClose={() => setIsAboutModalOpen(false)}
+        onOpenManual={() => setIsManualModalOpen(true)}
+      />
+
+      <UserManualModal
+        isOpen={isManualModalOpen}
+        onClose={() => setIsManualModalOpen(false)}
+        onExportSuccess={(msg) => showToast(msg)}
       />
 
       {showSplash && (

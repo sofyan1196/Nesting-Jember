@@ -407,3 +407,59 @@ test('Illustrator RGB/Preview K100 [48,41,43] normalizes to [0,0,0] and Vivid/Br
     0, 0, 0, 0,
   ]);
 });
+
+import { createBuiltInSrgbIccProfile } from './iccProfile';
+
+test('Repeat-order parity: normalizeCmykDecodedPixel leaves 75% gray, shield gray, and muted dark tones untouched', () => {
+  const unchangedSamples: Array<[string, [number, number, number]]> = [
+    ['75% dark gray', [64, 64, 64]],
+    ['Speaker cone mid-dark gray', [88, 80, 77]],
+    ['Shield gray', [104, 102, 103]],
+    ['Dark olive muted tone', [70, 75, 45]],
+    ['Dark navy slate', [45, 58, 82]],
+    ['Lime green', [182, 212, 51]],
+    ['Skin tone', [233, 174, 149]],
+  ];
+
+  for (const [label, rgb] of unchangedSamples) {
+    assert.deepEqual(
+      normalizeCmykDecodedPixel(rgb[0], rgb[1], rgb[2]),
+      rgb,
+      `${label} RGB(${rgb.join(',')}) must remain identical for repeat orders`
+    );
+  }
+});
+
+test('Repeat-order parity: StreamingTiffBuilder rgb_w1 in Neutral mode outputs bit-exact RGB pixels and valid sRGB IEC61966-2.1 TRC', async () => {
+  const srgbIcc = createBuiltInSrgbIccProfile();
+  const parsedSrgb = parseIccProfile(srgbIcc, 'sRGB.icc');
+  assert.equal(parsedSrgb.valid, true);
+  assert.equal(parsedSrgb.meta?.colorSpace, 'RGB');
+  assert.ok(srgbIcc.byteLength > 6000, 'Built-in sRGB ICC should contain 1024-entry piecewise curv LUTs');
+
+  const builder = new StreamingTiffBuilder({
+    width: 4,
+    height: 1,
+    dpi: 300,
+    colorMode: 'rgb_w1',
+    spotChannelName: 'Spot_white',
+    spotPolarity: 'photoshop_inverted',
+    colorCalibration: DEFAULT_COLOR_CALIBRATION,
+    iccProfileBytes: srgbIcc,
+  });
+  const rgba = new Uint8ClampedArray([
+    0, 0, 0, 255,
+    64, 64, 64, 255,
+    182, 212, 51, 255,
+    233, 174, 149, 255,
+  ]);
+  builder.appendStrip(rgba, new Uint8Array([255, 255, 255, 0]), 1, 0);
+  const bytes = new Uint8Array(await builder.buildBlob().arrayBuffer());
+  assert.deepEqual(Array.from(bytes.subarray(bytes.length - 16)), [
+    0, 0, 0, 0,
+    64, 64, 64, 0,
+    182, 212, 51, 0,
+    233, 174, 149, 255,
+  ]);
+});
+

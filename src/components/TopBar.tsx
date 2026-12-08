@@ -1,5 +1,5 @@
 import React from 'react';
-import { FolderKanban, Info, Keyboard, Sliders } from 'lucide-react';
+import { BookOpen, FolderKanban, Info, Keyboard, Sliders } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
 import { BRANDING } from '../config/branding';
 import { BrandLogo } from './BrandLogo';
@@ -10,6 +10,7 @@ interface TopBarProps {
   onOpenProjects: () => void;
   onOpenExport: () => void;
   onOpenAbout: () => void;
+  onOpenManual: () => void;
   onOpenShortcuts: () => void;
   onOpenColorCalibration: () => void;
   isColorCalibrationActive?: boolean;
@@ -23,6 +24,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenProjects,
   onOpenExport,
   onOpenAbout,
+  onOpenManual,
   onOpenShortcuts,
   onOpenColorCalibration,
   isColorCalibrationActive,
@@ -79,7 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: Color & ICC + Shortcuts + About + Project Archive + Primary Export CTA */}
+      {/* Zone 3: Color & ICC + Manual PDF + Shortcuts + About + Project Archive + Primary Export CTA */}
       <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
@@ -94,6 +96,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>Warna &amp; ICC</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenManual}
+          title="Buku Panduan Pengguna & Keunggulan Software (PDF Bergambar)"
+          aria-label="Buku Panduan PDF"
+          className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md bg-[#1A1B1E] border border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+        >
+          <BookOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="hidden xl:inline">Panduan PDF</span>
         </button>
 
         <button

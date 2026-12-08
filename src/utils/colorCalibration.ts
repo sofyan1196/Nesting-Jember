@@ -245,10 +245,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Applies smooth Black-Point Compensation (BPC) to sRGB pixels decoded from CMYK
- * sources (e.g. Photoshop CMYK PSD / DeviceCMYK PDF / CMYK JPEG) where pure K=100%
- * is decoded with a lifted coated-paper black floor (~RGB [44,46,53] or [35,31,32]).
- * Midtones, skin tones, and chromatic colors remain untouched.
+ * Pulls decoded CMYK K=100% blacks (e.g. Illustrator RGB/Preview #30292B,
+ * SWOP #231F20, pdf.js/ag-psd #2C2E35) down to #000000 like Illustrator's
+ * "Display/Export All Blacks as Rich Black", with only a tight 50..64 AA-edge
+ * transition so 75% grays ([64,64,64]), mid-grays, muted tones, skin tones, and
+ * chromatic colors remain 100% identical to manual PNG exports.
  */
 export function normalizeCmykDecodedPixel(
   rIn: number,
@@ -264,11 +265,11 @@ export function normalizeCmykDecodedPixel(
   const chroma = maxRgb - minRgb;
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
 
-  if (lum >= 118 || chroma >= 44) {
+  if (lum >= 64 || chroma >= 20) {
     return [r, g, b];
   }
 
-  const chromaW = 1 - smoothstep(11, 44, chroma);
+  const chromaW = 1 - smoothstep(11, 20, chroma);
   if (lum <= 50 || (maxRgb <= 54 && chroma <= 11)) {
     return [
       Math.round(r * (1 - chromaW)),
@@ -277,24 +278,12 @@ export function normalizeCmykDecodedPixel(
     ];
   }
 
-  // Smoothly bridge lum 50..118 from 0 up to natural luminance without crushing 90% shadows
-  const tRamp = (lum - 50) / (118 - 50);
-  const lumW = 1 - tRamp;
-  const w = lumW * chromaW;
-  const bpFloor = 50 * w;
-  const scale = 255 / Math.max(1, 255 - bpFloor);
-
-  const r2 = clamp255((r - bpFloor) * scale);
-  const g2 = clamp255((g - bpFloor) * scale);
-  const b2 = clamp255((b - bpFloor) * scale);
-
-  const neutPull = lumW * lumW * (1 - smoothstep(8, 22, chroma));
-  const avg = 0.299 * r2 + 0.587 * g2 + 0.114 * b2;
-
+  // Tight 50..64 anti-aliasing edge bridge from #000000 smoothly back to exact [r, g, b]
+  const edgeW = (1 - smoothstep(50, 64, lum)) * chromaW;
   return [
-    clamp255(r2 + (avg - r2) * neutPull),
-    clamp255(g2 + (avg - g2) * neutPull),
-    clamp255(b2 + (avg - b2) * neutPull),
+    Math.round(r * (1 - edgeW)),
+    Math.round(g * (1 - edgeW)),
+    Math.round(b * (1 - edgeW)),
   ];
 }
 

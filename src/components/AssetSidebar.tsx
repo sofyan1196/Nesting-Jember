@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Zap,
   Download,
+  Palette,
 } from 'lucide-react';
 import type { DesignAsset } from '../types/dtf';
 import type { RasterImportDpiMode } from '../utils/fileParsers';
@@ -32,6 +33,7 @@ interface AssetSidebarProps {
   onChangeRasterImportDpiMode: (mode: RasterImportDpiMode) => void;
   onFilesSelected: (files: FileList | File[]) => void;
   onLoadSamples: () => void;
+  onOpenPantoneChart: () => void;
   onSelectAsset: (assetId: string) => void;
   onUpdateAsset: (assetId: string, patch: Partial<DesignAsset>) => void;
   onTogglePriority: (assetId: string) => void;
@@ -53,6 +55,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onChangeRasterImportDpiMode,
   onFilesSelected,
   onLoadSamples,
+  onOpenPantoneChart,
   onSelectAsset,
   onUpdateAsset,
   onTogglePriority,
@@ -211,14 +214,26 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onLoadSamples}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#34373D] bg-[#2A2D32] text-slate-200 hover:bg-[#32363E] transition-colors whitespace-nowrap"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span>Muat Contoh Desain DTF</span>
-        </button>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={onLoadSamples}
+            title="Muat 4 contoh desain DTF"
+            className="flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded-md border border-[#34373D] bg-[#2A2D32] text-slate-200 hover:bg-[#32363E] transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>Contoh DTF</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPantoneChart}
+            title="Buat Chart Warna Pantone Solid Coated 300 DPI siap cetak & press kaos"
+            className="flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded-md border border-amber-500/35 bg-[#2A2D32] text-amber-200 hover:bg-[#34373E] hover:border-amber-400/60 transition-colors whitespace-nowrap"
+          >
+            <Palette className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Chart Pantone</span>
+          </button>
+        </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <span

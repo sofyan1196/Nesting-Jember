@@ -417,8 +417,8 @@ export function parseIccProfile(bytes: Uint8Array, fileName: string): ParsedIccR
 let cachedSrgbProfile: Uint8Array | null = null;
 
 /**
- * Generates a compact, valid ICC v2.1 sRGB IEC61966-2.1 profile (~560 bytes)
- * suitable for TIFF Tag 34675 (InterColorProfile) in RGB TIFF exports.
+ * Generates an ICC v2.1 sRGB IEC61966-2.1 profile with exact 1024-entry
+ * piecewise TRC matching Adobe Photoshop sRGB exports for TIFF Tag 34675.
  */
 export function createBuiltInSrgbIccProfile(): Uint8Array {
   if (cachedSrgbProfile) return cachedSrgbProfile;
@@ -485,17 +485,29 @@ export function createBuiltInSrgbIccProfile(): Uint8Array {
     return arr;
   };
 
-  // Curv gamma ~2.2 (u8Fixed8 = 0x0233 -> 2.2)
-  const makeGammaCurvTag = (): number[] => [
-    0x63, 0x75, 0x72, 0x76, // 'curv'
-    0, 0, 0, 0,
-    0, 0, 0, 1, // count = 1 -> u8Fixed8 gamma value
-    0x02, 0x33, // 2.20
-  ];
+  // Exact 1024-entry piecewise sRGB IEC61966-2.1 TRC table (matches Photoshop sRGB profile)
+  const makeSrgbPiecewiseCurvTag = (): number[] => {
+    const count = 1024;
+    const arr: number[] = [
+      0x63, 0x75, 0x72, 0x76, // 'curv'
+      0, 0, 0, 0,
+      (count >>> 24) & 0xff,
+      (count >>> 16) & 0xff,
+      (count >>> 8) & 0xff,
+      count & 0xff,
+    ];
+    for (let i = 0; i < count; i++) {
+      const x = i / (count - 1);
+      const linear = x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+      const u16 = Math.max(0, Math.min(65535, Math.round(linear * 65535)));
+      arr.push((u16 >> 8) & 0xff, u16 & 0xff);
+    }
+    return arr;
+  };
 
-  const curvBytes = makeGammaCurvTag();
+  const curvBytes = makeSrgbPiecewiseCurvTag();
   tagDatas.push({ sig: 'cprt', data: makeTextTag('SofNest Studio sRGB') });
-  tagDatas.push({ sig: 'desc', data: makeDescTag('sRGB IEC61966-2.1 (SofNest Studio)') });
+  tagDatas.push({ sig: 'desc', data: makeDescTag('sRGB IEC61966-2.1') });
   tagDatas.push({ sig: 'wtpt', data: makeXyzTag(0.9505, 1.0, 1.089) });
   tagDatas.push({ sig: 'bkpt', data: makeXyzTag(0, 0, 0) });
   tagDatas.push({ sig: 'rXYZ', data: makeXyzTag(0.4361, 0.2225, 0.0139) });

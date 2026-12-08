@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Code2,
   Download,
@@ -24,9 +25,10 @@ import {
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenManual?: () => void;
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
+export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, onOpenManual }) => {
   const [updaterStatus, setUpdaterStatus] = useState<AppUpdaterStatus>(() =>
     getInitialWebUpdaterStatus()
   );
@@ -462,13 +464,28 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
         {/* Footer */}
         <div className="px-6 py-3.5 bg-[#1A1B1E] border-t border-[#34373D] flex items-center justify-between gap-4 shrink-0">
           <p className="text-xs text-slate-400">{BRANDING.copyright}</p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium rounded-md bg-sky-600 text-white hover:bg-sky-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-          >
-            Tutup
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenManual && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenManual();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#34373D] bg-[#232529] text-slate-200 hover:border-sky-500/60 hover:text-white transition-colors"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+                <span>Buku Panduan PDF</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 text-xs font-medium rounded-md bg-sky-600 text-white hover:bg-sky-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Tutup
+            </button>
+          </div>
         </div>
       </div>
     </div>
