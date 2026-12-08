@@ -7,10 +7,10 @@ import type {
   PrtDitherMode,
   PrtQualityMode,
   SpotWhiteConfig,
+  WhiteUnderBlackMode,
 } from '../types/dtf';
 import { normalizeColorCalibration } from '../utils/colorCalibration';
 import {
-  PRT_MAX_SAFE_BYTES,
   PRT_QUALITY_SPECS,
   resolvePrtMetrics,
   resolvePrtQualitySpec,
@@ -99,7 +99,6 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
     Boolean(customIccMeta?.qualityMode && qualityMode === customIccMeta.qualityMode);
 
   const prtMetrics = resolvePrtMetrics(rollWidthCm, previewHeightCm, qualityMode, customIccMeta);
-  const prtExceedsSafeLimit = prtMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES;
 
   const refDpi = exportSettings.dpi || 300;
   const chokePx = resolveChokePx(spotConfig, refDpi);
@@ -353,6 +352,29 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
         </div>
       </div>
 
+      {/* Row 5c: White Under Black Anti-Luber Control */}
+      <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-1.5 sm:gap-2">
+        <span className="sm:col-span-4 text-slate-400">Putih di CMYK Hitam</span>
+        <div className="sm:col-span-8">
+          <select
+            aria-label="Putih di CMYK Hitam Anti-Luber"
+            value={spotConfig.blackWhiteMode ?? 'anti_luber_auto'}
+            disabled={disabled}
+            onChange={(e) =>
+              onUpdateSpot({
+                blackWhiteMode: e.target.value as WhiteUnderBlackMode,
+              })
+            }
+            className="w-full text-xs bg-[#141518] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          >
+            <option value="anti_luber_auto">Anti-Luber Otomatis (55% di Hitam · Aman Semua Kaos)</option>
+            <option value="dark_garment">Mode Kaos Gelap (30% di Hitam · Extra Anti-Luber)</option>
+            <option value="knockout_black">Knockout Hitam 0% (Tanpa Putih · Khusus Kaos Hitam)</option>
+            <option value="full_100">Putih Penuh 100% (Tanpa Pengurangan Hitam)</option>
+          </select>
+        </div>
+      </div>
+
       {/* Row 6: Dither */}
       <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-1.5 sm:gap-2">
         <span className="sm:col-span-4 text-slate-400">Dither (.PRT)</span>
@@ -403,12 +425,6 @@ export const FlexiPrintRipPanel: React.FC<FlexiPrintRipPanelProps> = ({
           </span>
         </label>
       </div>
-
-      {isHosonPrt && prtExceedsSafeLimit && (
-        <p className="text-red-300 bg-red-950/50 border border-red-700/50 rounded px-2.5 py-1.5">
-          Ukuran .PRT (~{(prtMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2)} GB) melewati batas aman 1.85 GB. Turunkan ke <strong>V720×1200 4Pass</strong> atau perpendek panjang panel.
-        </p>
-      )}
     </div>
   );
 };

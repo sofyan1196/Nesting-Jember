@@ -145,6 +145,7 @@ const DEFAULT_SPOT: SpotWhiteConfig = {
   chokePx: 2,
   alphaThreshold: 128,
   whiteDensityPercent: 100,
+  blackWhiteMode: 'anti_luber_auto',
   ripPreset: 'photoshop_action',
   spotChannelName: 'Spot_white',
   spotPolarity: 'photoshop_inverted',
@@ -2455,7 +2456,12 @@ export default function App() {
         setRoll((prev) => ({ ...prev, ...restored.roll }));
       }
       if (restored.spotConfig) {
-        setSpotConfig((prev) => ({ ...prev, ...restored.spotConfig }));
+        setSpotConfig((prev) => ({
+          ...DEFAULT_SPOT,
+          ...prev,
+          ...restored.spotConfig,
+          blackWhiteMode: restored.spotConfig?.blackWhiteMode ?? prev.blackWhiteMode ?? 'anti_luber_auto',
+        }));
       }
       if (restored.exportSettings) {
         setExportSettings((prev) => ({ ...prev, ...restored.exportSettings }));

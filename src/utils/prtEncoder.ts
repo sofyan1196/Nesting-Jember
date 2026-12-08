@@ -113,7 +113,8 @@ export function resolvePrtQualitySpec(
   return PRT_QUALITY_SPECS['720x2400_8p'];
 }
 
-export const PRT_MAX_SAFE_BYTES = 1_850_000_000; // ~1.85 GB safe browser/Electron Blob ceiling
+export const PRT_MAX_SAFE_BYTES = Math.round(2.5 * 1024 * 1024 * 1024); // 2.50 GiB safe browser/Electron Blob ceiling
+export const PRT_STREAM_MAX_BYTES = Math.round(3.95 * 1024 * 1024 * 1024); // 3.95 GiB direct disk-stream ceiling (32-bit safe)
 
 export interface PrtSheetMetrics {
   xDpi: number;
@@ -165,6 +166,11 @@ export interface PrtColorBarOverlay {
   whiteVal: number;
 }
 
+export interface BinaryChunkSink {
+  writeChunk: (chunk: Uint8Array) => Promise<void>;
+  close?: () => Promise<void>;
+}
+
 export interface PrtEncodeOptions {
   widthPx: number;
   heightPx: number;
@@ -177,6 +183,8 @@ export interface PrtEncodeOptions {
   colorCalibration?: ColorCalibrationConfig;
   iccLut?: BakedRgbToCmykLut | null;
   colorBarOverlay?: PrtColorBarOverlay | null;
+  /** Optional PET film CMYK+W total ink cap (e.g. 305 = 305%) that trims excess W ink on heavy CMYK blacks without reducing CMYK density. */
+  maxTotalFilmInkPercent?: number;
 }
 
 /**
@@ -308,6 +316,10 @@ export class StreamingPrtBuilder {
       (this.opts.smoothGradients ? 6.5 : 0) +
       (this.opts.ditherMode === 'smooth_stochastic' ? 5.5 : 3.5);
     const cb = this.opts.colorBarOverlay ?? null;
+    const maxFilmInkBytes =
+      this.opts.maxTotalFilmInkPercent && this.opts.maxTotalFilmInkPercent > 0
+        ? Math.round((this.opts.maxTotalFilmInkPercent / 100) * 255)
+        : 0;
 
     // Step 1: Precompute continuous-tone [K, C, M, Y, W] per 720-DPI source row once
     const srcKCMYW = new Uint8Array(rows720 * w * 5);
@@ -400,7 +412,16 @@ export class StreamingPrtBuilder {
             srcKCMYW[dIdx + 3] = yA <= 4 ? 0 : yA;
           }
         }
-        srcKCMYW[dIdx + 4] = whiteVal;
+        let clampedWhiteVal = whiteVal;
+        if (maxFilmInkBytes > 0 && clampedWhiteVal > 0 && a > 0) {
+          const cmykSum =
+            srcKCMYW[dIdx] + srcKCMYW[dIdx + 1] + srcKCMYW[dIdx + 2] + srcKCMYW[dIdx + 3];
+          if (cmykSum + clampedWhiteVal > maxFilmInkBytes) {
+            const minAnchor = Math.min(clampedWhiteVal, 56);
+            clampedWhiteVal = Math.max(minAnchor, maxFilmInkBytes - cmykSum);
+          }
+        }
+        srcKCMYW[dIdx + 4] = clampedWhiteVal;
 
         anyInk = 1;
         if (x < minX) minX = x;
@@ -580,6 +601,19 @@ export class StreamingPrtBuilder {
         ec.fill(0);
       }
     }
+  }
+
+  async flushToSink(sink: BinaryChunkSink): Promise<void> {
+    if (this.chunks.length === 0) return;
+    for (const chunk of this.chunks) {
+      await sink.writeChunk(chunk);
+    }
+    this.chunks.length = 0;
+  }
+
+  async finishToSink(sink: BinaryChunkSink): Promise<void> {
+    this.flushBatch();
+    await this.flushToSink(sink);
   }
 
   buildBlob(): Blob {

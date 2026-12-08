@@ -10,6 +10,11 @@ export type RipPresetId =
 export type SpotChannelPolarity = 'photoshop_inverted' | 'positive_alpha';
 export type SpotDisplayColorMode = 'cmyk_100' | 'cmyk_white';
 export type ChokeUnit = 'px' | 'mm';
+export type WhiteUnderBlackMode =
+  | 'anti_luber_auto'
+  | 'dark_garment'
+  | 'knockout_black'
+  | 'full_100';
 
 export type WorkspaceTab = 'nesting' | 'spot_white' | 'export_cost';
 
@@ -88,6 +93,7 @@ export interface SpotWhiteConfig {
   chokePx?: number;
   alphaThreshold: number;
   whiteDensityPercent: number;
+  blackWhiteMode?: WhiteUnderBlackMode;
   ripPreset: RipPresetId;
   spotChannelName: string;
   spotPolarity?: SpotChannelPolarity;

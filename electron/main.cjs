@@ -328,6 +328,47 @@ ipcMain.handle('nestprint:open-write-stream', async (_event, payload) => {
   return { streamId, filePath: targetPath };
 });
 
+ipcMain.handle('nestprint:open-save-export-stream', async (_event, payload) => {
+  const { defaultFilename } = payload || {};
+  const rawName = path
+    .basename(String(defaultFilename || 'DTF1.prt'))
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .trim();
+  const safeName = rawName && rawName !== '.' && rawName !== '..' ? rawName : 'DTF1.prt';
+  const ext = path.extname(safeName).replace(/^\./, '').toLowerCase();
+  const filters =
+    ext === 'prt'
+      ? [{ name: 'File Cetak Mesin .PRT', extensions: ['prt'] }]
+      : ext === 'tiff' || ext === 'tif'
+        ? [{ name: 'TIFF Siap RIP', extensions: ['tiff', 'tif'] }]
+        : [{ name: 'Semua File', extensions: ['*'] }];
+
+  const result = await dialog.showSaveDialog(mainWindow || undefined, {
+    title: 'Simpan Langsung ke Disk (Mode Hemat Memori)',
+    buttonLabel: 'Simpan & Stream',
+    defaultPath: safeName,
+    filters,
+  });
+
+  if (result.canceled || !result.filePath) {
+    return { canceled: true, streamId: null, filePath: null, name: null };
+  }
+
+  const streamId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random()}`;
+  const stream = fs.createWriteStream(result.filePath);
+  await new Promise((resolve, reject) => {
+    stream.once('open', resolve);
+    stream.once('error', reject);
+  });
+  activeWriteStreams.set(streamId, { stream, targetPath: result.filePath });
+  return {
+    canceled: false,
+    streamId,
+    filePath: result.filePath,
+    name: path.basename(result.filePath),
+  };
+});
+
 ipcMain.handle('nestprint:write-stream-chunk', async (_event, payload) => {
   const { streamId, chunk } = payload || {};
   const entry = activeWriteStreams.get(streamId);

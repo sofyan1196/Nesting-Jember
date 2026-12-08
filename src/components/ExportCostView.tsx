@@ -29,6 +29,7 @@ import {
   assessPanelMemorySafety,
   formatBytesCompact,
 } from '../utils/exportMemoryGuard';
+import { canUseDesktopSaveStream } from '../utils/hotFolderBridge';
 
 interface ExportCostViewProps {
   assets: DesignAsset[];
@@ -189,6 +190,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
     dpi: exportSettings.dpi,
     prtQualityMode,
     customIccMeta,
+    canStreamToDisk: Boolean(hotFolderName) || canUseDesktopSaveStream(),
   });
 
   return (

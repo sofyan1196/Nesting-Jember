@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DTF_PEKAT_STABILO_SWATCHES,
   PANTONE_CHART_PRESETS,
   PANTONE_SOLID_COATED_SWATCHES,
   computePantoneChartLayout,
   filterPantoneSwatches,
   formatCmykLabel,
+  getAllChartCatalogSwatches,
   hexToRgbTuple,
   rgbToCmykPercent,
 } from './pantoneLibrary';
@@ -82,4 +84,41 @@ test('computePantoneChartLayout handles 370+ colors across Standard A3 and 53 cm
     rollLayout.heightCm < 100,
     `Expected jumbo_roll height < 100 cm to fit 1 DTF panel, got ${rollLayout.heightCm} cm`
   );
+});
+
+test('DTF Pekat & Stabilo catalog and 45 cm auto-height presets compute exact print layouts', () => {
+  assert.equal(DTF_PEKAT_STABILO_SWATCHES.length, 24);
+  const testCodes = new Set(DTF_PEKAT_STABILO_SWATCHES.map((s) => s.code));
+  assert.equal(testCodes.size, 24);
+  for (const sw of DTF_PEKAT_STABILO_SWATCHES) {
+    assert.match(sw.hex, /^#[0-9A-F]{6}$/i);
+    assert.ok(sw.cmykOverride, `Expected cmykOverride on ${sw.code}`);
+    assert.equal(formatCmykLabel(sw.hex, sw.cmykOverride), sw.cmykOverride);
+  }
+
+  const filteredDtf = filterPantoneSwatches({ family: 'dtf_test' });
+  assert.equal(filteredDtf.length, 24);
+
+  const pekatPreset = PANTONE_CHART_PRESETS.pekat_stabilo_45;
+  const pekatLayout = computePantoneChartLayout({
+    swatchCount: DTF_PEKAT_STABILO_SWATCHES.length,
+    widthCm: pekatPreset.widthCm,
+    maxCols: pekatPreset.maxCols,
+    dpi: 300,
+  });
+  assert.equal(pekatLayout.widthCm, 45);
+  assert.equal(pekatLayout.cols, 8);
+  assert.equal(pekatLayout.rows, 3);
+  assert.ok(pekatLayout.heightCm > 20 && pekatLayout.heightCm < 35);
+
+  const full45Preset = PANTONE_CHART_PRESETS.roll_45_full;
+  const full45Layout = computePantoneChartLayout({
+    swatchCount: getAllChartCatalogSwatches(true).length,
+    widthCm: full45Preset.widthCm,
+    maxCols: full45Preset.maxCols,
+    dpi: 300,
+  });
+  assert.equal(full45Layout.widthCm, 45);
+  assert.equal(full45Layout.cols, 16);
+  assert.ok(full45Layout.heightCm < 100, `Expected 45cm full chart < 100cm, got ${full45Layout.heightCm}cm`);
 });

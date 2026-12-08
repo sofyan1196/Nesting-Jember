@@ -9,9 +9,15 @@ export type PantoneFamilyId =
   | 'teal'
   | 'green'
   | 'earth'
-  | 'neutral';
+  | 'neutral'
+  | 'dtf_test';
 
-export type PantoneChartPresetId = 'compact_a4' | 'standard_a3' | 'jumbo_roll';
+export type PantoneChartPresetId =
+  | 'pekat_stabilo_45'
+  | 'roll_45_full'
+  | 'compact_a4'
+  | 'standard_a3'
+  | 'jumbo_roll';
 
 export type PantoneBackgroundStyle = 'card_badges' | 'white_sheet' | 'swatches_only';
 
@@ -20,6 +26,7 @@ export interface PantoneSwatch {
   family: Exclude<PantoneFamilyId, 'all'>;
   hex: string;
   popular?: boolean;
+  cmykOverride?: string;
 }
 
 export interface PantoneFamilyMeta {
@@ -39,6 +46,7 @@ export const PANTONE_FAMILIES: PantoneFamilyMeta[] = [
   { id: 'green', label: 'Hijau & Olive' },
   { id: 'earth', label: 'Cokelat & Skin' },
   { id: 'neutral', label: 'Abu-abu & Hitam' },
+  { id: 'dtf_test', label: 'CMYK Pekat & Stabilo' },
 ];
 
 export interface PantoneChartPresetSpec {
@@ -48,9 +56,31 @@ export interface PantoneChartPresetSpec {
   widthCm: number;
   maxCols: number;
   popularOnly: boolean;
+  dtfTestOnly?: boolean;
+  includeDtfTest?: boolean;
 }
 
 export const PANTONE_CHART_PRESETS: Record<PantoneChartPresetId, PantoneChartPresetSpec> = {
+  pekat_stabilo_45: {
+    id: 'pekat_stabilo_45',
+    label: 'Uji CMYK Pekat & Stabilo Nyala (Lebar 45 cm · Panjang Pas)',
+    description:
+      'Paket khusus 24 warna Hitam Pekat (K100 vs Rich Black), CMYK Pekat, dan Stabilo Nyala lebar maksimal 45 cm.',
+    widthCm: 45,
+    maxCols: 8,
+    popularOnly: false,
+    dtfTestOnly: true,
+  },
+  roll_45_full: {
+    id: 'roll_45_full',
+    label: 'Lengkap 398 Warna + Pekat & Stabilo (Lebar 45 cm)',
+    description:
+      'Gabungan 374 Pantone® Solid Coated + 24 CMYK Pekat & Stabilo lebar 45 cm (panjang < 100 cm pas 1 panel).',
+    widthCm: 45,
+    maxCols: 16,
+    popularOnly: false,
+    includeDtfTest: true,
+  },
   compact_a4: {
     id: 'compact_a4',
     label: 'Ringkas A4 (20 cm · 118 Warna Populer)',
@@ -76,6 +106,38 @@ export const PANTONE_CHART_PRESETS: Record<PantoneChartPresetId, PantoneChartPre
     popularOnly: false,
   },
 };
+
+export const DTF_PEKAT_STABILO_SWATCHES: PantoneSwatch[] = [
+  // 4 Black Recipes
+  { code: 'Hitam Pure K100', family: 'dtf_test', hex: '#141414', cmykOverride: 'C0 M0 Y0 K100' },
+  { code: 'Hitam Pekat DTF', family: 'dtf_test', hex: '#080808', cmykOverride: 'C45 M35 Y35 K100' },
+  { code: 'Cool Jet Black', family: 'dtf_test', hex: '#030508', cmykOverride: 'C60 M40 Y40 K100' },
+  { code: 'Ekstra Pekat DTF', family: 'dtf_test', hex: '#000000', cmykOverride: 'C55 M45 Y45 K100' },
+
+  // 12 CMYK Pekat Colors
+  { code: 'Cyan Pekat', family: 'dtf_test', hex: '#00AEEF', cmykOverride: 'C100 M0 Y0 K0' },
+  { code: 'Magenta Pekat', family: 'dtf_test', hex: '#EC008C', cmykOverride: 'C0 M100 Y0 K0' },
+  { code: 'Kuning Pekat', family: 'dtf_test', hex: '#FFF200', cmykOverride: 'C0 M0 Y100 K0' },
+  { code: 'Kuning Emas Pekat', family: 'dtf_test', hex: '#FFCC00', cmykOverride: 'C0 M15 Y100 K0' },
+  { code: 'Merah Cabai Pekat', family: 'dtf_test', hex: '#E30613', cmykOverride: 'C0 M100 Y100 K0' },
+  { code: 'Merah Crimson Pekat', family: 'dtf_test', hex: '#C8000D', cmykOverride: 'C0 M100 Y100 K15' },
+  { code: 'Merah Maroon Pekat', family: 'dtf_test', hex: '#7A0C1E', cmykOverride: 'C15 M100 Y90 K45' },
+  { code: 'Biru Royal Anti-Ungu', family: 'dtf_test', hex: '#0044CC', cmykOverride: 'C100 M65 Y0 K0' },
+  { code: 'Biru Dongker Navy', family: 'dtf_test', hex: '#0B1B4A', cmykOverride: 'C100 M80 Y15 K45' },
+  { code: 'Hijau Emerald Pekat', family: 'dtf_test', hex: '#008A3C', cmykOverride: 'C100 M0 Y100 K15' },
+  { code: 'Oranye Pekat', family: 'dtf_test', hex: '#FF5500', cmykOverride: 'C0 M72 Y100 K0' },
+  { code: 'Ungu Tua Pekat', family: 'dtf_test', hex: '#4B0082', cmykOverride: 'C80 M100 Y0 K20' },
+
+  // 8 Stabilo / Neon-Look High-Brightness Colors
+  { code: 'Kuning Stabilo', family: 'dtf_test', hex: '#EEFF00', cmykOverride: 'C5 M0 Y100 K0' },
+  { code: 'Lemon Stabilo', family: 'dtf_test', hex: '#F4FF00', cmykOverride: 'C3 M0 Y100 K0' },
+  { code: 'Hijau Stabilo Lime', family: 'dtf_test', hex: '#66FF00', cmykOverride: 'C50 M0 Y100 K0' },
+  { code: 'Hijau Neon Pop', family: 'dtf_test', hex: '#39FF14', cmykOverride: 'C40 M0 Y100 K0' },
+  { code: 'Pink Stabilo', family: 'dtf_test', hex: '#FF0099', cmykOverride: 'C0 M95 Y5 K0' },
+  { code: 'Oranye Stabilo', family: 'dtf_test', hex: '#FF5E00', cmykOverride: 'C0 M58 Y100 K0' },
+  { code: 'Biru Stabilo Cyan', family: 'dtf_test', hex: '#00F0FF', cmykOverride: 'C85 M0 Y5 K0' },
+  { code: 'Ungu Stabilo Neon', family: 'dtf_test', hex: '#B026FF', cmykOverride: 'C55 M85 Y0 K0' },
+];
 
 export const PANTONE_SOLID_COATED_SWATCHES: PantoneSwatch[] = [
   // Yellows & Golds (36)
@@ -507,7 +569,8 @@ export function rgbToCmykPercent([r, g, b]: [number, number, number]): [
   ];
 }
 
-export function formatCmykLabel(hex: string): string {
+export function formatCmykLabel(hex: string, cmykOverride?: string): string {
+  if (cmykOverride) return cmykOverride;
   const [c, m, y, k] = rgbToCmykPercent(hexToRgbTuple(hex));
   return `C${c} M${m} Y${y} K${k}`;
 }
@@ -517,6 +580,12 @@ export function isLightRgb([r, g, b]: [number, number, number]): boolean {
   return lum > 155;
 }
 
+export function getAllChartCatalogSwatches(includeDtfTest = true): PantoneSwatch[] {
+  return includeDtfTest
+    ? [...DTF_PEKAT_STABILO_SWATCHES, ...PANTONE_SOLID_COATED_SWATCHES]
+    : PANTONE_SOLID_COATED_SWATCHES;
+}
+
 export function filterPantoneSwatches(params: {
   query?: string;
   family?: PantoneFamilyId;
@@ -524,11 +593,17 @@ export function filterPantoneSwatches(params: {
 }): PantoneSwatch[] {
   const q = (params.query || '').trim().toLowerCase();
   const fam = params.family || 'all';
-  return PANTONE_SOLID_COATED_SWATCHES.filter((sw) => {
+  const source =
+    fam === 'dtf_test'
+      ? DTF_PEKAT_STABILO_SWATCHES
+      : fam === 'all'
+        ? getAllChartCatalogSwatches(true)
+        : PANTONE_SOLID_COATED_SWATCHES;
+  return source.filter((sw) => {
     if (fam !== 'all' && sw.family !== fam) return false;
     if (params.popularOnly && !sw.popular) return false;
     if (!q) return true;
-    const cmykTxt = formatCmykLabel(sw.hex).toLowerCase();
+    const cmykTxt = formatCmykLabel(sw.hex, sw.cmykOverride).toLowerCase();
     return (
       sw.code.toLowerCase().includes(q) ||
       `pms ${sw.code}`.toLowerCase().includes(q) ||
@@ -704,7 +779,7 @@ export function renderPantoneChartToCanvas(params: RenderPantoneChartParams): {
     const y = gridTopPx + row * (cellH + gapPx);
 
     const rgb = hexToRgbTuple(sw.hex);
-    const cmykStr = formatCmykLabel(sw.hex);
+    const cmykStr = formatCmykLabel(sw.hex, sw.cmykOverride);
     const lightTint = isLightRgb(rgb);
 
     if (params.backgroundStyle === 'white_sheet' || params.backgroundStyle === 'card_badges') {

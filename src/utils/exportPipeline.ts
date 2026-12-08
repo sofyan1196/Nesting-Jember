@@ -6,7 +6,11 @@ import type {
   RollConfig,
   SpotWhiteConfig,
 } from '../types/dtf';
-import { computeSpotWhiteMask, resolveChokeRadiusPx } from './spotWhiteEngine';
+import {
+  computeSpotWhiteMask,
+  resolveBlackWhiteMode,
+  resolveChokeRadiusPx,
+} from './spotWhiteEngine';
 import { sanitizeSpotChannelName, StreamingTiffBuilder } from './tiffEncoder';
 import {
   applyColorCalibrationToImageData,
@@ -17,7 +21,9 @@ import {
   createBuiltInSrgbIccProfile,
 } from './iccProfile';
 import {
+  type BinaryChunkSink,
   PRT_MAX_SAFE_BYTES,
+  PRT_STREAM_MAX_BYTES,
   resolvePrtMetrics,
   resolvePrtQualitySpec,
   StreamingPrtBuilder,
@@ -259,8 +265,15 @@ export async function exportSheetPrintFile(params: {
   spotConfig: SpotWhiteConfig;
   exportSettings: ExportSettings;
   customIccBytes?: Uint8Array | null;
+  chunkSink?: BinaryChunkSink | null;
   onProgress: (percent: number, label: string) => void;
-}): Promise<{ blob: Blob; filename: string; pixelWidth: number; pixelHeight: number }> {
+}): Promise<{
+  blob: Blob | null;
+  byteLength: number;
+  filename: string;
+  pixelWidth: number;
+  pixelHeight: number;
+}> {
   const {
     assets,
     placedItems,
@@ -270,6 +283,7 @@ export async function exportSheetPrintFile(params: {
     spotConfig,
     exportSettings,
     customIccBytes,
+    chunkSink = null,
     onProgress,
   } = params;
 
@@ -289,6 +303,13 @@ export async function exportSheetPrintFile(params: {
     format: exportSettings.format,
   });
 
+  const canStreamToDisk = Boolean(
+    chunkSink &&
+      (exportSettings.format === 'hoson_prt' ||
+        exportSettings.format === 'tiff_cmyk_w1' ||
+        exportSettings.format === 'tiff_rgb_w1')
+  );
+
   const memoryAssessment = assessPanelMemorySafety({
     sheetIndex,
     rollWidthCm: roll.widthCm,
@@ -297,6 +318,7 @@ export async function exportSheetPrintFile(params: {
     dpi,
     prtQualityMode: exportSettings.prtQualityMode,
     customIccMeta: exportSettings.colorCalibration?.customIccMeta,
+    canStreamToDisk,
   });
   if (memoryAssessment.severity === 'blocked') {
     throw new Error(`${memoryAssessment.headline}. ${memoryAssessment.detail}`);
@@ -308,10 +330,11 @@ export async function exportSheetPrintFile(params: {
     const qualitySpec = resolvePrtQualitySpec(qualityMode, customIccMeta);
     const prtMetrics = resolvePrtMetrics(roll.widthCm, sheetHeightCm, qualityMode, customIccMeta);
 
-    if (prtMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES) {
+    const activePrtCap = chunkSink ? PRT_STREAM_MAX_BYTES : PRT_MAX_SAFE_BYTES;
+    if (prtMetrics.estimatedBytes > activePrtCap) {
       const estGb = (prtMetrics.estimatedBytes / (1024 * 1024 * 1024)).toFixed(2);
       throw new Error(
-        `Ukuran file .PRT (${estGb} GB) melebihi batas aman memori (1.85 GB). Turunkan ke 720×1200 4Pass atau pecah panel lebih pendek.`
+        `Ukuran file .PRT (${estGb} GB) melebihi batas aman. Gunakan TIFF CMYK + Spot agar tetap 300 DPI, atau perpendek panel.`
       );
     }
 
@@ -331,7 +354,11 @@ export async function exportSheetPrintFile(params: {
     const pxPerCm720 = xDpi / 2.54;
     const width720 = prtMetrics.widthPx;
     const height720Total = Math.max(1, Math.round(sheetHeightCm * pxPerCm720));
-    const padRows720 = Math.ceil(resolveChokeRadiusPx(spotConfig, xDpi, dpi || 300)) + 4;
+    const blackMode = resolveBlackWhiteMode(spotConfig);
+    const darkExtraPad720 =
+      blackMode === 'full_100' ? 0 : Math.ceil(1.5 * (xDpi / Math.max(1, dpi || 300)));
+    const padRows720 =
+      Math.ceil(resolveChokeRadiusPx(spotConfig, xDpi, dpi || 300)) + darkExtraPad720 + 4;
     const stripRowsOut = 256;
 
     const { barTopPx: barTop720, barBottomPx: barBottom720 } = getColorBarBandPx(
@@ -355,6 +382,15 @@ export async function exportSheetPrintFile(params: {
         }
       : null;
 
+    const maxTotalFilmInkPercent =
+      blackMode === 'anti_luber_auto'
+        ? 305
+        : blackMode === 'dark_garment'
+          ? 265
+          : blackMode === 'knockout_black'
+            ? 265
+            : undefined;
+
     const prtBuilder = new StreamingPrtBuilder({
       widthPx: prtMetrics.widthPx,
       heightPx: prtMetrics.heightPx,
@@ -367,6 +403,7 @@ export async function exportSheetPrintFile(params: {
       colorCalibration: exportSettings.colorCalibration,
       iccLut,
       colorBarOverlay: prtColorBarOverlay,
+      maxTotalFilmInkPercent,
     });
 
     const stripCanvas = document.createElement('canvas');
@@ -375,6 +412,16 @@ export async function exportSheetPrintFile(params: {
     if (!sCtx) throw new Error('Kanvas strip export .PRT tidak tersedia.');
 
     const totalStrips = Math.ceil(prtMetrics.heightPx / stripRowsOut);
+
+    let streamedPrtBytes = 0;
+    const countingPrtSink: BinaryChunkSink | null = chunkSink
+      ? {
+          writeChunk: async (chunk: Uint8Array) => {
+            await chunkSink.writeChunk(chunk);
+            streamedPrtBytes += chunk.byteLength;
+          },
+        }
+      : null;
 
     // Hosonsoft PrintExp reads/prints .PRT scanlines bottom-up (row 0 = leading edge / bottom of sheet).
     const totalOutH = prtMetrics.heightPx;
@@ -486,6 +533,10 @@ export async function exportSheetPrintFile(params: {
           );
         }
 
+        if (countingPrtSink) {
+          await prtBuilder.flushToSink(countingPrtSink);
+        }
+
         if (s % 2 === 0 || s === totalStrips - 1) {
           const pct = Math.max(3, Math.round(((s + 1) / totalStrips) * 95));
           onProgress(
@@ -498,11 +549,24 @@ export async function exportSheetPrintFile(params: {
 
       onProgress(98, 'Menyusun header biner 48-byte & file .PRT...');
       await yieldToMain();
+      if (countingPrtSink) {
+        await prtBuilder.finishToSink(countingPrtSink);
+        onProgress(100, 'File .PRT siap mesin selesai ditulis ke disk.');
+        return {
+          blob: null,
+          byteLength: streamedPrtBytes,
+          filename: resolvedFilename,
+          pixelWidth: prtMetrics.widthPx,
+          pixelHeight: prtMetrics.heightPx,
+        };
+      }
+
       const blob = prtBuilder.buildBlob();
       onProgress(100, 'File .PRT siap mesin selesai dibuat.');
 
       return {
         blob,
+        byteLength: blob.size,
         filename: resolvedFilename,
         pixelWidth: prtMetrics.widthPx,
         pixelHeight: prtMetrics.heightPx,
@@ -516,7 +580,8 @@ export async function exportSheetPrintFile(params: {
   if (exportSettings.format === 'tiff_cmyk_w1' || exportSettings.format === 'tiff_rgb_w1') {
     const colorMode = exportSettings.format === 'tiff_cmyk_w1' ? 'cmyk_w1' : 'rgb_w1';
     const stripRows = 256;
-    const padRows = Math.ceil(resolveChokeRadiusPx(spotConfig, dpi, dpi)) + 4;
+    const tiffDarkExtra = resolveBlackWhiteMode(spotConfig) === 'full_100' ? 0 : 2;
+    const padRows = Math.ceil(resolveChokeRadiusPx(spotConfig, dpi, dpi)) + tiffDarkExtra + 4;
     const iccProfileBytes = resolveTiffIccProfileBytes(
       exportSettings,
       colorMode,
@@ -559,8 +624,21 @@ export async function exportSheetPrintFile(params: {
     if (!sCtx) throw new Error('Kanvas strip export tidak tersedia.');
 
     const totalStrips = Math.ceil(heightPx / stripRows);
+    let streamedTiffBytes = 0;
+    const countingTiffSink: BinaryChunkSink | null = chunkSink
+      ? {
+          writeChunk: async (chunk: Uint8Array) => {
+            await chunkSink.writeChunk(chunk);
+            streamedTiffBytes += chunk.byteLength;
+          },
+        }
+      : null;
 
     try {
+      if (countingTiffSink) {
+        await builder.writeHeaderToSink(countingTiffSink);
+      }
+
       for (let s = 0; s < totalStrips; s++) {
         const yStart = s * stripRows;
         const rowsInStrip = Math.min(stripRows, heightPx - yStart);
@@ -635,6 +713,9 @@ export async function exportSheetPrintFile(params: {
         );
 
         builder.appendStrip(stripRgba, stripWhite, rowsInStrip, yStart);
+        if (countingTiffSink) {
+          await builder.flushToSink(countingTiffSink);
+        }
 
         const pct = Math.round(((s + 1) / totalStrips) * 92);
         onProgress(
@@ -644,6 +725,17 @@ export async function exportSheetPrintFile(params: {
         await yieldToMain();
       }
 
+      if (countingTiffSink) {
+        onProgress(100, 'File TIFF siap RIP selesai ditulis ke disk.');
+        return {
+          blob: null,
+          byteLength: streamedTiffBytes,
+          filename: resolvedFilename,
+          pixelWidth: widthPx,
+          pixelHeight: heightPx,
+        };
+      }
+
       onProgress(97, `Menyematkan header TIFF & tag Spot Channel ${safeSpotName}...`);
       await yieldToMain();
       const blob = builder.buildBlob();
@@ -651,6 +743,7 @@ export async function exportSheetPrintFile(params: {
 
       return {
         blob,
+        byteLength: blob.size,
         filename: resolvedFilename,
         pixelWidth: widthPx,
         pixelHeight: heightPx,
@@ -742,6 +835,7 @@ export async function exportSheetPrintFile(params: {
       onProgress(100, `Masker ${safeSpotName} selesai.`);
       return {
         blob,
+        byteLength: blob.size,
         filename: resolvedFilename,
         pixelWidth: widthPx,
         pixelHeight: heightPx,
@@ -763,6 +857,7 @@ export async function exportSheetPrintFile(params: {
       onProgress(100, 'File PDF siap cetak selesai.');
       return {
         blob,
+        byteLength: blob.size,
         filename: resolvedFilename,
         pixelWidth: widthPx,
         pixelHeight: heightPx,
@@ -777,6 +872,7 @@ export async function exportSheetPrintFile(params: {
     onProgress(100, 'File PNG transparan selesai.');
     return {
       blob,
+      byteLength: blob.size,
       filename: resolvedFilename,
       pixelWidth: widthPx,
       pixelHeight: heightPx,

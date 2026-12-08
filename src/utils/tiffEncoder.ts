@@ -357,7 +357,7 @@ export class StreamingTiffBuilder {
     this.stripBuffers.push(buf);
   }
 
-  buildBlob(): Blob {
+  private buildMetadataHeader(stripByteCounts: number[]): Uint8Array {
     const {
       width,
       height,
@@ -371,7 +371,7 @@ export class StreamingTiffBuilder {
     const isCmyk = colorMode === 'cmyk_w1';
     const spp = this.samplesPerPixel;
     const baseChannels = isCmyk ? 4 : 3;
-    const numStrips = this.stripBuffers.length;
+    const numStrips = stripByteCounts.length;
 
     const safeSpotName = sanitizeSpotChannelName(spotChannelName);
     const softwareBytes = new TextEncoder().encode('SofNest Studio DTF\0');
@@ -405,7 +405,7 @@ export class StreamingTiffBuilder {
     const stripByteCountsBytes = new Uint8Array(numStrips * 4);
     const sbcView = new DataView(stripByteCountsBytes.buffer);
     for (let i = 0; i < numStrips; i++) {
-      sbcView.setUint32(i * 4, this.stripBuffers[i].byteLength, true);
+      sbcView.setUint32(i * 4, stripByteCounts[i], true);
     }
 
     const tags: TagSpec[] = [
@@ -472,7 +472,7 @@ export class StreamingTiffBuilder {
     const soView = new DataView(stripOffsetsBytes.buffer);
     for (let i = 0; i < numStrips; i++) {
       soView.setUint32(i * 4, cursor, true);
-      cursor += this.stripBuffers[i].byteLength;
+      cursor += stripByteCounts[i];
     }
 
     const metaBuf = new Uint8Array(extraDataOffset);
@@ -509,8 +509,37 @@ export class StreamingTiffBuilder {
     }
 
     view.setUint32(entryOff, 0, true);
+    return metaBuf;
+  }
 
-    const parts: BlobPart[] = [metaBuf];
+  async writeHeaderToSink(sink: { writeChunk: (chunk: Uint8Array) => Promise<void> }): Promise<number> {
+    const numStrips = Math.ceil(this.opts.height / this.opts.stripRows);
+    const stripByteCounts: number[] = [];
+    for (let s = 0; s < numStrips; s++) {
+      const rows = Math.min(this.opts.stripRows, this.opts.height - s * this.opts.stripRows);
+      stripByteCounts.push(rows * this.opts.width * this.samplesPerPixel);
+    }
+    const metaBuf = this.buildMetadataHeader(stripByteCounts);
+    await sink.writeChunk(metaBuf);
+    return metaBuf.byteLength;
+  }
+
+  async flushToSink(sink: { writeChunk: (chunk: Uint8Array) => Promise<void> }): Promise<number> {
+    if (this.stripBuffers.length === 0) return 0;
+    let written = 0;
+    for (const buf of this.stripBuffers) {
+      await sink.writeChunk(buf);
+      written += buf.byteLength;
+    }
+    this.stripBuffers.length = 0;
+    return written;
+  }
+
+  buildBlob(): Blob {
+    const stripByteCounts = this.stripBuffers.map((b) => b.byteLength);
+    const metaBuf = this.buildMetadataHeader(stripByteCounts);
+
+    const parts: BlobPart[] = [metaBuf as unknown as BlobPart];
     for (const strip of this.stripBuffers) {
       parts.push(strip as unknown as BlobPart);
     }

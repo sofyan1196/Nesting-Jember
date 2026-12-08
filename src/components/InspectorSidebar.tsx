@@ -5,6 +5,7 @@ import type {
   RollConfig,
   SheetMetrics,
   SpotWhiteConfig,
+  WhiteUnderBlackMode,
 } from '../types/dtf';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
@@ -558,6 +559,27 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
             className="w-full studio-slider"
           />
         </div>
+
+        <label className="block">
+          <span className="block text-[11px] text-slate-400 mb-1">
+            Putih di Area CMYK Hitam (Anti-Luber)
+          </span>
+          <select
+            aria-label="Putih di Area CMYK Hitam"
+            value={spotConfig.blackWhiteMode ?? 'anti_luber_auto'}
+            onChange={(e) =>
+              onUpdateSpot({
+                blackWhiteMode: e.target.value as WhiteUnderBlackMode,
+              })
+            }
+            className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+          >
+            <option value="anti_luber_auto">Anti-Luber Otomatis (55% di Hitam)</option>
+            <option value="dark_garment">Mode Kaos Gelap (30% di Hitam)</option>
+            <option value="knockout_black">Knockout Hitam 0% (Kaos Hitam)</option>
+            <option value="full_100">Putih Penuh 100% (Off)</option>
+          </select>
+        </label>
       </div>
 
       {/* Material Efficiency & Cost Summary */}

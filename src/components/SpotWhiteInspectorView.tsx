@@ -7,6 +7,7 @@ import type {
   SpotDisplayColorMode,
   SpotPreviewLayerMode,
   SpotWhiteConfig,
+  WhiteUnderBlackMode,
 } from '../types/dtf';
 import {
   renderSpotInspectionCanvas,
@@ -128,6 +129,7 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
   const chokePxAtExport = resolveChokePx(spotConfig, exportDpi);
   const chokeMmEffective = resolveChokeMm(spotConfig, exportDpi);
   const chokeUnit = spotConfig.chokeUnit ?? 'mm';
+  const blackWhiteMode = spotConfig.blackWhiteMode ?? 'anti_luber_auto';
   const spotPolarity = spotConfig.spotPolarity ?? 'photoshop_inverted';
   const spotDisplayColor = spotConfig.spotDisplayColor ?? 'cmyk_100';
   const safeSpotName = sanitizeSpotChannelName(spotConfig.spotChannelName);
@@ -489,6 +491,38 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
               <option value="all_opaque">Semua Area Solid (Kaos Gelap &amp; Warna)</option>
               <option value="exclude_pure_white">Kecualikan Putih Murni (Kaos Putih)</option>
             </select>
+          </label>
+
+          <label className="block">
+            <span className="block text-xs text-slate-300 font-medium mb-1.5">
+              Putih di Area CMYK Hitam (Anti-Luber)
+            </span>
+            <select
+              aria-label="Putih di Area CMYK Hitam"
+              value={blackWhiteMode}
+              onChange={(e) =>
+                onUpdateSpot({
+                  blackWhiteMode: e.target.value as WhiteUnderBlackMode,
+                })
+              }
+              className="w-full text-xs bg-[#1A1B1E] border border-[#34373D] rounded px-2.5 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
+            >
+              <option value="anti_luber_auto">
+                Anti-Luber Otomatis (55% di Hitam + Choke Ekstra · Aman Semua Kaos)
+              </option>
+              <option value="dark_garment">
+                Mode Kaos Gelap (30% di Hitam · Ekstra Anti-Luber)
+              </option>
+              <option value="knockout_black">
+                Knockout Hitam 0% (Tanpa Putih · Khusus Kaos Hitam)
+              </option>
+              <option value="full_100">
+                Putih Penuh 100% (Tanpa Pengurangan Hitam)
+              </option>
+            </select>
+            <p className="text-[11px] text-slate-400 mt-1">
+              Mencegah tinta putih menggenang dan meluber di atas tinta CMYK hitam yang tebal tanpa memengaruhi kecerahan warna lain.
+            </p>
           </label>
 
           <label className="block">

@@ -3,14 +3,17 @@ import type {
   ExportSettings,
   PrtQualityMode,
 } from '../types/dtf';
-import { PRT_MAX_SAFE_BYTES, resolvePrtMetrics } from './prtEncoder';
+import {
+  PRT_MAX_SAFE_BYTES,
+  PRT_STREAM_MAX_BYTES,
+  resolvePrtMetrics,
+} from './prtEncoder';
 
 export type MemoryGuardSeverity = 'ok' | 'caution' | 'blocked';
 
 export type MemoryGuardAction =
   | 'switch_to_strip_tiff'
   | 'lower_dpi_150'
-  | 'lower_prt_4pass'
   | 'split_shorter_panel';
 
 export interface PanelMemoryAssessment {
@@ -46,13 +49,14 @@ export const MAX_FULL_CANVAS_DIM_PX = 32767;
 export const MAX_FULL_CANVAS_AREA_PX = 240_000_000;
 
 /**
- * Safe contiguous Blob / ArrayBuffer output cap for uncompressed TIFF in browser & Electron IPC.
- * With chunked IPC streaming, ~1.75 GB fits safely under the 2 GB V8 TypedArray/Blob ceiling.
+ * Safe contiguous Blob / ArrayBuffer output cap for uncompressed TIFF in browser memory.
+ * With direct disk streaming (Hot Folder / Desktop .exe), 32-bit Classic TIFF remains safe up to 3.85 GiB.
  */
 export const TIFF_SAFE_MAX_BYTES = Math.round(1.75 * 1024 * 1024 * 1024);
+export const TIFF_STREAM_MAX_BYTES = Math.round(3.85 * 1024 * 1024 * 1024);
 
 /**
- * Panel height / output size threshold where we show an advisory caution banner.
+ * Panel height / output size threshold where we show an informational strip-render status.
  */
 export const CAUTION_OUTPUT_BYTES = 700 * 1024 * 1024;
 export const CAUTION_PANEL_LENGTH_CM = 200;
@@ -74,6 +78,7 @@ export function assessPanelMemorySafety(params: {
   dpi: 150 | 300;
   prtQualityMode?: PrtQualityMode;
   customIccMeta?: CustomIccMetadata | null;
+  canStreamToDisk?: boolean;
 }): PanelMemoryAssessment {
   const {
     sheetIndex,
@@ -83,22 +88,21 @@ export function assessPanelMemorySafety(params: {
     dpi,
     prtQualityMode = '720x2400_8p',
     customIccMeta,
+    canStreamToDisk = false,
   } = params;
 
   const pxPerCm = dpi / 2.54;
-  const isStripRendered =
-    format === 'tiff_cmyk_w1' ||
-    format === 'tiff_rgb_w1' ||
-    format === 'hoson_prt';
 
   if (format === 'hoson_prt') {
     const metrics = resolvePrtMetrics(rollWidthCm, sheetHeightCm, prtQualityMode, customIccMeta);
     const estBytes = metrics.estimatedBytes;
     const totalPixels = metrics.widthPx * metrics.heightPx;
-    // Strip canvas uses ~widthPx * 280 * 4 bytes + halftone output chunks
-    const peakRam = estBytes + metrics.widthPx * 300 * 16;
+    // Strip canvas holds ~widthPx * 280 * 4 bytes + 4 MB chunk buffer when streaming directly to disk
+    const scratchRam = metrics.widthPx * 300 * 16 + 16 * 1024 * 1024;
+    const peakRam = canStreamToDisk ? scratchRam : estBytes + scratchRam;
+    const activeMaxBytes = canStreamToDisk ? PRT_STREAM_MAX_BYTES : PRT_MAX_SAFE_BYTES;
 
-    if (estBytes > PRT_MAX_SAFE_BYTES) {
+    if (estBytes > activeMaxBytes) {
       return {
         sheetIndex,
         sheetHeightCm,
@@ -110,10 +114,10 @@ export function assessPanelMemorySafety(params: {
         isStripRendered: true,
         severity: 'blocked',
         headline: `Panel ${sheetIndex + 1} terlalu besar untuk .PRT (${formatBytesCompact(estBytes)})`,
-        detail:
-          'Ukuran halftone melebihi batas aman memori (1.85 GB). Turunkan ke 720×1200 4Pass atau bagi panel lebih pendek.',
-        recommendedAction:
-          prtQualityMode !== '720x1200_4p' ? 'lower_prt_4pass' : 'split_shorter_panel',
+        detail: canStreamToDisk
+          ? `Ukuran .PRT melebihi batas format 32-bit (${formatBytesCompact(PRT_STREAM_MAX_BYTES)}). Gunakan TIFF CMYK + Spot agar tetap 300 DPI tanpa turun ke 4Pass, atau bagi panel lebih pendek.`
+          : `Ukuran .PRT melebihi batas unduhan browser (${formatBytesCompact(PRT_MAX_SAFE_BYTES)}). Pakai TIFF CMYK + Spot (tetap 300 DPI, jauh lebih ringkas), atau aktifkan Hot Folder / Desktop .exe untuk stream ke disk.`,
+        recommendedAction: 'switch_to_strip_tiff',
       };
     }
 
@@ -128,9 +132,12 @@ export function assessPanelMemorySafety(params: {
         estimatedPeakRamBytes: peakRam,
         isStripRendered: true,
         severity: 'caution',
-        headline: `Panel panjang (${sheetHeightCm} cm) · Estimasi ${formatBytesCompact(estBytes)}`,
-        detail:
-          'Dirender per 256 baris (strip-rendering) agar hemat RAM dan tidak crash saat menulis file .PRT.',
+        headline: canStreamToDisk
+          ? `Stream Langsung ke Disk Aktif · .PRT ${sheetHeightCm} cm (${formatBytesCompact(estBytes)})`
+          : `Mode Hemat Memori Aktif · .PRT ${sheetHeightCm} cm (${formatBytesCompact(estBytes)})`,
+        detail: canStreamToDisk
+          ? 'Dirender per 256 baris dan langsung ditulis ke disk per 4 MB — RAM aman tanpa menurunkan pass.'
+          : 'Dirender bertahap per 256 baris dalam 8/12-Pass penuh agar tetap stabil tanpa menurunkan kualitas cetak.',
         recommendedAction: null,
       };
     }
@@ -158,13 +165,13 @@ export function assessPanelMemorySafety(params: {
   if (format === 'tiff_cmyk_w1' || format === 'tiff_rgb_w1') {
     const spp = format === 'tiff_cmyk_w1' ? 5 : 4;
     const estBytes = totalPixels * spp + 64 * 1024;
-    // Strip canvas holds 256 + choke pad (~270 rows) RGBA + Spot mask + accumulated strips
-    const stripScratchBytes = pixelWidth * 280 * 8;
-    const peakRam = estBytes + stripScratchBytes;
+    const stripScratchBytes = pixelWidth * 280 * 8 + 8 * 1024 * 1024;
+    const peakRam = canStreamToDisk ? stripScratchBytes : estBytes + stripScratchBytes;
+    const activeMaxBytes = canStreamToDisk ? TIFF_STREAM_MAX_BYTES : TIFF_SAFE_MAX_BYTES;
 
-    if (estBytes > TIFF_SAFE_MAX_BYTES) {
+    if (estBytes > activeMaxBytes) {
       const maxSafeCm = Math.floor(
-        ((TIFF_SAFE_MAX_BYTES - 64 * 1024) / (pixelWidth * spp) / pxPerCm) * 10
+        ((activeMaxBytes - 64 * 1024) / (pixelWidth * spp) / pxPerCm) * 10
       ) / 10;
       return {
         sheetIndex,
@@ -176,7 +183,7 @@ export function assessPanelMemorySafety(params: {
         estimatedPeakRamBytes: peakRam,
         isStripRendered: true,
         severity: 'blocked',
-        headline: `Panel ${sheetIndex + 1} (${sheetHeightCm} cm @ ${dpi} DPI) melebihi batas aman ${formatBytesCompact(TIFF_SAFE_MAX_BYTES)}`,
+        headline: `Panel ${sheetIndex + 1} (${sheetHeightCm} cm @ ${dpi} DPI) melebihi batas aman ${formatBytesCompact(activeMaxBytes)}`,
         detail: `Estimasi file TIFF ${formatBytesCompact(estBytes)}. Untuk ${dpi} DPI maksimal ±${maxSafeCm} cm per panel — turunkan ke 150 DPI atau pecah panjang roll menjadi beberapa panel.`,
         recommendedAction: dpi === 300 ? 'lower_dpi_150' : 'split_shorter_panel',
       };
@@ -194,9 +201,10 @@ export function assessPanelMemorySafety(params: {
         isStripRendered: true,
         severity: 'caution',
         headline: `Mode Hemat Memori Aktif · Panel ${sheetHeightCm} cm (${formatBytesCompact(estBytes)})`,
-        detail:
-          'Dirender bertahap per 256 baris dengan penulisan stream ke disk agar browser/EXE tidak kehabisan RAM.',
-        recommendedAction: dpi === 300 ? 'lower_dpi_150' : null,
+        detail: canStreamToDisk
+          ? 'Dirender bertahap per 256 baris dan langsung ditulis ke disk agar hemat RAM.'
+          : 'Dirender bertahap per 256 baris agar tetap aman untuk panel panjang.',
+        recommendedAction: null,
       };
     }
 
@@ -287,6 +295,7 @@ export function assessBatchMemorySafety(params: {
   dpi: 150 | 300;
   prtQualityMode?: PrtQualityMode;
   customIccMeta?: CustomIccMetadata | null;
+  canStreamToDisk?: boolean;
 }): BatchMemoryAssessment {
   const panels = params.sheetTargets.map((target) =>
     assessPanelMemorySafety({
@@ -297,6 +306,7 @@ export function assessBatchMemorySafety(params: {
       dpi: params.dpi,
       prtQualityMode: params.prtQualityMode,
       customIccMeta: params.customIccMeta,
+      canStreamToDisk: params.canStreamToDisk,
     })
   );
 

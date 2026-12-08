@@ -26,9 +26,13 @@ import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
 import {
+  canUseDesktopSaveStream,
   ensureHotFolderPermission,
   isElectronDesktop,
   isHotFolderApiSupported,
+  openDesktopSaveAsStreamSink,
+  openHotFolderDiskStreamSink,
+  type ExportDiskStreamSink,
   writeBlobToHotFolder,
   type HotFolderDirectoryHandle,
 } from '../utils/hotFolderBridge';
@@ -36,7 +40,6 @@ import { collectLowDpiWarningsForSheets } from '../utils/dpiPreflight';
 import { getPanelHeightCm } from '../utils/nestingEngine';
 import { getPanelWidthCm } from '../utils/panelDimensions';
 import {
-  PRT_MAX_SAFE_BYTES,
   resolvePrtMetrics,
   resolvePrtQualitySpec,
 } from '../utils/prtEncoder';
@@ -235,9 +238,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const estH = prtPreviewMetrics
     ? prtPreviewMetrics.heightPx
     : Math.round((previewPanelH / 2.54) * exportSettings.dpi);
-  const prtExceedsSafeLimit = Boolean(
-    prtPreviewMetrics && prtPreviewMetrics.estimatedBytes > PRT_MAX_SAFE_BYTES
-  );
+
+  const canDirectWrite = deliveryMode === 'hotfolder' && hotFolderHandle !== null;
+  const fsSupported = isHotFolderApiSupported();
+  const inDesktopExe = isElectronDesktop();
+  const canStreamToDisk =
+    canDirectWrite || (inDesktopExe && canUseDesktopSaveStream());
 
   const batchMemory = assessBatchMemorySafety({
     sheetTargets: targetList.map((idx) => ({
@@ -250,9 +256,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     dpi: exportSettings.dpi,
     prtQualityMode,
     customIccMeta,
+    canStreamToDisk,
   });
-  const isMemoryBlocked =
-    prtExceedsSafeLimit || batchMemory.worstSeverity === 'blocked';
+  const isMemoryBlocked = batchMemory.worstSeverity === 'blocked';
   const primaryMemNotice =
     batchMemory.blockedPanels[0] || batchMemory.cautionPanels[0] || batchMemory.panels[0];
 
@@ -280,10 +286,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       format: exportSettings.format,
     })
   );
-
-  const canDirectWrite = deliveryMode === 'hotfolder' && hotFolderHandle !== null;
-  const fsSupported = isHotFolderApiSupported();
-  const inDesktopExe = isElectronDesktop();
 
   const handleStartExport = async () => {
     setIsExporting(true);
@@ -316,50 +318,96 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const panelSheetWidthCm = getPanelW(sheetIdx);
         const panelSheetHeightCm = getPanelH(sheetIdx);
         const sheetRepeat = getEffectiveRepeat(sheetIdx);
-        const result = await exportSheetPrintFile({
-          assets,
-          placedItems,
+        const expectedFilename = buildExportFilename({
           sheetIndex: sheetIdx,
-          roll: {
-            ...roll,
-            widthCm: panelSheetWidthCm,
-            lengthCm: panelSheetHeightCm,
-          },
-          sheetHeightCm: panelSheetHeightCm,
-          spotConfig,
-          exportSettings: {
-            ...exportSettings,
-            repeatCount: sheetRepeat,
-          },
-          customIccBytes,
-          onProgress: (pct, lbl) => {
-            const overall = Math.round(((i + pct / 100) / targetList.length) * 100);
-            setProgress(overall);
-            setStatusLabel(
-              targetList.length > 1
-                ? `Panel ${sheetIdx + 1} (${i + 1}/${targetList.length}): ${lbl}`
-                : lbl
-            );
-          },
+          filePrefix: exportSettings.filePrefix,
+          repeatCount: sheetRepeat,
+          format: exportSettings.format,
         });
+        const isStreamableFormat =
+          exportSettings.format === 'hoson_prt' ||
+          exportSettings.format === 'tiff_cmyk_w1' ||
+          exportSettings.format === 'tiff_rgb_w1';
+        const panelMem = batchMemory.panels.find((p) => p.sheetIndex === sheetIdx);
+        const shouldPreferDiskStream = Boolean(
+          isStreamableFormat &&
+            panelMem &&
+            panelMem.estimatedOutputBytes >= 1.5 * 1024 * 1024 * 1024
+        );
 
-        let sentToHotFolder = false;
-        if (hotFolderAuthorized && hotFolderHandle) {
-          try {
-            await writeBlobToHotFolder(hotFolderHandle, result.filename, result.blob);
-            sentToHotFolder = true;
-          } catch {
+        let diskSink: ExportDiskStreamSink | null = null;
+        if (isStreamableFormat && hotFolderAuthorized && hotFolderHandle) {
+          diskSink = await openHotFolderDiskStreamSink(hotFolderHandle, expectedFilename);
+        } else if (
+          shouldPreferDiskStream &&
+          !hotFolderAuthorized &&
+          canUseDesktopSaveStream()
+        ) {
+          const pickedStream = await openDesktopSaveAsStreamSink(expectedFilename);
+          if (pickedStream.canceled) {
+            throw new Error('Ekspor dibatalkan oleh pengguna.');
+          }
+          diskSink = pickedStream.sink;
+        }
+
+        let result;
+        try {
+          result = await exportSheetPrintFile({
+            assets,
+            placedItems,
+            sheetIndex: sheetIdx,
+            roll: {
+              ...roll,
+              widthCm: panelSheetWidthCm,
+              lengthCm: panelSheetHeightCm,
+            },
+            sheetHeightCm: panelSheetHeightCm,
+            spotConfig,
+            exportSettings: {
+              ...exportSettings,
+              repeatCount: sheetRepeat,
+            },
+            customIccBytes,
+            chunkSink: diskSink,
+            onProgress: (pct, lbl) => {
+              const overall = Math.round(((i + pct / 100) / targetList.length) * 100);
+              setProgress(overall);
+              setStatusLabel(
+                targetList.length > 1
+                  ? `Panel ${sheetIdx + 1} (${i + 1}/${targetList.length}): ${lbl}`
+                  : lbl
+              );
+            },
+          });
+          if (diskSink) {
+            await diskSink.close();
+          }
+        } catch (err) {
+          if (diskSink) {
+            await diskSink.abort().catch(() => {});
+          }
+          throw err;
+        }
+
+        let sentToHotFolder = Boolean(diskSink && hotFolderAuthorized && hotFolderHandle);
+        if (!diskSink && result.blob) {
+          if (hotFolderAuthorized && hotFolderHandle) {
+            try {
+              await writeBlobToHotFolder(hotFolderHandle, result.filename, result.blob);
+              sentToHotFolder = true;
+            } catch {
+              triggerDownload(result.blob, result.filename);
+            }
+          } else {
             triggerDownload(result.blob, result.filename);
           }
-        } else {
-          triggerDownload(result.blob, result.filename);
         }
 
         exportedIndices.push(sheetIdx);
         if (exportSettings.autoLockOnExport) {
           onLockSheets([sheetIdx]);
         }
-        const sizeMb = (result.blob.size / (1024 * 1024)).toFixed(2);
+        const sizeMb = (result.byteLength / (1024 * 1024)).toFixed(2);
         completed.push({
           name: result.filename,
           sizeMb,
@@ -368,7 +416,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         });
         setDoneFiles([...completed]);
 
-        if (!sentToHotFolder && i < targetList.length - 1) {
+        if (!sentToHotFolder && !diskSink && i < targetList.length - 1) {
           await new Promise((r) => setTimeout(r, 250));
         }
       }
@@ -952,13 +1000,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       }
                       className="px-2.5 py-1 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 transition-colors"
                     >
-                      Gunakan Strip-TIFF (Aman &gt; 2–3 m)
+                      Gunakan Strip-TIFF CMYK+Spot (Tetap 300 DPI)
                     </button>
                   )}
-                  {(batchMemory.primaryRecommendation === 'lower_dpi_150' ||
-                    (batchMemory.worstSeverity === 'blocked' &&
-                      exportSettings.dpi === 300 &&
-                      exportSettings.format !== 'hoson_prt')) && (
+                  {batchMemory.primaryRecommendation === 'lower_dpi_150' &&
+                    exportSettings.dpi === 300 &&
+                    exportSettings.format !== 'hoson_prt' && (
                     <button
                       type="button"
                       disabled={isExporting}
@@ -966,18 +1013,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#454A55] text-slate-100 hover:bg-[#353A44] transition-colors"
                     >
                       Turunkan ke 150 DPI
-                    </button>
-                  )}
-                  {batchMemory.primaryRecommendation === 'lower_prt_4pass' && (
-                    <button
-                      type="button"
-                      disabled={isExporting}
-                      onClick={() =>
-                        onUpdateExportSettings({ prtQualityMode: '720x1200_4p' })
-                      }
-                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 transition-colors"
-                    >
-                      Turunkan PRT ke 720×1200 4Pass
                     </button>
                   )}
                 </div>

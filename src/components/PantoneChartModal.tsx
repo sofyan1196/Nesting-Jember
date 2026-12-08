@@ -12,12 +12,14 @@ import {
 import type { DesignAsset } from '../types/dtf';
 import { makeThumbUrl } from '../utils/canvasTrimmer';
 import {
+  DTF_PEKAT_STABILO_SWATCHES,
   PANTONE_CHART_PRESETS,
   PANTONE_FAMILIES,
   PANTONE_SOLID_COATED_SWATCHES,
   computePantoneChartLayout,
   filterPantoneSwatches,
   formatCmykLabel,
+  getAllChartCatalogSwatches,
   hexToRgbTuple,
   renderPantoneChartToCanvas,
   type PantoneBackgroundStyle,
@@ -39,7 +41,10 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
   onClose,
   onAddChartToCanvas,
 }) => {
-  const [presetId, setPresetId] = useState<PantoneChartPresetId>('standard_a3');
+  const [presetId, setPresetId] = useState<PantoneChartPresetId>('pekat_stabilo_45');
+  const [customWidthCm, setCustomWidthCm] = useState<number>(
+    PANTONE_CHART_PRESETS.pekat_stabilo_45.widthCm
+  );
   const [backgroundStyle, setBackgroundStyle] = useState<PantoneBackgroundStyle>('card_badges');
   const [scopeMode, setScopeMode] = useState<PantoneScopeMode>('preset');
   const [familyFilter, setFamilyFilter] = useState<PantoneFamilyId>('all');
@@ -48,6 +53,7 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
 
   const preset = PANTONE_CHART_PRESETS[presetId];
+  const allCatalogSwatches = useMemo(() => getAllChartCatalogSwatches(true), []);
   const popularCount = useMemo(
     () => PANTONE_SOLID_COATED_SWATCHES.filter((sw) => sw.popular).length,
     []
@@ -65,37 +71,53 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
   const chartSwatches = useMemo<PantoneSwatch[]>(() => {
     if (scopeMode === 'selected' && selectedCodes.length > 0) {
       const codeSet = new Set(selectedCodes);
-      return PANTONE_SOLID_COATED_SWATCHES.filter((sw) => codeSet.has(sw.code));
+      return allCatalogSwatches.filter((sw) => codeSet.has(sw.code));
     }
     if (scopeMode === 'filtered') {
-      return visibleGridSwatches.length > 0
-        ? visibleGridSwatches
-        : PANTONE_SOLID_COATED_SWATCHES;
+      return visibleGridSwatches.length > 0 ? visibleGridSwatches : allCatalogSwatches;
+    }
+    if (preset.dtfTestOnly) {
+      return DTF_PEKAT_STABILO_SWATCHES;
+    }
+    if (preset.includeDtfTest) {
+      return allCatalogSwatches;
     }
     return preset.popularOnly
       ? PANTONE_SOLID_COATED_SWATCHES.filter((sw) => sw.popular)
       : PANTONE_SOLID_COATED_SWATCHES;
-  }, [scopeMode, selectedCodes, visibleGridSwatches, preset.popularOnly]);
+  }, [
+    scopeMode,
+    selectedCodes,
+    allCatalogSwatches,
+    visibleGridSwatches,
+    preset.dtfTestOnly,
+    preset.includeDtfTest,
+    preset.popularOnly,
+  ]);
 
   const layoutPreview = useMemo(() => {
+    const safeWidthCm = Math.max(8, Math.min(55, Number(customWidthCm) || preset.widthCm));
     const effectiveCols =
       scopeMode === 'selected' && chartSwatches.length > 0
         ? Math.min(preset.maxCols, Math.max(4, chartSwatches.length))
-        : preset.maxCols;
-    const effectiveWidthCm =
-      scopeMode === 'selected' && chartSwatches.length <= 18
-        ? Math.min(preset.widthCm, Math.max(12, chartSwatches.length * 3.2))
-        : preset.widthCm;
+        : scopeMode === 'filtered' && chartSwatches.length > 100 && safeWidthCm >= 40
+          ? Math.max(preset.maxCols, 16)
+          : preset.maxCols;
 
     return computePantoneChartLayout({
       swatchCount: chartSwatches.length,
-      widthCm: effectiveWidthCm,
+      widthCm: safeWidthCm,
       maxCols: effectiveCols,
       dpi: 300,
     });
-  }, [chartSwatches.length, preset.maxCols, preset.widthCm, scopeMode]);
+  }, [chartSwatches.length, customWidthCm, preset.maxCols, preset.widthCm, scopeMode]);
 
   if (!isOpen) return null;
+
+  const handleSelectPreset = (nextId: PantoneChartPresetId) => {
+    setPresetId(nextId);
+    setCustomWidthCm(PANTONE_CHART_PRESETS[nextId].widthCm);
+  };
 
   const toggleSelectCode = (code: string) => {
     setSelectedCodes((prev) =>
@@ -109,7 +131,11 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
         ? PANTONE_FAMILIES.find((f) => f.id === familyFilter)?.label
         : scopeMode === 'selected'
           ? 'Pilihan Kustom'
-          : undefined;
+          : preset.dtfTestOnly
+            ? 'Uji CMYK Pekat & Stabilo Nyala'
+            : preset.includeDtfTest
+              ? '374 Pantone® + 24 CMYK Pekat & Stabilo'
+              : undefined;
 
     return renderPantoneChartToCanvas({
       swatches: chartSwatches,
@@ -132,11 +158,15 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
           ? `Pilihan_${chartSwatches.length}`
           : scopeMode === 'filtered' && familyFilter !== 'all'
             ? familyFilter.toUpperCase()
-            : presetId === 'compact_a4'
-              ? `A4_${chartSwatches.length}Warna`
-              : presetId === 'jumbo_roll'
-                ? `Roll53_${chartSwatches.length}Warna`
-                : `A3_${chartSwatches.length}Warna`;
+            : presetId === 'pekat_stabilo_45'
+              ? `Pekat_Stabilo_${layout.widthCm}cm`
+              : presetId === 'roll_45_full'
+                ? `Lengkap_${layout.widthCm}cm_${chartSwatches.length}Warna`
+                : presetId === 'compact_a4'
+                  ? `A4_${chartSwatches.length}Warna`
+                  : presetId === 'jumbo_roll'
+                    ? `Roll53_${chartSwatches.length}Warna`
+                    : `A3_${chartSwatches.length}Warna`;
 
       const asset: DesignAsset = {
         id: `pantone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -165,7 +195,7 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
     setIsGenerating(true);
     try {
       await new Promise((r) => setTimeout(r, 10));
-      const { canvas } = buildRenderedChart();
+      const { canvas, layout } = buildRenderedChart();
       const blob = await new Promise<Blob>((resolve, reject) =>
         canvas.toBlob(
           (b) => (b ? resolve(b) : reject(new Error('Gagal merender PNG chart.'))),
@@ -175,7 +205,10 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Pantone_Solid_Coated_DTF_${chartSwatches.length}Warna_300DPI.png`;
+      a.download =
+        presetId === 'pekat_stabilo_45' && scopeMode === 'preset'
+          ? `Chart_DTF_CMYK_Pekat_Stabilo_${layout.widthCm}x${layout.heightCm}cm_300DPI.png`
+          : `Pantone_Solid_Coated_DTF_${chartSwatches.length}Warna_${layout.widthCm}cm_300DPI.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -234,7 +267,7 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
               <select
                 id="pantone-preset-select"
                 value={presetId}
-                onChange={(e) => setPresetId(e.target.value as PantoneChartPresetId)}
+                onChange={(e) => handleSelectPreset(e.target.value as PantoneChartPresetId)}
                 className="w-full font-mono-num text-xs bg-[#15171A] border border-[#34373D] rounded px-2.5 py-2 text-slate-100 focus:outline-none focus:border-sky-500"
               >
                 {Object.values(PANTONE_CHART_PRESETS).map((p) => (
@@ -246,6 +279,43 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
               <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
                 {preset.description}
               </p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="pantone-width-input"
+                  className="text-xs font-medium text-slate-200"
+                >
+                  Lebar Maksimal Gambar (cm)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setCustomWidthCm(45)}
+                  className={`px-2 py-0.5 text-[10px] font-mono-num rounded border transition-colors ${
+                    customWidthCm === 45
+                      ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                      : 'bg-[#15171A] border-[#34373D] text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  Maks 45 cm
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="pantone-width-input"
+                  type="number"
+                  min={8}
+                  max={55}
+                  step={1}
+                  value={customWidthCm}
+                  onChange={(e) => setCustomWidthCm(Number(e.target.value))}
+                  className="w-24 font-mono-num text-xs bg-[#15171A] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+                />
+                <span className="text-[11px] text-slate-400">
+                  Panjang otomatis ({layoutPreview.heightCm} cm)
+                </span>
+              </div>
             </div>
 
             <div>
@@ -262,7 +332,15 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
                     className="accent-sky-500"
                   />
                   <span>
-                    Sesuai Paket ({preset.popularOnly ? `${popularCount} Populer` : `${PANTONE_SOLID_COATED_SWATCHES.length} Lengkap`})
+                    Sesuai Paket (
+                    {preset.dtfTestOnly
+                      ? `${DTF_PEKAT_STABILO_SWATCHES.length} CMYK Pekat & Stabilo`
+                      : preset.includeDtfTest
+                        ? `${allCatalogSwatches.length} Lengkap + Pekat`
+                        : preset.popularOnly
+                          ? `${popularCount} Populer`
+                          : `${PANTONE_SOLID_COATED_SWATCHES.length} Lengkap`}
+                    )
                   </span>
                 </label>
                 <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
@@ -422,7 +500,7 @@ export const PantoneChartModal: React.FC<PantoneChartModalProps> = ({
                   {visibleGridSwatches.map((sw) => {
                     const isPicked = selectedCodes.includes(sw.code);
                     const [r, g, b] = hexToRgbTuple(sw.hex);
-                    const cmykLabel = formatCmykLabel(sw.hex);
+                    const cmykLabel = formatCmykLabel(sw.hex, sw.cmykOverride);
                     return (
                       <button
                         key={sw.code}

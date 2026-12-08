@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
     ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes }),
   openHotFolderWriteStream: (dirPath, filename) =>
     ipcRenderer.invoke('nestprint:open-write-stream', { dirPath, filename }),
+  openSaveExportStream: (defaultFilename) =>
+    ipcRenderer.invoke('nestprint:open-save-export-stream', { defaultFilename }),
   writeHotFolderStreamChunk: (streamId, chunk) =>
     ipcRenderer.invoke('nestprint:write-stream-chunk', { streamId, chunk }),
   closeHotFolderWriteStream: (streamId) =>

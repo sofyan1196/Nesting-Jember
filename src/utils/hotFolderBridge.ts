@@ -51,6 +51,12 @@ interface NestPrintDesktopBridge {
     dirPath: string,
     filename: string
   ) => Promise<{ streamId: string; filePath: string }>;
+  openSaveExportStream?: (defaultFilename: string) => Promise<{
+    canceled: boolean;
+    streamId: string | null;
+    filePath: string | null;
+    name: string | null;
+  }>;
   writeHotFolderStreamChunk?: (
     streamId: string,
     chunk: Uint8Array
@@ -481,6 +487,102 @@ export async function writeBlobToHotFolder(
   const writable = await fileHandle.createWritable();
   await writable.write(blob);
   await writable.close();
+}
+
+export interface ExportDiskStreamSink {
+  targetName: string;
+  writeChunk: (chunk: Uint8Array) => Promise<void>;
+  close: () => Promise<void>;
+  abort: () => Promise<void>;
+}
+
+export function canUseDesktopSaveStream(): boolean {
+  const desktop = getDesktopBridge();
+  return Boolean(
+    desktop &&
+      typeof desktop.openSaveExportStream === 'function' &&
+      typeof desktop.writeHotFolderStreamChunk === 'function' &&
+      typeof desktop.closeHotFolderWriteStream === 'function'
+  );
+}
+
+function wrapElectronStreamSink(
+  desktop: NestPrintDesktopBridge,
+  streamId: string,
+  targetName: string
+): ExportDiskStreamSink {
+  return {
+    targetName,
+    writeChunk: async (chunk: Uint8Array) => {
+      await desktop.writeHotFolderStreamChunk!(streamId, chunk);
+    },
+    close: async () => {
+      await desktop.closeHotFolderWriteStream!(streamId);
+    },
+    abort: async () => {
+      await desktop.abortHotFolderWriteStream?.(streamId).catch(() => {});
+    },
+  };
+}
+
+export async function openHotFolderDiskStreamSink(
+  handle: HotFolderDirectoryHandle,
+  filename: string
+): Promise<ExportDiskStreamSink | null> {
+  const desktop = getDesktopBridge();
+  if (desktop && handle.desktopPath) {
+    if (
+      typeof desktop.openHotFolderWriteStream === 'function' &&
+      typeof desktop.writeHotFolderStreamChunk === 'function' &&
+      typeof desktop.closeHotFolderWriteStream === 'function'
+    ) {
+      const { streamId } = await desktop.openHotFolderWriteStream(handle.desktopPath, filename);
+      return wrapElectronStreamSink(desktop, streamId, handle.name);
+    }
+    return null;
+  }
+
+  try {
+    const fileHandle = await handle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    return {
+      targetName: handle.name,
+      writeChunk: async (chunk: Uint8Array) => {
+        await writable.write(new Blob([chunk as unknown as BlobPart]));
+      },
+      close: async () => {
+        await writable.close();
+      },
+      abort: async () => {
+        await writable.close().catch(() => {});
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function openDesktopSaveAsStreamSink(
+  defaultFilename: string
+): Promise<{ canceled: boolean; sink: ExportDiskStreamSink | null }> {
+  const desktop = getDesktopBridge();
+  if (
+    !desktop ||
+    typeof desktop.openSaveExportStream !== 'function' ||
+    typeof desktop.writeHotFolderStreamChunk !== 'function' ||
+    typeof desktop.closeHotFolderWriteStream !== 'function'
+  ) {
+    return { canceled: false, sink: null };
+  }
+
+  const res = await desktop.openSaveExportStream(defaultFilename);
+  if (res.canceled || !res.streamId) {
+    return { canceled: true, sink: null };
+  }
+  return {
+    canceled: false,
+    sink: wrapElectronStreamSink(desktop, res.streamId, res.name || defaultFilename),
+  };
 }
 
 function sanitizeSubdirName(subDir: string): string {

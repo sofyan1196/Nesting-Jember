@@ -1,6 +1,76 @@
-import type { SpotPreviewLayerMode, SpotWhiteConfig } from '../types/dtf';
+import type {
+  SpotPreviewLayerMode,
+  SpotWhiteConfig,
+  WhiteUnderBlackMode,
+} from '../types/dtf';
 
 const INF = 1e9;
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+export function resolveBlackWhiteMode(config: SpotWhiteConfig): WhiteUnderBlackMode {
+  return config.blackWhiteMode ?? 'anti_luber_auto';
+}
+
+/**
+ * Computes how much White Underbase (0..1) should print under pixel (r,g,b).
+ * Reduces white ink selectively under heavy CMYK blacks & deep shadows so wet white
+ * does not puddle and bleed ("luber") over saturated CMYK black pools on PET film,
+ * while keeping bright colors, skin tones, and white artwork at 100%.
+ */
+export function computeBlackUnderbaseFactor(
+  r: number,
+  g: number,
+  b: number,
+  mode: WhiteUnderBlackMode = 'anti_luber_auto'
+): number {
+  if (mode === 'full_100') return 1;
+
+  const maxRgb = Math.max(r, g, b);
+  const minRgb = Math.min(r, g, b);
+  const chroma = maxRgb - minRgb;
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+  // Quickly skip midtones/highlights/bright saturated colors
+  if (lum >= 115 && maxRgb >= 115) return 1;
+
+  const lumWeight = 1 - smoothstep(48, 115, lum);
+  const chromaWeight = 1 - smoothstep(14, 42, chroma);
+  const neutralBlackW = lumWeight * chromaWeight;
+  const darkChromaticW = (1 - smoothstep(24, 62, lum)) * (1 - neutralBlackW);
+
+  if (neutralBlackW <= 0.0005 && darkChromaticW <= 0.0005) {
+    return 1;
+  }
+
+  let neutralFloor = 0.55;
+  let darkColorFloor = 0.78;
+  if (mode === 'dark_garment') {
+    neutralFloor = 0.30;
+    darkColorFloor = 0.62;
+  } else if (mode === 'knockout_black') {
+    neutralFloor = 0.0;
+    darkColorFloor = 0.55;
+  }
+
+  return clamp01(
+    1 - neutralBlackW * (1 - neutralFloor) - darkChromaticW * (1 - darkColorFloor)
+  );
+}
+
+function computeDarkEdgeStrength(r: number, g: number, b: number): number {
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (lum >= 70 || chroma >= 36) return 0;
+  return (1 - smoothstep(32, 70, lum)) * (1 - smoothstep(14, 36, chroma));
+}
 
 export function resolveChokeRadiusPx(
   config: SpotWhiteConfig,
@@ -61,7 +131,8 @@ function edt1d(f: Float32Array, n: number, d: Float32Array, v: Int32Array, z: Fl
 
 /**
  * Computes exact Euclidean distance from every opaque pixel to the nearest
- * transparent pixel, then applies smooth circular contract/choke erosion.
+ * transparent pixel, applies smooth circular contract/choke erosion, and
+ * enforces Anti-Luber White Underbase control on heavy CMYK blacks & dark borders.
  */
 export function computeSpotWhiteMask(
   rgba: Uint8ClampedArray,
@@ -76,6 +147,8 @@ export function computeSpotWhiteMask(
   const threshold = Math.max(1, Math.min(254, config.alphaThreshold));
   const excludePureWhite = config.mode === 'exclude_pure_white';
   const densityScale = Math.max(0, Math.min(1, config.whiteDensityPercent / 100));
+  const blackMode = resolveBlackWhiteMode(config);
+  const antiLuberActive = blackMode !== 'full_100';
 
   // Build binary foreground mask (1 = ink needed, 0 = outside)
   for (let i = 0; i < total; i++) {
@@ -89,12 +162,37 @@ export function computeSpotWhiteMask(
   }
 
   const radiusPx = resolveChokeRadiusPx(config, dpi, referenceExportDpi);
+  const dpiScale = dpi / Math.max(1, referenceExportDpi);
+  const darkExtraScale =
+    !antiLuberActive || radiusPx <= 0.05
+      ? 0
+      : (blackMode === 'anti_luber_auto' ? 1.25 : 1.5) * dpiScale;
+
+  const computePixelWhite = (idx: number, edgeAlpha: number): number => {
+    const r = rgba[idx];
+    const g = rgba[idx + 1];
+    const b = rgba[idx + 2];
+    const a = rgba[idx + 3];
+    let srcAlpha = a / 255;
+    if (antiLuberActive && a < 225) {
+      const darkEdgeW = computeDarkEdgeStrength(r, g, b);
+      if (darkEdgeW > 0.05) {
+        const tapered = srcAlpha * (0.35 + 0.65 * Math.pow(srcAlpha, 1.5));
+        srcAlpha = srcAlpha + (tapered - srcAlpha) * darkEdgeW;
+      }
+    }
+    const blackFactor = computeBlackUnderbaseFactor(r, g, b, blackMode);
+    return Math.min(
+      255,
+      Math.max(0, Math.round(edgeAlpha * srcAlpha * densityScale * blackFactor * 255))
+    );
+  };
+
   if (radiusPx <= 0.05) {
     const out = new Uint8Array(total);
     for (let i = 0; i < total; i++) {
       if (!mask[i]) continue;
-      const a = rgba[i * 4 + 3];
-      out[i] = Math.round(a * densityScale);
+      out[i] = computePixelWhite(i * 4, 1);
     }
     return out;
   }
@@ -134,18 +232,22 @@ export function computeSpotWhiteMask(
     }
   }
 
-  // Erode by radiusPx with 1px smooth anti-aliased falloff
+  // Erode by radiusPx (+ extra dark-edge choke on dense black borders) with 1px smooth anti-aliased falloff
   const out = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     if (!mask[i]) continue;
+    const idx = i * 4;
     const dist = Math.sqrt(grid[i]);
+    const extraDarkPx =
+      darkExtraScale > 0
+        ? computeDarkEdgeStrength(rgba[idx], rgba[idx + 1], rgba[idx + 2]) * darkExtraScale
+        : 0;
     // Distance 1.0 is the outermost foreground pixel adjacent to transparent background.
-    // Subtracting radiusPx cleanly removes N outer pixels (e.g. radiusPx=2 removes dist 1 & 2, keeping dist >= 3 at 100%).
-    const remaining = dist - radiusPx;
+    // Subtracting effectiveRadiusPx removes outer pixels cleanly without thinning bright/white edges.
+    const remaining = dist - (radiusPx + extraDarkPx);
     if (remaining <= 0) continue;
     const edgeAlpha = remaining >= 1 ? 1 : remaining;
-    const srcAlpha = rgba[i * 4 + 3] / 255;
-    out[i] = Math.min(255, Math.max(0, Math.round(edgeAlpha * srcAlpha * densityScale * 255)));
+    out[i] = computePixelWhite(idx, edgeAlpha);
   }
 
   return out;
