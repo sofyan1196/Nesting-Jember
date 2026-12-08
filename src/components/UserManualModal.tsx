@@ -13,6 +13,7 @@ import { BRANDING } from '../config/branding';
 import {
   MANUAL_CHAPTERS,
   MANUAL_SHORTCUTS,
+  MANUAL_WORKSPACE_BUTTON_ZONES,
   SOFTWARE_COMPARISON_ROWS,
   type ManualDiagramId,
 } from '../utils/userManualContent';
@@ -25,14 +26,17 @@ interface UserManualModalProps {
   onExportSuccess?: (message: string) => void;
 }
 
-type ManualViewId = 'comparison' | (typeof MANUAL_CHAPTERS)[number]['id'];
+type ManualViewId =
+  | 'features_buttons'
+  | 'comparison'
+  | (typeof MANUAL_CHAPTERS)[number]['id'];
 
 export const UserManualModal: React.FC<UserManualModalProps> = ({
   isOpen,
   onClose,
   onExportSuccess,
 }) => {
-  const [activeViewId, setActiveViewId] = useState<ManualViewId>('comparison');
+  const [activeViewId, setActiveViewId] = useState<ManualViewId>('features_buttons');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
 
   useEffect(() => {
@@ -47,6 +51,7 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
   const diagramUrls = useMemo<Partial<Record<ManualDiagramId, string>>>(() => {
     if (!isOpen) return {};
     const ids: ManualDiagramId[] = [
+      'workspace_anatomy',
       'workflow_speed',
       'software_scorecard',
       'nesting_pro',
@@ -159,6 +164,23 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
 
             <button
               type="button"
+              onClick={() => setActiveViewId('features_buttons')}
+              className={`w-full text-left px-3 py-2.5 rounded-md border transition-colors ${
+                activeViewId === 'features_buttons'
+                  ? 'bg-sky-600/20 border-sky-500/60 text-sky-100'
+                  : 'bg-[#22252A] border-transparent text-slate-300 hover:border-[#3A3E46] hover:text-white'
+              }`}
+            >
+              <div className="text-[10px] font-mono-num font-semibold text-emerald-400">
+                MULAI DI SINI
+              </div>
+              <div className="text-xs font-medium mt-0.5 leading-snug">
+                Pengenalan Fitur &amp; Fungsi Semua Tombol
+              </div>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveViewId('comparison')}
               className={`w-full text-left px-3 py-2.5 rounded-md border transition-colors ${
                 activeViewId === 'comparison'
@@ -197,12 +219,12 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
 
             <div className="mt-3 p-3 rounded-md bg-[#141619] border border-[#34373D] space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-200">
-                Isi Versi PDF (10 Halaman A4):
+                Isi Versi PDF (13 Halaman A4):
               </div>
               <ul className="text-[11px] text-slate-400 space-y-1 list-disc pl-4">
-                <li>Halaman Sampul + Ringkasan KPI</li>
+                <li>Sampul + Peta Fitur &amp; Semua Tombol</li>
                 <li>Tabel Perbandingan vs AI, Corel &amp; PS</li>
-                <li>5 Gambar Diagram Alur &amp; Anatomi</li>
+                <li>6 Gambar Diagram Alur &amp; Anatomi</li>
                 <li>6 Bab SOP Produksi + Shortcut</li>
               </ul>
             </div>
@@ -210,7 +232,80 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
 
           {/* Right Illustrated Reader Pane */}
           <div className="lg:col-span-9 overflow-y-auto p-5 sm:p-6 bg-[#181A1E] space-y-6">
-            {activeViewId === 'comparison' ? (
+            {activeViewId === 'features_buttons' ? (
+              <>
+                <div className="space-y-2">
+                  <span className="inline-block px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-mono-num font-semibold text-emerald-300">
+                    PENGENALAN FITUR &amp; FUNGSI TOMBOL
+                  </span>
+                  <h3 className="font-display text-lg font-semibold text-slate-100">
+                    Mengenal Area Layar Kerja &amp; Fungsi Setiap Tombol di SofNest Studio
+                  </h3>
+                  <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed">
+                    Gunakan panduan visual berikut untuk mengenali fungsi setiap tombol di Bar Atas, Panel Kiri Antrean Desain, Kanvas Roll Tengah, Panel Kanan Roll &amp; Spot White, hingga jendela Ekspor &amp; Arsip Proyek.
+                  </p>
+                </div>
+
+                {diagramUrls.workspace_anatomy && (
+                  <figure className="rounded-lg overflow-hidden border border-[#34373D] bg-[#0F172A]">
+                    <img
+                      src={diagramUrls.workspace_anatomy}
+                      alt="Peta area layar kerja utama dan letak tombol di SofNest Studio"
+                      className="w-full h-auto block"
+                    />
+                    <figcaption className="px-4 py-2 text-[11px] text-slate-400 bg-[#14161A] border-t border-[#2D3036]">
+                      Peta 4 Zona Antarmuka Utama SofNest Studio: (1) Bar Atas, (2) Antrean Kiri, (3) Kanvas Roll Tengah, dan (4) Panel Kanan Roll &amp; Spot White.
+                    </figcaption>
+                  </figure>
+                )}
+
+                <div className="space-y-4">
+                  {MANUAL_WORKSPACE_BUTTON_ZONES.map((zone) => (
+                    <section
+                      key={zone.id}
+                      aria-label={zone.zoneTitle}
+                      className="rounded-lg border border-[#34373D] bg-[#1D1F24] overflow-hidden"
+                    >
+                      <div className="px-4 py-3 bg-[#14161B] border-b border-[#2F333B] flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] font-mono-num font-semibold text-sky-400 block">
+                            {zone.zoneBadge}
+                          </span>
+                          <h4 className="text-sm font-semibold text-slate-100">
+                            {zone.zoneTitle}
+                          </h4>
+                        </div>
+                        <p className="text-[11px] text-slate-400 max-w-md">
+                          {zone.zoneSubtitle}
+                        </p>
+                      </div>
+                      <div className="divide-y divide-[#2A2D35]">
+                        {zone.controls.map((ctrl) => (
+                          <div
+                            key={ctrl.buttonLabel}
+                            className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2 items-start hover:bg-[#23262C]"
+                          >
+                            <div className="sm:col-span-4 flex flex-wrap items-center gap-1.5">
+                              <span className="inline-block px-2 py-0.5 rounded bg-[#14161B] border border-[#3C414B] text-[11px] font-semibold text-slate-100">
+                                {ctrl.buttonLabel}
+                              </span>
+                              {ctrl.shortcut && (
+                                <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-sky-300">
+                                  {ctrl.shortcut}
+                                </span>
+                              )}
+                            </div>
+                            <p className="sm:col-span-8 text-xs text-slate-300 leading-relaxed">
+                              {ctrl.purpose}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              </>
+            ) : activeViewId === 'comparison' ? (
               <>
                 <div className="space-y-2">
                   <span className="inline-block px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/40 text-[10px] font-mono-num font-semibold text-sky-300">
@@ -392,7 +487,7 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
         {/* Footer */}
         <div className="px-5 py-3 bg-[#1A1B1E] border-t border-[#34373D] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-slate-400">
-            Dokumen PDF berisi 10 halaman A4 bergambar, siap cetak atau dibagikan ke tim operator.
+            Dokumen PDF berisi 13 halaman A4 bergambar (termasuk peta tombol), siap cetak atau dibagikan ke tim operator.
           </span>
           <div className="flex items-center gap-2">
             <button

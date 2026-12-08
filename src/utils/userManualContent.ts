@@ -1,4 +1,5 @@
 export type ManualDiagramId =
+  | 'workspace_anatomy'
   | 'workflow_speed'
   | 'nesting_pro'
   | 'spotwhite_anatomy'
@@ -42,6 +43,224 @@ export interface ManualShortcutRow {
   action: string;
   benefit: string;
 }
+
+export interface ManualButtonControlItem {
+  buttonLabel: string;
+  shortcut?: string;
+  purpose: string;
+}
+
+export interface ManualButtonZoneGroup {
+  id: string;
+  zoneBadge: string;
+  zoneTitle: string;
+  zoneSubtitle: string;
+  controls: ManualButtonControlItem[];
+}
+
+export const MANUAL_WORKSPACE_BUTTON_ZONES: ManualButtonZoneGroup[] = [
+  {
+    id: 'top_bar',
+    zoneBadge: 'ZONA 1 · BAR ATAS',
+    zoneTitle: 'Navigasi Workspace & Tombol Utama',
+    zoneSubtitle: 'Selalu tampil di bagian paling atas untuk berpindah mode kerja, kalibrasi, arsip, dan ekspor.',
+    controls: [
+      {
+        buttonLabel: 'Kanvas Nesting',
+        shortcut: 'Alt + 1',
+        purpose: 'Masuk ke layar utama penataan desain ke dalam roll film PET per panel.',
+      },
+      {
+        buttonLabel: 'Inspeksi Spot White',
+        shortcut: 'Alt + 2',
+        purpose: 'Memeriksa peta tinta putih (underbase) dan efek Choke secara detail per desain di atas simulasi kain gelap.',
+      },
+      {
+        buttonLabel: 'Kalkulator & Export',
+        shortcut: 'Alt + 3',
+        purpose: 'Melihat rincian biaya film, panjang terpakai per panel, status kunci panel, dan estimasi memori file ekspor.',
+      },
+      {
+        buttonLabel: 'Warna & ICC',
+        purpose: 'Mengatur profil warna (Netral Bit-Exact sRGB, Rich Black K=100%, atau unggah profil .icc/.icm printer bengkel).',
+      },
+      {
+        buttonLabel: 'Panduan PDF',
+        purpose: 'Membuka buku panduan fitur bergambar, tabel fungsi tombol, perbandingan software, dan unduh versi PDF A4.',
+      },
+      {
+        buttonLabel: 'Shortcut',
+        shortcut: '? / F1',
+        purpose: 'Menampilkan daftar lengkap tombol pintas keyboard untuk operator.',
+      },
+      {
+        buttonLabel: 'Tentang',
+        purpose: 'Informasi versi aplikasi dan fitur Auto-Updater Windows (.exe) yang bisa langsung dihubungkan ke GitHub Releases.',
+      },
+      {
+        buttonLabel: 'Simpan / Proyek',
+        shortcut: 'Ctrl + S',
+        purpose: 'Menyimpan cepat proyek aktif beserta notifikasi status, atau membuka arsip proyek per tanggal (.nestprint). Tekan Ctrl+Shift+S untuk langsung membuka daftar arsip.',
+      },
+      {
+        buttonLabel: 'Export TIFF Siap RIP',
+        shortcut: 'Ctrl + E',
+        purpose: 'Membuka jendela ekspor akhir ke format TIFF CMYK/RGB + Spot White, .PRT langsung mesin, PNG, atau PDF.',
+      },
+    ],
+  },
+  {
+    id: 'left_sidebar',
+    zoneBadge: 'ZONA 2 · PANEL KIRI',
+    zoneTitle: 'Antrean Desain & Tombol Per File',
+    zoneSubtitle: 'Tempat memasukkan file mentah, mengubah ukuran cm, mengatur jumlah copy, hingga memotong area kosong.',
+    controls: [
+      {
+        buttonLabel: 'Buka File .AI / .PSD / .PNG',
+        shortcut: 'Ctrl + O',
+        purpose: 'Klik atau seret file desain (AI, PSD, PDF, SVG, PNG, JPG, atau .nestprint). Untuk file multi-layer/artboard muncul Pemilih Cerdas.',
+      },
+      {
+        buttonLabel: 'Contoh DTF',
+        purpose: 'Memuat 4 desain contoh langsung ke kanvas untuk latihan menyusun atau uji coba ekspor.',
+      },
+      {
+        buttonLabel: 'Chart Pantone',
+        purpose: 'Membuat chart acuan fisik 374 warna Pantone® Solid Coated + kode CMYK/Hex siap cetak ke film & press kaos.',
+      },
+      {
+        buttonLabel: 'DPI Import',
+        purpose: 'Memilih pembacaan resolusi file masuk (Auto 300 DPI, Auto 600 DPI, atau Paksa 600 DPI jika metadata gambar hilang).',
+      },
+      {
+        buttonLabel: 'Roll Baru',
+        purpose: 'Membersihkan kanvas dengan aman (konfirmasi 2 klik) untuk memulai order roll baru.',
+      },
+      {
+        buttonLabel: 'Lebar / Tinggi (cm) & Gembok',
+        purpose: 'Mengatur ukuran fisik desain; ikon Gembok menjaga rasio lebar-tinggi agar gambar tidak gepeng.',
+      },
+      {
+        buttonLabel: 'Express (Ikon Petir)',
+        purpose: 'Memprioritaskan desain ke bagian paling bawah panel terbuka agar tercetak dan keluar dari mesin lebih awal.',
+      },
+      {
+        buttonLabel: 'Trim / Pecah / W1 / PNG',
+        purpose: 'Trim: buang margin transparan kosong; Pecah: pisahkan banyak stiker dalam 1 gambar; W1: cek tinta putih; PNG: unduh ulang aset satuan.',
+      },
+    ],
+  },
+  {
+    id: 'center_canvas',
+    zoneBadge: 'ZONA 3 · KANVAS TENGAH',
+    zoneTitle: 'Toolbar Aksi, Simulasi Kaos & Tab Panel',
+    zoneSubtitle: 'Kontrol langsung di atas area roll film untuk menyusun otomatis, mengecek halo putih, dan mengunci panel.',
+    controls: [
+      {
+        buttonLabel: 'Susun Otomatis',
+        shortcut: 'Ctrl + N',
+        purpose: 'Menghitung ulang posisi seluruh desain terbuka menggunakan algoritma terpilih (ProNest / Contour / Kotak).',
+      },
+      {
+        buttonLabel: 'Isi Sisa Ruang',
+        shortcut: 'Alt + F',
+        purpose: 'Menyelipkan desain kecil dari antrean atau sisa muat ke celah kosong di panel terbuka tanpa merombak yang sudah rapi.',
+      },
+      {
+        buttonLabel: 'Undo / Redo',
+        shortcut: 'Ctrl + Z / Y',
+        purpose: 'Membatalkan atau mengulangi hingga 25 langkah pergeseran, putaran, hapus, atau perubahan panel.',
+      },
+      {
+        buttonLabel: 'Transparan / Kaos Hitam / Putih / Film PET',
+        purpose: 'Mengganti latar kanvas untuk mengecek kontras desain & sisa pinggiran putih sebelum film naik cetak.',
+      },
+      {
+        buttonLabel: 'Overlay Spot_white',
+        shortcut: 'Alt + W',
+        purpose: 'Menyalakan lapisan biru-putih transparan di kanvas untuk melihat area sebaran tinta putih hasil Choke.',
+      },
+      {
+        buttonLabel: 'Kontrol Zoom (- / 100% / + / Paskan)',
+        shortcut: 'Ctrl + 0 / +/-',
+        purpose: 'Memperbesar/memperkecil tampilan roll. Tahan Spasi + geser mouse (Space+Drag) untuk menggeser kanvas.',
+      },
+      {
+        buttonLabel: 'Tab Panel & Ikon Gembok Panel',
+        purpose: 'Berpindah antar Panel 1, Panel 2 dst. Klik ikon Gembok agar panel yang sudah print terkunci dan order baru otomatis masuk panel terbuka.',
+      },
+      {
+        buttonLabel: 'Menu Klik Desain (Putar / Duplikat / Pindah / Hapus)',
+        shortcut: 'R / Ctrl+D / Del',
+        purpose: 'Klik objek pada kanvas untuk memutar 90°, menggandakan, memindahkan ke panel lain, menggeser presisi (panah), atau menghapus.',
+      },
+    ],
+  },
+  {
+    id: 'right_sidebar',
+    zoneBadge: 'ZONA 4 · PANEL KANAN',
+    zoneTitle: 'Pengaturan Roll, Spot White & Biaya Film',
+    zoneSubtitle: 'Mengatur dimensi bahan film PET, metode nesting, ketebalan putih, hingga estimasi modal film.',
+    controls: [
+      {
+        buttonLabel: 'Preset Ukuran & Tombol 1m / 2m',
+        purpose: 'Memilih lebar/panjang roll standar bengkel (57×100 cm, 57×200 cm, 58 cm, 30 cm A3+, atau ukuran custom).',
+      },
+      {
+        buttonLabel: 'Pas Objek',
+        purpose: 'Memotong panjang roll saat ini tepat mengikuti batas paling bawah objek yang tersusun tanpa batas minimal 20 cm.',
+      },
+      {
+        buttonLabel: 'Margin Tepi & Jarak Desain (mm)',
+        purpose: 'Menentukan ruang aman pinggir roll film dan jarak potong gunting antar desain.',
+      },
+      {
+        buttonLabel: 'Metode Nesting & Rotasi Multi-Sudut',
+        purpose: 'True-Shape ProNest (putar 15° + isi lubang), Contour Packing (0°/90°/180°/270° + isi lubang), atau Kotak Presisi cepat.',
+      },
+      {
+        buttonLabel: 'Panjang Otomatis Pas Objek / Perpanjang Meter',
+        purpose: 'Mengatur apakah panel otomatis memendek pas isi objek, atau memanjang terus menjadi 1 panel >1 meter.',
+      },
+      {
+        buttonLabel: 'Hemat Panel (Gabung Panel Sama → Cetak ×)',
+        purpose: 'Meringkas pesanan ratusan file yang sama menjadi 1 Panel Master + keterangan jumlah cetak N× di nama file.',
+      },
+      {
+        buttonLabel: 'Color Bar CMYK-W Otomatis',
+        purpose: 'Menambahkan strip C·M·Y·K·W di bawah susunan (ruang aman tersisih otomatis) agar head print tidak mampet.',
+      },
+      {
+        buttonLabel: 'Target RIP, Contract/Choke & Densitas W1',
+        purpose: 'Memilih nama spot channel RIP (Spot_white / Spot_White / W1 / Spot1), menyusutkan tepi putih (0–8 px), dan mengatur kepekatan putih (60%–100%).',
+      },
+    ],
+  },
+  {
+    id: 'modals_automation',
+    zoneBadge: 'ZONA 5 · EKSPOR & ARSIP',
+    zoneTitle: 'Fitur Produksi Cerdas (Ekspor, Memori & Arsip)',
+    zoneSubtitle: 'Pengaman produksi jangka panjang di dalam jendela Export dan Pengelola Proyek.',
+    controls: [
+      {
+        buttonLabel: 'Pilih Panel Ekspor & Kunci Otomatis',
+        purpose: 'Pilih hanya panel yang siap cetak (misal skip panel sisa yang belum penuh) dan otomatis mengunci panel setelah terexport.',
+      },
+      {
+        buttonLabel: 'Proteksi Memori Panel Panjang (>2–3m)',
+        purpose: 'Menjaga ekspor TIFF/PRT 300 DPI >2–3 meter tetap 100% tajam tanpa crash RAM lewat strip-rendering & tulis bertahap ke disk.',
+      },
+      {
+        buttonLabel: 'Hot Folder FlexiPRINT & Pengali Cetak (1×–100×)',
+        purpose: 'Mengirim hasil langsung ke folder pantauan RIP serta memberi label jumlah pengali copies di nama file.',
+      },
+      {
+        buttonLabel: 'Simpan Ganda Folder Tanggal & Arsip PNG',
+        purpose: 'Menyimpan file .nestprint otomatis ke folder tanggal + arsip aplikasi lengkap dengan thumbnail pratinjau & unduh PNG per item.',
+      },
+    ],
+  },
+];
 
 export const SOFTWARE_COMPARISON_ROWS: SoftwareComparisonRow[] = [
   {

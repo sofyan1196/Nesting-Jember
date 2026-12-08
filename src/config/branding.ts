@@ -7,7 +7,7 @@ export const BRANDING = {
   name: 'SofNest Studio',
   monogram: 'SN',
   tagline: 'DTF AUTO-NESTING & PRE-PRESS',
-  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.3',
+  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.4',
   description:
     'SofNest Studio merupakan aplikasi desktop untuk membantu proses persiapan produksi DTF melalui automatic nesting, pengaturan layout desain, inspeksi Spot White, optimasi penggunaan film PET, dan ekspor file siap RIP.',
   developer: {

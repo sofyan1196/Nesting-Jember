@@ -1,3 +1,4 @@
+import { BRANDING } from '../config/branding';
 import type { ManualDiagramId } from './userManualContent';
 
 export interface DiagramMetadata {
@@ -9,6 +10,13 @@ export interface DiagramMetadata {
 }
 
 export const MANUAL_DIAGRAM_SPECS: Record<ManualDiagramId, DiagramMetadata> = {
+  workspace_anatomy: {
+    id: 'workspace_anatomy',
+    width: 1280,
+    height: 700,
+    title: 'Peta Antarmuka & Letak Tombol Utama SofNest Studio',
+    subtitle: 'Mengenal 4 zona layar kerja utama (Bar Atas, Antrean Kiri, Kanvas Roll Tengah, & Panel Kanan)',
+  },
   workflow_speed: {
     id: 'workflow_speed',
     width: 1280,
@@ -128,6 +136,169 @@ function drawDiagramHeader(ctx: CanvasRenderingContext2D, spec: DiagramMetadata)
   ctx.fillText(spec.subtitle, 68, 70);
 }
 
+function drawWorkspaceAnatomyDiagram(ctx: CanvasRenderingContext2D) {
+  // Outer application window frame
+  drawRoundRect(ctx, 32, 118, 1216, 556, 12, '#0B0F17', '#334155', 2);
+
+  // ZONA 1: TOP BAR
+  drawRoundRect(ctx, 48, 134, 1184, 64, 8, '#1E293B', '#38BDF8', 2);
+  drawRoundRect(ctx, 62, 148, 130, 34, 6, '#0284C7');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('1. BAR ATAS', 84, 159);
+
+  const topButtons = [
+    { label: 'Kanvas · Spot W1 · Export', x: 210, w: 230, bg: '#0F172A', fg: '#38BDF8' },
+    { label: 'Warna & ICC', x: 454, w: 120, bg: '#0F172A', fg: '#E2E8F0' },
+    { label: 'Panduan PDF', x: 586, w: 120, bg: '#0F172A', fg: '#E2E8F0' },
+    { label: 'Shortcut · Tentang', x: 718, w: 155, bg: '#0F172A', fg: '#CBD5E1' },
+    { label: 'Simpan (Ctrl+S)', x: 885, w: 145, bg: '#0F172A', fg: '#34D399' },
+    { label: 'Export TIFF Siap RIP', x: 1042, w: 174, bg: '#0284C7', fg: '#FFFFFF' },
+  ];
+  topButtons.forEach((b) => {
+    drawRoundRect(ctx, b.x, 148, b.w, 34, 5, b.bg, '#475569', 1);
+    ctx.fillStyle = b.fg;
+    ctx.font = '700 12px "Inter", Arial, sans-serif';
+    ctx.fillText(b.label, b.x + 12, 159);
+  });
+
+  // ZONA 2: LEFT SIDEBAR (Antrean Desain)
+  drawRoundRect(ctx, 48, 212, 270, 444, 8, '#181C24', '#F59E0B', 2);
+  drawRoundRect(ctx, 64, 226, 238, 30, 5, '#D97706');
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('2. PANEL KIRI · ANTREAN DESAIN', 76, 235);
+
+  const leftBlocks = [
+    { title: 'Dropzone AI / PSD / PNG (Ctrl+O)', desc: 'Seret file & Pemilih Layer Cerdas', y: 270, h: 66 },
+    { title: 'Contoh DTF  |  Chart Pantone', desc: '4 sampel siap uji & 374 warna CMYK', y: 348, h: 58 },
+    { title: 'DPI Import & Roll Baru', desc: 'Auto 300/600 DPI · Reset kanvas', y: 418, h: 56 },
+    { title: 'Kartu Per Desain:', desc: 'Lebar/Tinggi · Qty · Express (Petir)\nTrim · Pecah · W1 · Unduh PNG', y: 486, h: 106 },
+  ];
+  leftBlocks.forEach((lb) => {
+    drawRoundRect(ctx, 64, lb.y, 238, lb.h, 6, '#10141C', '#334155', 1);
+    ctx.fillStyle = '#FCD34D';
+    ctx.font = '700 12px "Inter", Arial, sans-serif';
+    ctx.fillText(lb.title, 76, lb.y + 12);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 11px "Inter", Arial, sans-serif';
+    lb.desc.split('\n').forEach((line, idx) => {
+      ctx.fillText(line, 76, lb.y + 34 + idx * 18);
+    });
+  });
+
+  drawRoundRect(ctx, 64, 606, 238, 34, 5, '#0F172A', '#334155', 1);
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Mode Desktop Windows (.exe / PWA)', 78, 617);
+
+  // ZONA 3: CENTER WORKSPACE (Toolbar + Canvas + Panel Tabs)
+  drawRoundRect(ctx, 332, 212, 588, 444, 8, '#10141C', '#22C55E', 2);
+  drawRoundRect(ctx, 348, 226, 280, 30, 5, '#16A34A');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('3. TENGAH · TOOLBAR & KANVAS ROLL', 360, 235);
+
+  // Canvas toolbar strip
+  drawRoundRect(ctx, 348, 268, 556, 56, 6, '#181C24', '#334155', 1);
+  ctx.fillStyle = '#86EFAC';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('Susun Otomatis (Ctrl+N)  ·  Isi Sisa Ruang (Alt+F)  ·  Undo / Redo', 362, 279);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '500 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Latar: Transparan / Kaos Hitam / Putih / PET  ·  Overlay Spot_white  ·  Zoom', 362, 301);
+
+  // Panel tabs row
+  drawRoundRect(ctx, 348, 336, 556, 36, 6, '#181C24', '#334155', 1);
+  drawRoundRect(ctx, 358, 343, 130, 22, 4, '#0284C7');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Panel 1 · Terbuka', 370, 349);
+  drawRoundRect(ctx, 498, 343, 140, 22, 4, '#27272A', '#F59E0B', 1);
+  ctx.fillStyle = '#FCD34D';
+  ctx.fillText('Panel 2 · Terkunci', 514, 349);
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '500 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Klik Gembok / Filter Terbuka', 654, 349);
+
+  // Roll visual preview
+  drawRoundRect(ctx, 348, 384, 556, 256, 6, '#090D14', '#334155', 1.5);
+  drawRoundRect(ctx, 376, 404, 150, 140, 6, '#1E293B', '#38BDF8', 1.5);
+  ctx.fillStyle = '#38BDF8';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('Desain A', 424, 466);
+  drawRoundRect(ctx, 542, 404, 160, 90, 6, '#1E293B', '#22C55E', 1.5);
+  ctx.fillStyle = '#4ADE80';
+  ctx.fillText('Desain B (Putar)', 574, 442);
+  drawRoundRect(ctx, 542, 504, 160, 40, 6, '#451A03', '#F59E0B', 1.5);
+  ctx.fillStyle = '#FCD34D';
+  ctx.font = '700 11px "Inter", Arial, sans-serif';
+  ctx.fillText('EXPRESS (Bawah)', 568, 519);
+
+  // Floating edit tip + colorbar
+  drawRoundRect(ctx, 720, 404, 164, 140, 6, '#172554', '#60A5FA', 1);
+  ctx.fillStyle = '#DBEAFE';
+  ctx.font = '700 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Klik Objek:', 734, 418);
+  ctx.font = '500 11px "Inter", Arial, sans-serif';
+  ctx.fillText('• Putar 90° (R)', 734, 442);
+  ctx.fillText('• Duplikat (Ctrl+D)', 734, 462);
+  ctx.fillText('• Pindah Panel', 734, 482);
+  ctx.fillText('• Geser Panah / Del', 734, 502);
+
+  drawRoundRect(ctx, 376, 566, 508, 32, 4, '#1E293B', '#475569', 1);
+  const barColors = ['#00AEEF', '#EC008C', '#FFF200', '#000000', '#FFFFFF'];
+  barColors.forEach((c, idx) => {
+    drawRoundRect(ctx, 388 + idx * 42, 573, 34, 18, 2, c, '#64748B', 1);
+  });
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Color Bar CMYK-W Otomatis di Bawah Susunan', 610, 577);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 11px "Inter", Arial, sans-serif';
+  ctx.fillText('Tahan Spasi + Geser Mouse untuk menggeser kanvas · Ctrl+Scroll untuk Zoom', 376, 614);
+
+  // ZONA 4: RIGHT SIDEBAR (Roll, Spot White, Cost)
+  drawRoundRect(ctx, 934, 212, 298, 444, 8, '#181C24', '#A855F7', 2);
+  drawRoundRect(ctx, 950, 226, 266, 30, 5, '#9333EA');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 12px "Inter", Arial, sans-serif';
+  ctx.fillText('4. PANEL KANAN · ROLL & SPOT W1', 964, 235);
+
+  const rightBlocks = [
+    {
+      title: 'Pengaturan Roll & Nesting',
+      desc: 'Preset 57×100 / 2m · Lebar & Panjang Roll\nTombol "Pas Objek" · Margin & Jarak\nTrue-Shape / Contour / Hemat Panel N×',
+      y: 270,
+      h: 122,
+    },
+    {
+      title: 'Spot White & Contract / Choke',
+      desc: 'Preset RIP (PS / Flexi / Maintop / Acro)\nNama Channel · Slider Choke (0–8 px)\nDensitas Putih (60–100%) · Threshold',
+      y: 404,
+      h: 122,
+    },
+    {
+      title: 'Efisiensi Bahan & Biaya (Rp)',
+      desc: 'Persentase terpakai vs limbah, total meter,\n& Harga Bahan Film per meter.',
+      y: 538,
+      h: 102,
+    },
+  ];
+  rightBlocks.forEach((rb) => {
+    drawRoundRect(ctx, 950, rb.y, 266, rb.h, 6, '#10141C', '#334155', 1);
+    ctx.fillStyle = '#D8B4FE';
+    ctx.font = '700 12px "Inter", Arial, sans-serif';
+    ctx.fillText(rb.title, 964, rb.y + 14);
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 11px "Inter", Arial, sans-serif';
+    rb.desc.split('\n').forEach((line, idx) => {
+      ctx.fillText(line, 964, rb.y + 38 + idx * 20);
+    });
+  });
+}
+
 function drawWorkflowSpeedDiagram(ctx: CanvasRenderingContext2D) {
   // Top Lane: Manual Legacy Workflow
   drawRoundRect(ctx, 32, 124, 1216, 232, 14, '#18181B', '#7F1D1D', 2);
@@ -221,7 +392,7 @@ function drawSoftwareScorecardDiagram(ctx: CanvasRenderingContext2D) {
   // Legend
   drawRoundRect(ctx, 32, 120, 1216, 48, 10, '#1E293B', '#334155', 1);
   const legends = [
-    { label: 'SofNest Studio v1.0.3', color: '#38BDF8' },
+    { label: `SofNest Studio v${BRANDING.version}`, color: '#38BDF8' },
     { label: 'Adobe Illustrator', color: '#F59E0B' },
     { label: 'CorelDRAW', color: '#22C55E' },
     { label: 'Photoshop (Action Manual)', color: '#A855F7' },
@@ -617,6 +788,9 @@ export function renderManualDiagramToCanvas(diagramId: ManualDiagramId): HTMLCan
   drawDiagramHeader(ctx, spec);
 
   switch (diagramId) {
+    case 'workspace_anatomy':
+      drawWorkspaceAnatomyDiagram(ctx);
+      break;
     case 'workflow_speed':
       drawWorkflowSpeedDiagram(ctx);
       break;

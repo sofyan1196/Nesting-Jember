@@ -3,6 +3,7 @@ import { BRANDING } from '../config/branding';
 import {
   MANUAL_CHAPTERS,
   MANUAL_SHORTCUTS,
+  MANUAL_WORKSPACE_BUTTON_ZONES,
   SOFTWARE_COMPARISON_ROWS,
   type ManualDiagramId,
 } from './userManualContent';
@@ -174,17 +175,17 @@ export function buildUserManualPdf(
   doc.setFontSize(7.8);
   doc.setTextColor(51, 65, 85);
   const tocCol1 = [
-    'Hal 2-3 : Matriks Keunggulan vs AI, Corel, PS & RIP',
-    'Bab 1   : Revolusi Alur Kerja Terpadu DTF',
-    'Bab 2   : Pembagian Tugas Desain vs Produksi',
+    'Peta UI : Pengenalan Fitur & Fungsi Semua Tombol (5 Zona)',
+    'Analisis: Keunggulan vs AI, CorelDRAW, Photoshop & RIP',
+    'Bab 1-2 : Revolusi Alur Kerja DTF & Desain vs Produksi',
   ];
   const tocCol2 = [
-    'Bab 3 : Auto-Nesting True-Shape, Hemat Panel & Color Bar',
-    'Bab 4 : Spot White (Spot_white/W1) & Choke Anti-Halo',
+    'Bab 3   : Auto-Nesting True-Shape, Hemat Panel & Color Bar',
+    'Bab 4   : Spot White (Spot_white/W1) & Choke Anti-Halo',
     'Bab 5-6 : Kalibrasi Hitam, Pantone CMYK, Export & Shortcut',
   ];
   tocCol1.forEach((t, i) => doc.text(t, marginX + 4, 262 + i * 5));
-  tocCol2.forEach((t, i) => doc.text(t, marginX + 90, 262 + i * 5));
+  tocCol2.forEach((t, i) => doc.text(t, marginX + 94, 262 + i * 5));
 
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
@@ -244,7 +245,91 @@ export function buildUserManualPdf(
   };
 
   // =========================================================================
-  // PAGE 2-3: DETAILED COMPARISON MATRIX VS AI, CORELDRAW, PHOTOSHOP, RIP
+  // FEATURE & BUTTON REFERENCE SECTION (Peta Antarmuka & Fungsi Semua Tombol)
+  // =========================================================================
+  startNewPage();
+  drawSectionHeading(
+    'FITUR UI',
+    'Pengenalan Fitur, Peta Layar Kerja & Fungsi Semua Tombol',
+    'Panduan cepat mengenali posisi dan fungsi setiap tombol di 5 zona SofNest Studio sebelum mulai produksi.'
+  );
+
+  const anatomyImg = resolveDiagram('workspace_anatomy');
+  if (anatomyImg) {
+    ensureRoom(106);
+    doc.setDrawColor(148, 163, 184);
+    doc.roundedRect(marginX, cursorY, contentW, 99, 2, 2, 'S');
+    doc.addImage(anatomyImg, 'PNG', marginX + 0.5, cursorY + 0.5, contentW - 1, 98);
+    cursorY += 101.5;
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      'Peta 4 Zona Antarmuka Utama: (1) Bar Atas, (2) Panel Kiri Antrean, (3) Kanvas Roll Tengah, dan (4) Panel Kanan Roll & Spot White.',
+      marginX,
+      cursorY
+    );
+    cursorY += 6;
+  }
+
+  for (const zone of MANUAL_WORKSPACE_BUTTON_ZONES) {
+    ensureRoom(24);
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(marginX, cursorY, contentW, 9, 1.5, 1.5, 'F');
+    doc.setTextColor(56, 189, 248);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.text(sanitizePdfText(zone.zoneBadge), marginX + 3, cursorY + 5.8);
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(9);
+    doc.text(sanitizePdfText(zone.zoneTitle), marginX + 44, cursorY + 5.8);
+    cursorY += 10.5;
+
+    zone.controls.forEach((ctrl, cIdx) => {
+      const labelText = ctrl.shortcut
+        ? `${ctrl.buttonLabel} [${ctrl.shortcut}]`
+        : ctrl.buttonLabel;
+      const labelLines = doc.splitTextToSize(sanitizePdfText(labelText), 54);
+      const purposeLines = doc.splitTextToSize(sanitizePdfText(ctrl.purpose), contentW - 62);
+      const rowH = Math.max(labelLines.length, purposeLines.length) * 3.7 + 4.2;
+
+      if (cursorY + rowH > bottomLimitY) {
+        startNewPage();
+        doc.setFillColor(241, 245, 249);
+        doc.rect(marginX, cursorY, contentW, 6.5, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(sanitizePdfText(`${zone.zoneBadge} - ${zone.zoneTitle} (lanjutan)`), marginX + 3, cursorY + 4.5);
+        cursorY += 7.5;
+      }
+
+      doc.setFillColor(
+        cIdx % 2 === 0 ? 255 : 248,
+        cIdx % 2 === 0 ? 255 : 250,
+        cIdx % 2 === 0 ? 255 : 252
+      );
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(marginX, cursorY, contentW, rowH, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(2, 132, 199);
+      doc.text(labelLines, marginX + 2.5, cursorY + 4.3);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(30, 41, 59);
+      doc.text(purposeLines, marginX + 59, cursorY + 4.3);
+
+      cursorY += rowH;
+    });
+
+    cursorY += 4.5;
+  }
+
+  // =========================================================================
+  // DETAILED COMPARISON MATRIX VS AI, CORELDRAW, PHOTOSHOP, RIP
   // =========================================================================
   startNewPage();
   drawSectionHeading(

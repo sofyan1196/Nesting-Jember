@@ -253,6 +253,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const globalImportInputRef = useRef<HTMLInputElement>(null);
   const nudgeBurstActiveRef = useRef<boolean>(false);
+  const toastTimerRef = useRef<number | null>(null);
   const nudgeBurstTimerRef = useRef<number | null>(null);
   const [savedProjects, setSavedProjects] = useState<SavedProjectSummary[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState<boolean>(false);
@@ -307,10 +308,23 @@ export default function App() {
   const hasUserInteractedRef = useRef<boolean>(false);
 
   const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
     setToastMsg(msg);
-    setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToastMsg((prev) => (prev === msg ? null : prev));
-    }, 3800);
+    }, 4200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -2157,10 +2171,6 @@ export default function App() {
       showToast('Tambahkan minimal 1 desain di kanvas sebelum menyimpan proyek.');
       return;
     }
-    if (!activeProjectId) {
-      setIsProjectModalOpen(true);
-      return;
-    }
     if (isQuickSavingRef.current) return;
     isQuickSavingRef.current = true;
     try {
@@ -2169,10 +2179,10 @@ export default function App() {
       await handleSaveProjectToLibrary({
         name: targetName,
         projectDate: targetDate,
-        overwriteId: activeProjectId,
+        overwriteId: activeProjectId || undefined,
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal update proyek.');
+      showToast(err instanceof Error ? err.message : 'Gagal menyimpan proyek.');
     } finally {
       isQuickSavingRef.current = false;
     }
@@ -2201,14 +2211,25 @@ export default function App() {
         isProjectModalOpen ||
         isAboutModalOpen ||
         isColorModalOpen ||
+        isPantoneModalOpen ||
+        isManualModalOpen ||
         activeImportSession !== null;
 
       const modKey = e.ctrlKey || e.metaKey;
       const keyLower = e.key.toLowerCase();
 
-      // Prevent browser native save dialog even when typing inside modal inputs
+      // Prevent browser native save dialog and always allow Ctrl+S quick save
+      // even if focus is still on a sidebar number input or dropdown
       if (modKey && keyLower === 's') {
         e.preventDefault();
+        if (!showSplash && !isExportModalOpen && !isAboutModalOpen && !isColorModalOpen && !isPantoneModalOpen && !isManualModalOpen && !isShortcutsModalOpen && activeImportSession === null) {
+          if (e.shiftKey) {
+            setIsProjectModalOpen(true);
+          } else if (!isProjectModalOpen) {
+            void handleQuickSaveShortcut();
+          }
+        }
+        return;
       }
 
       // Prevent browser native open/bookmark/export dialogs inside studio
@@ -2247,15 +2268,6 @@ export default function App() {
       // File / Project / Export shortcuts
       if (modKey && keyLower === 'o') {
         globalImportInputRef.current?.click();
-        return;
-      }
-
-      if (modKey && keyLower === 's') {
-        if (e.shiftKey) {
-          setIsProjectModalOpen(true);
-        } else {
-          void handleQuickSaveShortcut();
-        }
         return;
       }
 
@@ -2349,6 +2361,8 @@ export default function App() {
     isProjectModalOpen,
     isAboutModalOpen,
     isColorModalOpen,
+    isPantoneModalOpen,
+    isManualModalOpen,
     isShortcutsModalOpen,
     activeImportSession,
     activeTab,
@@ -2982,9 +2996,11 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 bg-[#232529] border border-sky-500/40 text-slate-100 px-4 py-2.5 rounded-md shadow-xl text-xs"
+          data-testid="studio-toast"
+          className="fixed bottom-4 right-4 z-[70] flex items-center gap-2 bg-[#1E242E] border border-sky-500/60 text-slate-100 px-4 py-2.5 rounded-md shadow-2xl text-xs font-medium"
         >
-          {toastMsg}
+          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+          <span>{toastMsg}</span>
         </div>
       )}
     </div>
