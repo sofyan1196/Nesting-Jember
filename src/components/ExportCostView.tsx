@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FolderOutput, Lock, Sliders, Unlock } from 'lucide-react';
+import { Download, FolderOutput, Lock, Sliders, Unlock, X } from 'lucide-react';
 import type {
   DesignAsset,
   ExportSettings,
@@ -50,6 +50,8 @@ interface ExportCostViewProps {
   onClearHotFolder: () => void;
   onToggleLockSheet: (sheetIndex: number) => void;
   onTriggerExport: (target: ExportModalTarget) => void;
+  onCloseSheet?: (sheetIndex: number) => void;
+  onCloseLockedSheets?: () => void;
   onOpenColorCalibration: () => void;
 }
 
@@ -72,6 +74,8 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   onClearHotFolder,
   onToggleLockSheet,
   onTriggerExport,
+  onCloseSheet,
+  onCloseLockedSheets,
   onOpenColorCalibration,
 }) => {
   const [inkAndPowderCostPerMeter, setInkAndPowderCostPerMeter] = useState<number>(25000);
@@ -286,9 +290,21 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               <h3 className="font-display text-xs font-semibold text-slate-200">
                 Daftar Panel Cetak (Gang Sheets)
               </h3>
-              {metrics.sheetCount > 1 && (
+              {(metrics.sheetCount > 1 || lockedSheetIndices.length > 0) && (
                 <div className="flex flex-wrap items-center gap-2">
-                  {fullUnlockedCount > 0 && partialUnlockedCount > 0 && (
+                  {lockedSheetIndices.length > 0 && onCloseLockedSheets && (
+                    <button
+                      type="button"
+                      data-testid="export-view-close-locked-btn"
+                      onClick={onCloseLockedSheets}
+                      title={`Tutup ${lockedSheetIndices.length} panel terkunci (Sudah Print) sekaligus & geser panel sisa ke Panel 1 / DTF1`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 whitespace-nowrap"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Tutup Panel Terkunci ({lockedSheetIndices.length})</span>
+                    </button>
+                  )}
+                  {metrics.sheetCount > 1 && fullUnlockedCount > 0 && partialUnlockedCount > 0 && (
                     <button
                       type="button"
                       disabled={placedItems.length === 0}
@@ -299,15 +315,17 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                       <span>Export Panel Penuh ({fullUnlockedCount})</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    disabled={placedItems.length === 0}
-                    onClick={() => onTriggerExport('all')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>Export Semua Panel ({metrics.sheetCount})</span>
-                  </button>
+                  {metrics.sheetCount > 1 && (
+                    <button
+                      type="button"
+                      disabled={placedItems.length === 0}
+                      onClick={() => onTriggerExport('all')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Export Semua Panel ({metrics.sheetCount})</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -315,12 +333,12 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
               <table className="w-full text-xs text-left">
                 <thead className="bg-[#1D1F23] text-slate-400 border-b border-[#34373D]">
                   <tr>
-                    <th className="py-2.5 px-2.5 font-medium">Panel</th>
-                    <th className="py-2.5 px-2.5 font-medium">Status</th>
-                    <th className="py-2.5 px-2.5 font-medium text-right">Jumlah</th>
-                    <th className="py-2.5 px-2.5 font-medium text-right">Terpakai</th>
-                    <th className="py-2.5 px-2.5 font-medium text-right">Efisiensi</th>
-                    <th className="py-2.5 px-2.5 font-medium text-right">Aksi</th>
+                    <th className="py-2.5 px-2 font-medium">Panel</th>
+                    <th className="py-2.5 px-2 font-medium">Status</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Jumlah</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Terpakai</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Efis.</th>
+                    <th className="py-2.5 px-2 font-medium text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#34373D]">
@@ -328,20 +346,20 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                     const isLocked = lockedSheetIndices.includes(row.sheetIndex);
                     return (
                       <tr key={row.sheetIndex} className="hover:bg-[#2A2D32]">
-                        <td className="py-2.5 px-2.5 font-medium text-slate-200 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
+                        <td className="py-2.5 px-2 font-medium text-slate-200 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
                             <span>Panel {row.sheetIndex + 1}</span>
                             {row.repeatCount > 1 && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-mono-num text-[10px]">
-                                Cetak {row.repeatCount}×
+                                ×{row.repeatCount}
                               </span>
                             )}
                           </div>
                           <span className="block text-[10px] text-slate-400 font-normal font-mono-num">
-                            {row.panelWidthCm} × {row.panelHeightCm} cm
+                            {row.panelWidthCm}×{row.panelHeightCm} cm
                           </span>
                         </td>
-                        <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        <td className="py-2.5 px-2 whitespace-nowrap">
                           {isLocked ? (
                             <span className="inline-block text-amber-300 font-medium leading-tight">
                               Terkunci
@@ -360,21 +378,35 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                             <span className="text-slate-400">Terbuka</span>
                           )}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">
-                          {row.repeatCount > 1
-                            ? `${row.itemCount * row.repeatCount} pcs (${row.itemCount}×${row.repeatCount})`
-                            : `${row.itemCount} pcs`}
+                        <td className="py-2.5 px-2 text-right font-mono-num text-slate-300 whitespace-nowrap">
+                          {row.repeatCount > 1 ? (
+                            <div className="leading-tight">
+                              <span>{row.itemCount * row.repeatCount} pcs</span>
+                              <span className="block text-[10px] text-slate-400">
+                                {row.itemCount}×{row.repeatCount}
+                              </span>
+                            </div>
+                          ) : (
+                            `${row.itemCount} pcs`
+                          )}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-300 whitespace-nowrap">
-                          {row.repeatCount > 1
-                            ? `${Number((row.usedLengthCm * row.repeatCount).toFixed(1))} cm (${row.usedLengthCm}×${row.repeatCount})`
-                            : `${row.usedLengthCm} cm`}
+                        <td className="py-2.5 px-2 text-right font-mono-num text-slate-300 whitespace-nowrap">
+                          {row.repeatCount > 1 ? (
+                            <div className="leading-tight">
+                              <span>{Number((row.usedLengthCm * row.repeatCount).toFixed(1))} cm</span>
+                              <span className="block text-[10px] text-slate-400">
+                                {row.usedLengthCm}×{row.repeatCount}
+                              </span>
+                            </div>
+                          ) : (
+                            `${row.usedLengthCm} cm`
+                          )}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono-num text-emerald-400 whitespace-nowrap">
+                        <td className="py-2.5 px-2 text-right font-mono-num text-emerald-400 whitespace-nowrap">
                           {row.efficiencyPercent}%
                         </td>
-                        <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                        <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
                             <button
                               type="button"
                               onClick={() => onToggleLockSheet(row.sheetIndex)}
@@ -396,11 +428,23 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
                               disabled={row.itemCount === 0}
                               aria-label={`Export Panel ${row.sheetIndex + 1}`}
                               onClick={() => onTriggerExport(row.sheetIndex)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#3B404A] text-slate-100 hover:bg-sky-600 hover:border-sky-500 disabled:opacity-40 whitespace-nowrap"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-[#2B2F37] border border-[#3B404A] text-slate-100 hover:bg-sky-600 hover:border-sky-500 disabled:opacity-40 whitespace-nowrap"
                             >
                               <Download className="w-3 h-3" />
                               <span>Export</span>
                             </button>
+                            {onCloseSheet && (
+                              <button
+                                type="button"
+                                aria-label={`Tutup Panel ${row.sheetIndex + 1}`}
+                                title={`Tutup Panel ${row.sheetIndex + 1} (selesai cetak) — panel berikutnya otomatis bergeser ke Panel 1 / DTF1`}
+                                onClick={() => onCloseSheet(row.sheetIndex)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-[#24272D] border border-[#3A3E46] text-slate-300 hover:bg-red-500/20 hover:border-red-500/50 hover:text-red-200 transition-colors whitespace-nowrap"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>Tutup</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

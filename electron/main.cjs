@@ -110,10 +110,24 @@ function isExistingDirectory(dirPath) {
   }
 }
 
-function resolveSafeTargetPath(dirPath, filename) {
+function resolveSafeTargetPath(dirPath, filename, subDir) {
   const resolvedDir = path.resolve(String(dirPath || ''));
   if (!authorizedDirs.has(resolvedDir) || !isExistingDirectory(resolvedDir)) {
     throw new Error('Folder tujuan belum dipilih atau tidak lagi tersedia.');
+  }
+
+  let targetDir = resolvedDir;
+  if (typeof subDir === 'string' && subDir.trim()) {
+    const safeSub = subDir
+      .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+      .trim();
+    if (safeSub && safeSub !== '.' && safeSub !== '..') {
+      const candidateSub = path.resolve(resolvedDir, safeSub);
+      if (path.dirname(candidateSub) !== resolvedDir) {
+        throw new Error('Nama subfolder tanggal tidak valid.');
+      }
+      targetDir = candidateSub;
+    }
   }
 
   const baseName = path
@@ -125,12 +139,12 @@ function resolveSafeTargetPath(dirPath, filename) {
     throw new Error('Nama file output tidak valid.');
   }
 
-  const targetPath = path.resolve(resolvedDir, baseName);
-  if (path.dirname(targetPath) !== resolvedDir) {
+  const targetPath = path.resolve(targetDir, baseName);
+  if (path.dirname(targetPath) !== targetDir) {
     throw new Error('Jalur penulisan file di luar folder yang dipilih.');
   }
 
-  return targetPath;
+  return { targetDir, targetPath };
 }
 
 function createWindow() {
@@ -306,8 +320,9 @@ ipcMain.handle('nestprint:validate-directory', async (_event, dirPath) => {
 });
 
 ipcMain.handle('nestprint:write-file', async (_event, payload) => {
-  const { dirPath, filename, bytes } = payload || {};
-  const targetPath = resolveSafeTargetPath(dirPath, filename);
+  const { dirPath, filename, bytes, subDir } = payload || {};
+  const { targetDir, targetPath } = resolveSafeTargetPath(dirPath, filename, subDir);
+  await fs.promises.mkdir(targetDir, { recursive: true });
   const buffer = Buffer.isBuffer(bytes)
     ? bytes
     : Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes);
@@ -316,8 +331,9 @@ ipcMain.handle('nestprint:write-file', async (_event, payload) => {
 });
 
 ipcMain.handle('nestprint:open-write-stream', async (_event, payload) => {
-  const { dirPath, filename } = payload || {};
-  const targetPath = resolveSafeTargetPath(dirPath, filename);
+  const { dirPath, filename, subDir } = payload || {};
+  const { targetDir, targetPath } = resolveSafeTargetPath(dirPath, filename, subDir);
+  await fs.promises.mkdir(targetDir, { recursive: true });
   const streamId = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random()}`;
   const stream = fs.createWriteStream(targetPath);
   await new Promise((resolve, reject) => {

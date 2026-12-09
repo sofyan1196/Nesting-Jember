@@ -75,6 +75,21 @@ export function buildExportFilename(params: {
   }
 }
 
+export function getLocalExportDateFolder(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function resolveHotFolderExportSubdir(
+  organizeByDateFolder?: boolean,
+  date: Date = new Date()
+): string | undefined {
+  if (organizeByDateFolder === false) return undefined;
+  return getLocalExportDateFolder(date);
+}
+
 function drawPlacedItemToContext(
   ctx: CanvasRenderingContext2D,
   item: PlacedItem,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DesignAsset, PlacedItem, RollConfig } from '../types/dtf';
-import { compareAssetPriority, runAutoNesting } from './nestingEngine';
+import { compareAssetPriority, runAutoNesting, smartFillRemainingSpace } from './nestingEngine';
 
 const TEST_ROLL: RollConfig = {
   presetName: '57x100',
@@ -184,8 +184,8 @@ test('runAutoNesting places first Express item below second Express item so earl
   assert.ok(p1.yCm > p2.yCm, 'First Express priority must sit lower (higher yCm) than second Express');
 });
 
-test('compactRepeatMode places Express item on Panel 1 ahead of a non-Express bulk repeat master', () => {
-  // 40 pieces of 25x25 cm regular repeat master + 1 piece of 15x15 cm Express urgent order
+test('compactRepeatMode consolidates Express item onto Panel 1 bottom exit edge ahead of regular repeat master', () => {
+  // 40 pieces of 25x25 cm regular repeat master (6/panel -> 6x + 4 rem) + 1 piece of 15x15 cm Express urgent order
   const bulkRepeat = makeAsset('bulk_logo', 25, 25, 40);
   const urgentExpress = makeAsset('urgent_logo', 15, 15, 1, {
     isPriority: true,
@@ -207,12 +207,101 @@ test('compactRepeatMode places Express item on Panel 1 ahead of a non-Express bu
   assert.equal(
     expressItem.sheetIndex,
     0,
-    'Express item must be placed on Panel 1 ahead of non-Express repeat master panel'
+    'Panel containing Express item must automatically reorder to Panel 1 (sheetIndex 0)'
   );
-  assert.equal(expressItem.yCm, TEST_ROLL.marginCm);
   assert.equal(
     result.panelRepeatCounts[expressItem.sheetIndex] ?? 1,
     1,
-    'Express panel must print 1x without being duplicated by the bulk repeat count'
+    'Panel 1 with Express item must print 1x without overprinting urgent_logo'
+  );
+  const bulkOnPanel0 = result.placedItems.filter(
+    (it) => it.sheetIndex === 0 && it.assetId === 'bulk_logo'
+  );
+  assert.equal(bulkOnPanel0.length, 4, 'Panel 1 efficiently shares space with the 4 bulk remainder items');
+  const panel0MaxBottom = Math.max(
+    ...result.placedItems.filter((it) => it.sheetIndex === 0).map((it) => it.yCm + it.heightCm)
+  );
+  assert.ok(
+    expressItem.yCm + expressItem.heightCm >= panel0MaxBottom - 0.01,
+    'Express item must sit flush on the bottom exit edge of Panel 1 so it feeds out first'
+  );
+  assert.equal(
+    result.panelRepeatCounts[1],
+    6,
+    'Pure 6x bulk repeat shifts cleanly to Panel 2'
   );
 });
+
+test('Express small items peel 1m from Regular A3 repeat, claim Panel 1 holes ahead of Regular small items, and save meters', () => {
+  const regA3 = makeAsset('reg_a3', 28, 34, 9); // 3/meter -> 3 meters base
+  const expLogo = makeAsset('exp_logo', 9.5, 9.5, 6, {
+    isPriority: true,
+    priorityOrder: 1,
+  });
+  // Too many small regular items to share all holes cleanly in 1 sheet: Express must take Panel 1 holes first
+  const regTag = makeAsset('reg_tag', 8, 8, 12);
+
+  const result = runAutoNesting(
+    [regA3, expLogo, regTag],
+    { ...TEST_ROLL, compactRepeatMode: true },
+    [],
+    [],
+    false,
+    {}
+  );
+
+  assert.equal(result.unplacedCount, 0);
+  const sheets = Array.from(new Set(result.placedItems.map((it) => it.sheetIndex))).sort(
+    (a, b) => a - b
+  );
+  let totalMeters = 0;
+  for (const s of sheets) {
+    totalMeters += result.panelRepeatCounts[s] ?? 1;
+  }
+  assert.equal(totalMeters, 3, 'Entire job must consolidate into 3 meters total with zero extra roll waste');
+
+  const panel0Items = result.placedItems.filter((it) => it.sheetIndex === 0);
+  const expOnPanel0 = panel0Items.filter((it) => it.assetId === 'exp_logo');
+  const expRep0 = result.panelRepeatCounts[0] ?? 1;
+  assert.equal(
+    expOnPanel0.length * expRep0,
+    6,
+    'All 6 Express logos must sit on Panel 1 ahead of non-Express repeat panels'
+  );
+  const panel0RegBottom = Math.max(
+    ...panel0Items.filter((it) => it.assetId === 'reg_a3').map((it) => it.yCm + it.heightCm)
+  );
+  assert.ok(
+    expOnPanel0.some((it) => it.yCm >= panel0RegBottom - 0.01) ||
+      Math.max(...expOnPanel0.map((it) => it.yCm + it.heightCm)) >= panel0RegBottom - 0.01,
+    'Express logos must orient toward bottom exit edge of Panel 1'
+  );
+});
+
+test('smartFillRemainingSpace prefers Express design first when no asset is manually selected', () => {
+  const regSmall = makeAsset('reg_tiny', 4, 4, 1);
+  const expSmall = makeAsset('exp_badge', 7, 7, 1, {
+    isPriority: true,
+    priorityOrder: 1,
+  });
+  const large = makeAsset('big', 40, 60, 1);
+  const existing = [makeItem(0, 1, 1, 40, 60, 'big', 'b0')];
+
+  const filled = smartFillRemainingSpace(
+    existing,
+    [regSmall, expSmall, large],
+    TEST_ROLL,
+    0,
+    100,
+    null,
+    false
+  );
+
+  const added = filled.slice(existing.length);
+  assert.ok(added.length > 0, 'Smart fill should add items into free pockets');
+  assert.ok(
+    added.every((it) => it.assetId === 'exp_badge'),
+    'Smart fill default candidate must prioritize Express item ahead of smaller regular item'
+  );
+});
+

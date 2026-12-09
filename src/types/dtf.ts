@@ -175,6 +175,7 @@ export interface ExportSettings {
   includeCutMarks: boolean;
   includeColorBar: boolean;
   autoLockOnExport: boolean;
+  organizeByDateFolder?: boolean;
   filePrefix: string;
   repeatCount: number;
   colorCalibration?: ColorCalibrationConfig;

@@ -21,7 +21,12 @@ import type {
   SpotChannelPolarity,
   SpotWhiteConfig,
 } from '../types/dtf';
-import { buildExportFilename, exportSheetPrintFile } from '../utils/exportPipeline';
+import {
+  buildExportFilename,
+  exportSheetPrintFile,
+  getLocalExportDateFolder,
+  resolveHotFolderExportSubdir,
+} from '../utils/exportPipeline';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
@@ -286,6 +291,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       format: exportSettings.format,
     })
   );
+  const todayDateFolderLabel = getLocalExportDateFolder();
+  const hotFolderDateSubdir = resolveHotFolderExportSubdir(
+    exportSettings.organizeByDateFolder
+  );
 
   const handleStartExport = async () => {
     setIsExporting(true);
@@ -337,7 +346,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         let diskSink: ExportDiskStreamSink | null = null;
         if (isStreamableFormat && hotFolderAuthorized && hotFolderHandle) {
-          diskSink = await openHotFolderDiskStreamSink(hotFolderHandle, expectedFilename);
+          diskSink = await openHotFolderDiskStreamSink(
+            hotFolderHandle,
+            expectedFilename,
+            hotFolderDateSubdir
+          );
         } else if (
           shouldPreferDiskStream &&
           !hotFolderAuthorized &&
@@ -393,7 +406,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         if (!diskSink && result.blob) {
           if (hotFolderAuthorized && hotFolderHandle) {
             try {
-              await writeBlobToHotFolder(hotFolderHandle, result.filename, result.blob);
+              await writeBlobToHotFolder(
+                hotFolderHandle,
+                result.filename,
+                result.blob,
+                hotFolderDateSubdir
+              );
               sentToHotFolder = true;
             } catch {
               triggerDownload(result.blob, result.filename);
@@ -434,10 +452,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         : '';
       const allHotFolder = completed.every((f) => f.sentToHotFolder);
       if (allHotFolder && hotFolderHandle) {
+        const destLabel = hotFolderDateSubdir
+          ? `${hotFolderHandle.name}/${hotFolderDateSubdir}`
+          : hotFolderHandle.name;
         onExportSuccess(
           completed.length === 1
-            ? `File "${completed[0].name}" langsung dikirim ke Hot Folder "${hotFolderHandle.name}".${lockSuffix}`
-            : `${completed.length} panel langsung dikirim ke Hot Folder "${hotFolderHandle.name}".${lockSuffix}`
+            ? `File "${completed[0].name}" langsung dikirim ke Hot Folder "${destLabel}".${lockSuffix}`
+            : `${completed.length} panel langsung dikirim ke Hot Folder "${destLabel}".${lockSuffix}`
         );
       } else if (completed.length === 1) {
         onExportSuccess(
@@ -876,6 +897,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </p>
                 )}
 
+                <label className="flex items-start justify-between gap-3 text-[11px] text-slate-300 cursor-pointer pt-1 border-t border-[#2A2D33]">
+                  <div className="min-w-0">
+                    <span className="block font-medium text-slate-200">
+                      Buat subfolder tanggal hari ini ({todayDateFolderLabel})
+                    </span>
+                    <span className="block text-[10px] text-slate-400 truncate">
+                      {exportSettings.organizeByDateFolder !== false
+                        ? `Simpan ke ${hotFolderHandle ? hotFolderHandle.name : 'HotFolder'}/${todayDateFolderLabel}/${previewFilenames[0] || 'DTF1.tiff'} agar arsip kemarin aman.`
+                        : `Simpan langsung ke akar ${hotFolderHandle ? hotFolderHandle.name : 'HotFolder'}/${previewFilenames[0] || 'DTF1.tiff'}.`}
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="export-date-folder-toggle"
+                    disabled={isExporting}
+                    checked={exportSettings.organizeByDateFolder !== false}
+                    onChange={(e) =>
+                      onUpdateExportSettings({ organizeByDateFolder: e.target.checked })
+                    }
+                    className="accent-sky-500 w-3.5 h-3.5 mt-0.5 shrink-0"
+                  />
+                </label>
+
                 <button
                   type="button"
                   onClick={() => setShowTitanGuide((v) => !v)}
@@ -1175,7 +1219,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                     <span className="truncate">
                       <strong>{df.name}</strong> ({df.sizeMb} MB){' '}
-                      {df.sentToHotFolder ? '→ Hot Folder' : ''}
+                      {df.sentToHotFolder
+                        ? hotFolderDateSubdir
+                          ? `→ Hot Folder/${hotFolderDateSubdir}`
+                          : '→ Hot Folder'
+                        : ''}
                     </span>
                   </div>
                   <span

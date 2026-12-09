@@ -45,11 +45,13 @@ interface NestPrintDesktopBridge {
   writeHotFolderFile: (
     dirPath: string,
     filename: string,
-    bytes: Uint8Array
+    bytes: Uint8Array,
+    subDir?: string
   ) => Promise<{ ok: boolean; filePath: string }>;
   openHotFolderWriteStream?: (
     dirPath: string,
-    filename: string
+    filename: string,
+    subDir?: string
   ) => Promise<{ streamId: string; filePath: string }>;
   openSaveExportStream?: (defaultFilename: string) => Promise<{
     canceled: boolean;
@@ -444,11 +446,22 @@ export async function ensureHotFolderPermission(
   }
 }
 
+export function sanitizeHotFolderSubdir(subDir?: string): string | undefined {
+  if (typeof subDir !== 'string' || !subDir.trim()) return undefined;
+  const cleaned = subDir
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return undefined;
+  return cleaned;
+}
+
 export async function writeBlobToHotFolder(
   handle: HotFolderDirectoryHandle,
   filename: string,
-  blob: Blob
+  blob: Blob,
+  subDir?: string
 ): Promise<void> {
+  const safeSubdir = sanitizeHotFolderSubdir(subDir);
   const desktop = getDesktopBridge();
   if (desktop && handle.desktopPath) {
     // Use 8 MB chunked streaming over IPC when available so giant >1 GB TIFF/PRT files
@@ -462,7 +475,8 @@ export async function writeBlobToHotFolder(
       const CHUNK_SIZE = 8 * 1024 * 1024;
       const { streamId } = await desktop.openHotFolderWriteStream(
         handle.desktopPath,
-        filename
+        filename,
+        safeSubdir
       );
       try {
         for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
@@ -479,11 +493,15 @@ export async function writeBlobToHotFolder(
     }
 
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    await desktop.writeHotFolderFile(handle.desktopPath, filename, bytes);
+    await desktop.writeHotFolderFile(handle.desktopPath, filename, bytes, safeSubdir);
     return;
   }
 
-  const fileHandle = await handle.getFileHandle(filename, { create: true });
+  const targetDirHandle =
+    safeSubdir && typeof handle.getDirectoryHandle === 'function'
+      ? await handle.getDirectoryHandle(safeSubdir, { create: true })
+      : handle;
+  const fileHandle = await targetDirHandle.getFileHandle(filename, { create: true });
   const writable = await fileHandle.createWritable();
   await writable.write(blob);
   await writable.close();
@@ -527,8 +545,11 @@ function wrapElectronStreamSink(
 
 export async function openHotFolderDiskStreamSink(
   handle: HotFolderDirectoryHandle,
-  filename: string
+  filename: string,
+  subDir?: string
 ): Promise<ExportDiskStreamSink | null> {
+  const safeSubdir = sanitizeHotFolderSubdir(subDir);
+  const targetLabel = safeSubdir ? `${handle.name}/${safeSubdir}` : handle.name;
   const desktop = getDesktopBridge();
   if (desktop && handle.desktopPath) {
     if (
@@ -536,17 +557,25 @@ export async function openHotFolderDiskStreamSink(
       typeof desktop.writeHotFolderStreamChunk === 'function' &&
       typeof desktop.closeHotFolderWriteStream === 'function'
     ) {
-      const { streamId } = await desktop.openHotFolderWriteStream(handle.desktopPath, filename);
-      return wrapElectronStreamSink(desktop, streamId, handle.name);
+      const { streamId } = await desktop.openHotFolderWriteStream(
+        handle.desktopPath,
+        filename,
+        safeSubdir
+      );
+      return wrapElectronStreamSink(desktop, streamId, targetLabel);
     }
     return null;
   }
 
   try {
-    const fileHandle = await handle.getFileHandle(filename, { create: true });
+    const targetDirHandle =
+      safeSubdir && typeof handle.getDirectoryHandle === 'function'
+        ? await handle.getDirectoryHandle(safeSubdir, { create: true })
+        : handle;
+    const fileHandle = await targetDirHandle.getFileHandle(filename, { create: true });
     const writable = await fileHandle.createWritable();
     return {
-      targetName: handle.name,
+      targetName: targetLabel,
       writeChunk: async (chunk: Uint8Array) => {
         await writable.write(new Blob([chunk as unknown as BlobPart]));
       },

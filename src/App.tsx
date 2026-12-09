@@ -62,6 +62,11 @@ import {
   findBestUnlockedSheetIndex,
   resolveActiveSheetIndexAfterLock,
 } from './utils/panelFocus';
+import {
+  closeLockedPanelsAndReindex,
+  closePanelAndReindex,
+  rolloverProjectContextToToday,
+} from './utils/panelClose';
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
 import {
   clearSavedHotFolderHandle,
@@ -163,6 +168,7 @@ const DEFAULT_EXPORT: ExportSettings = {
   includeCutMarks: false,
   includeColorBar: true,
   autoLockOnExport: true,
+  organizeByDateFolder: true,
   filePrefix: 'DTF',
   repeatCount: 1,
   colorCalibration: DEFAULT_COLOR_CALIBRATION,
@@ -185,6 +191,7 @@ function loadSavedPrefs(): {
     const mergedExport: ExportSettings = {
       ...DEFAULT_EXPORT,
       ...(parsed.exportSettings || {}),
+      organizeByDateFolder: parsed.exportSettings?.organizeByDateFolder ?? true,
       colorCalibration: {
         ...DEFAULT_COLOR_CALIBRATION,
         ...(parsed.exportSettings?.colorCalibration || {}),
@@ -1572,6 +1579,194 @@ export default function App() {
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
 
+  const handleCloseSheet = useCallback(
+    (targetSheetIndex: number) => {
+      if (assets.length === 0 && placedItems.length === 0 && lockedSheetIndices.length === 0) {
+        return;
+      }
+      pushHistory();
+      const res = closePanelAndReindex({
+        targetSheetIndex,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        panelRepeatCounts,
+        panelDimensionsCm,
+        activeSheetIndex,
+        selectedItemId,
+        selectedAssetId,
+      });
+
+      setAssets(res.assets);
+      setPlacedItems(res.placedItems);
+      setLockedSheetIndices(res.lockedSheetIndices);
+      setPanelRepeatCounts(res.panelRepeatCounts);
+      setPanelDimensionsCm(res.panelDimensionsCm);
+      setActiveSheetIndex(res.activeSheetIndex);
+      setSelectedItemId(res.selectedItemId);
+      setSelectedAssetId(res.selectedAssetId);
+
+      const todayKey = getTodayDateKey();
+      const rolled = rolloverProjectContextToToday({
+        projectId: activeProjectId,
+        projectName: activeProjectName,
+        projectDate: activeProjectDate,
+        todayDateKey: todayKey,
+        hasRemainingAssets: res.assets.length > 0,
+      });
+      if (rolled.rolledOverFromDate) {
+        setActiveProjectId(rolled.projectId);
+        setActiveProjectName(rolled.projectName);
+        setActiveProjectDate(rolled.projectDate);
+      }
+
+      if (res.assets.length === 0) {
+        setUnplacedCount(0);
+        setEffectiveSheetLengthCm(roll.lengthCm);
+        showToast(
+          `Panel ${targetSheetIndex + 1} ditutup. Roll kosong siap cetak berikutnya di Panel 1 (${exportSettings.filePrefix || 'DTF'}1).`
+        );
+        return;
+      }
+
+      if (res.placedItems.length === 0) {
+        setEffectiveSheetLengthCm(roll.lengthCm);
+      } else if (roll.fitToObjects) {
+        setEffectiveSheetLengthCm(
+          getPanelHeightCm(
+            res.placedItems,
+            res.activeSheetIndex,
+            roll,
+            roll.lengthCm,
+            exportSettings.includeColorBar,
+            res.panelDimensionsCm,
+            res.lockedSheetIndices
+          )
+        );
+      }
+
+      const prefix = (exportSettings.filePrefix || 'DTF').trim() || 'DTF';
+      const rolloverSuffix = rolled.rolledOverFromDate
+        ? ` Tanggal proyek diperbarui ke ${todayKey}.`
+        : '';
+      if (targetSheetIndex === 0) {
+        showToast(
+          `Panel 1 ditutup (${res.removedPieceCount} pcs selesai). Panel berikutnya bergeser menjadi Panel 1 (siap export ${prefix}1).${rolloverSuffix}`
+        );
+      } else {
+        showToast(
+          `Panel ${targetSheetIndex + 1} ditutup (${res.removedPieceCount} pcs selesai) & antrean panel dirapikan.${rolloverSuffix}`
+        );
+      }
+    },
+    [
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      activeSheetIndex,
+      selectedItemId,
+      selectedAssetId,
+      activeProjectId,
+      activeProjectName,
+      activeProjectDate,
+      roll,
+      exportSettings.includeColorBar,
+      exportSettings.filePrefix,
+      pushHistory,
+      showToast,
+    ]
+  );
+
+  const handleCloseLockedSheets = useCallback(() => {
+    if (lockedSheetIndices.length === 0) return;
+    pushHistory();
+    const res = closeLockedPanelsAndReindex({
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      activeSheetIndex,
+      selectedItemId,
+      selectedAssetId,
+    });
+
+    setAssets(res.assets);
+    setPlacedItems(res.placedItems);
+    setLockedSheetIndices(res.lockedSheetIndices);
+    setPanelRepeatCounts(res.panelRepeatCounts);
+    setPanelDimensionsCm(res.panelDimensionsCm);
+    setActiveSheetIndex(res.activeSheetIndex);
+    setSelectedItemId(res.selectedItemId);
+    setSelectedAssetId(res.selectedAssetId);
+
+    const todayKey = getTodayDateKey();
+    const rolled = rolloverProjectContextToToday({
+      projectId: activeProjectId,
+      projectName: activeProjectName,
+      projectDate: activeProjectDate,
+      todayDateKey: todayKey,
+      hasRemainingAssets: res.assets.length > 0,
+    });
+    if (rolled.rolledOverFromDate) {
+      setActiveProjectId(rolled.projectId);
+      setActiveProjectName(rolled.projectName);
+      setActiveProjectDate(rolled.projectDate);
+    }
+
+    const prefix = (exportSettings.filePrefix || 'DTF').trim() || 'DTF';
+    if (res.assets.length === 0) {
+      setUnplacedCount(0);
+      setEffectiveSheetLengthCm(roll.lengthCm);
+      showToast(
+        `${res.closedPanelCount} panel terkunci ditutup (${res.removedPieceCount} pcs selesai). Roll kosong siap cetak baru di Panel 1 (${prefix}1).`
+      );
+      return;
+    }
+
+    if (res.placedItems.length === 0) {
+      setEffectiveSheetLengthCm(roll.lengthCm);
+    } else if (roll.fitToObjects) {
+      setEffectiveSheetLengthCm(
+        getPanelHeightCm(
+          res.placedItems,
+          res.activeSheetIndex,
+          roll,
+          roll.lengthCm,
+          exportSettings.includeColorBar,
+          res.panelDimensionsCm,
+          res.lockedSheetIndices
+        )
+      );
+    }
+
+    const rolloverSuffix = rolled.rolledOverFromDate
+      ? ` Tanggal proyek diperbarui ke ${todayKey}.`
+      : '';
+    showToast(
+      `${res.closedPanelCount} panel terkunci ditutup (${res.removedPieceCount} pcs selesai). Panel sisa menjadi Panel 1 (siap export ${prefix}1).${rolloverSuffix}`
+    );
+  }, [
+    lockedSheetIndices,
+    assets,
+    placedItems,
+    panelRepeatCounts,
+    panelDimensionsCm,
+    activeSheetIndex,
+    selectedItemId,
+    selectedAssetId,
+    activeProjectId,
+    activeProjectName,
+    activeProjectDate,
+    roll,
+    exportSettings.includeColorBar,
+    exportSettings.filePrefix,
+    pushHistory,
+    showToast,
+  ]);
+
   const syncFittedSheetLength = useCallback(
     (
       nextItems: PlacedItem[],
@@ -2818,6 +3013,8 @@ export default function App() {
                 setActiveTab('spot_white');
               }}
               onExportSheet={(sheetIdx) => openExportForTarget(sheetIdx)}
+              onCloseSheet={handleCloseSheet}
+              onCloseLockedSheets={handleCloseLockedSheets}
             />
 
             <InspectorSidebar
@@ -2880,6 +3077,8 @@ export default function App() {
             onClearHotFolder={handleClearHotFolder}
             onToggleLockSheet={handleToggleLockSheet}
             onTriggerExport={openExportForTarget}
+            onCloseSheet={handleCloseSheet}
+            onCloseLockedSheets={handleCloseLockedSheets}
             onOpenColorCalibration={() => setIsColorModalOpen(true)}
           />
         )}

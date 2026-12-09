@@ -6,10 +6,10 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
   pickHotFolder: (options) => ipcRenderer.invoke('nestprint:pick-directory', options),
   validateHotFolder: (dirPath) =>
     ipcRenderer.invoke('nestprint:validate-directory', dirPath),
-  writeHotFolderFile: (dirPath, filename, bytes) =>
-    ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes }),
-  openHotFolderWriteStream: (dirPath, filename) =>
-    ipcRenderer.invoke('nestprint:open-write-stream', { dirPath, filename }),
+  writeHotFolderFile: (dirPath, filename, bytes, subDir) =>
+    ipcRenderer.invoke('nestprint:write-file', { dirPath, filename, bytes, subDir }),
+  openHotFolderWriteStream: (dirPath, filename, subDir) =>
+    ipcRenderer.invoke('nestprint:open-write-stream', { dirPath, filename, subDir }),
   openSaveExportStream: (defaultFilename) =>
     ipcRenderer.invoke('nestprint:open-save-export-stream', { defaultFilename }),
   writeHotFolderStreamChunk: (streamId, chunk) =>

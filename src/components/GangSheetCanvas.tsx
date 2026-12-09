@@ -16,6 +16,7 @@ import {
   Undo2,
   Redo2,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import type {
   DesignAsset,
@@ -79,6 +80,8 @@ interface GangSheetCanvasProps {
   onLoadSamples: () => void;
   onOpenSpotInspector: (assetId: string) => void;
   onExportSheet: (sheetIndex: number) => void;
+  onCloseSheet: (sheetIndex: number) => void;
+  onCloseLockedSheets?: () => void;
 }
 
 const HorizontalRuler = React.memo<{
@@ -310,6 +313,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   onLoadSamples,
   onOpenSpotInspector,
   onExportSheet,
+  onCloseSheet,
+  onCloseLockedSheets,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const panelRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -985,6 +990,19 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 <span>Fokus Panel {bestUnlockedIndex + 1}</span>
               </button>
             )}
+
+            {lockedTabCount > 0 && onCloseLockedSheets && (
+              <button
+                type="button"
+                data-testid="close-locked-panels-btn"
+                onClick={onCloseLockedSheets}
+                title={`Tutup ${lockedTabCount} panel terkunci (Sudah Print) sekaligus & geser panel sisa ke Panel 1 / DTF1`}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 hover:border-red-400/60 transition-colors whitespace-nowrap shrink-0"
+              >
+                <X className="w-3 h-3 shrink-0" />
+                <span>Tutup Terkunci ({lockedTabCount})</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 max-h-[68px] overflow-y-auto">
@@ -1281,6 +1299,19 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                           Export Panel {panel.sheetIndex + 1}
                           {panelRepeat > 1 ? ` (${panelRepeat}×)` : ''}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseSheet(panel.sheetIndex);
+                        }}
+                        aria-label={`Tutup Panel ${panel.sheetIndex + 1}`}
+                        title={`Tutup Panel ${panel.sheetIndex + 1} (selesai cetak) — panel berikutnya otomatis bergeser ke Panel 1 / DTF1`}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-[#24272D] border border-[#3A3E46] text-slate-300 hover:bg-red-500/20 hover:border-red-500/50 hover:text-red-200 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Tutup</span>
                       </button>
                     </div>
                   </div>
