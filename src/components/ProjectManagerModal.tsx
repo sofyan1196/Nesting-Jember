@@ -58,6 +58,8 @@ interface ProjectManagerModalProps {
   onPickLocalProjectFolder: (dateSubdir?: string) => Promise<void>;
   onClearLocalProjectFolder: () => Promise<void>;
   onToggleDualSaveLocal: (enabled: boolean) => void;
+  askSaveLocationEachSave?: boolean;
+  onPromptCarryoverSaveLocation?: (opts: { name: string; projectDate: string }) => void;
   onSaveToLibrary: (opts: {
     name: string;
     projectDate: string;
@@ -120,6 +122,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
   onPickLocalProjectFolder,
   onClearLocalProjectFolder,
   onToggleDualSaveLocal,
+  askSaveLocationEachSave = false,
+  onPromptCarryoverSaveLocation,
   onSaveToLibrary,
   onExportCurrentFile,
   onLoadProject,
@@ -218,12 +222,18 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
       setErrorMsg('Tambahkan minimal 1 desain di kanvas sebelum menyimpan proyek.');
       return;
     }
+    const cleanDate = normalizeDateKey(dateInput);
+    const cleanName = nameInput.trim() || `Order DTF ${cleanDate}`;
+    if (askSaveLocationEachSave && onPromptCarryoverSaveLocation) {
+      onPromptCarryoverSaveLocation({ name: cleanName, projectDate: cleanDate });
+      return;
+    }
     setErrorMsg(null);
     setBusyAction(asNew ? 'save_new' : 'save_update');
     try {
       await onSaveToLibrary({
-        name: nameInput.trim() || `Order DTF ${normalizeDateKey(dateInput)}`,
-        projectDate: normalizeDateKey(dateInput),
+        name: cleanName,
+        projectDate: cleanDate,
         overwriteId: !asNew && activeProjectId ? activeProjectId : undefined,
       });
     } catch (err) {
@@ -825,9 +835,15 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   File: {previewFilename}
                 </span>
                 <span className="block text-[10px] text-slate-500">
-                  Tip: <span className="font-mono text-slate-400">Ctrl+S</span> langsung update
-                  proyek aktif · <span className="font-mono text-slate-400">Ctrl+Shift+S</span>{' '}
-                  Simpan Baru.
+                  {askSaveLocationEachSave ? (
+                    'Sesi lanjutan aktif: tombol Simpan / Ctrl+S membuka popup pemilihan lokasi.'
+                  ) : (
+                    <>
+                      Tip: <span className="font-mono text-slate-400">Ctrl+S</span> langsung update
+                      proyek aktif · <span className="font-mono text-slate-400">Ctrl+Shift+S</span>{' '}
+                      Simpan Baru.
+                    </>
+                  )}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">

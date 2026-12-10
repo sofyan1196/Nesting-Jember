@@ -5,6 +5,7 @@ import {
   closeLockedPanelsAndReindex,
   closePanelAndReindex,
   closePanelsAndReindex,
+  resolveCarryoverSuggestedName,
   rolloverProjectContextToToday,
 } from './panelClose';
 import {
@@ -13,6 +14,10 @@ import {
   resolveHotFolderExportSubdir,
 } from './exportPipeline';
 import { sanitizeHotFolderSubdir } from './hotFolderBridge';
+import {
+  getDateKeyFromTimestamp,
+  resolveRestoredWorkspaceProjectContext,
+} from './workspaceStorage';
 
 function makeAsset(id: string, quantity: number): DesignAsset {
   return {
@@ -296,7 +301,7 @@ test('daily export date folder formats local YYYY-MM-DD and guards traversal cha
   assert.equal(sanitizeHotFolderSubdir('   '), undefined);
 });
 
-test('rolloverProjectContextToToday detaches previous-day project ID so yesterday archive stays intact and updates default date name', () => {
+test('rolloverProjectContextToToday detaches previous-day project ID, prompts save location when assets remain, and keeps empty roll quiet', () => {
   const autoDated = rolloverProjectContextToToday({
     projectId: 'proj_2026_12_08',
     projectName: 'Order DTF 2026-12-08',
@@ -308,6 +313,8 @@ test('rolloverProjectContextToToday detaches previous-day project ID so yesterda
   assert.equal(autoDated.projectDate, '2026-12-09');
   assert.equal(autoDated.projectName, 'Order DTF 2026-12-09');
   assert.equal(autoDated.rolledOverFromDate, '2026-12-08');
+  assert.equal(autoDated.shouldPromptSaveLocation, true);
+  assert.equal(autoDated.askSaveLocationEachSave, true);
 
   const customNamed = rolloverProjectContextToToday({
     projectId: 'proj_toko_a',
@@ -319,6 +326,20 @@ test('rolloverProjectContextToToday detaches previous-day project ID so yesterda
   assert.equal(customNamed.projectId, null);
   assert.equal(customNamed.projectDate, '2026-12-09');
   assert.equal(customNamed.projectName, 'Order Toko A');
+  assert.equal(customNamed.shouldPromptSaveLocation, true);
+  assert.equal(customNamed.askSaveLocationEachSave, true);
+
+  const emptyAfterClose = rolloverProjectContextToToday({
+    projectId: 'proj_2026_12_08',
+    projectName: 'Order DTF 2026-12-08',
+    projectDate: '2026-12-08',
+    todayDateKey: '2026-12-09',
+    hasRemainingAssets: false,
+  });
+  assert.equal(emptyAfterClose.projectId, null);
+  assert.equal(emptyAfterClose.rolledOverFromDate, '2026-12-08');
+  assert.equal(emptyAfterClose.shouldPromptSaveLocation, false);
+  assert.equal(emptyAfterClose.askSaveLocationEachSave, false);
 
   const sameDay = rolloverProjectContextToToday({
     projectId: 'proj_today',
@@ -329,5 +350,39 @@ test('rolloverProjectContextToToday detaches previous-day project ID so yesterda
   });
   assert.equal(sameDay.projectId, 'proj_today');
   assert.equal(sameDay.rolledOverFromDate, null);
+  assert.equal(sameDay.shouldPromptSaveLocation, false);
+  assert.equal(sameDay.askSaveLocationEachSave, false);
 });
+
+test('resolveCarryoverSuggestedName & resolveRestoredWorkspaceProjectContext handle overnight restarts cleanly', () => {
+  assert.equal(resolveCarryoverSuggestedName('', '2026-12-09'), 'Lanjutan 2026-12-09');
+  assert.equal(
+    resolveCarryoverSuggestedName('  Order Kaos A  ', '2026-12-09'),
+    'Order Kaos A'
+  );
+
+  const yesterdayTs = new Date(2026, 11, 8, 17, 45, 0).getTime();
+  assert.equal(getDateKeyFromTimestamp(yesterdayTs), '2026-12-08');
+
+  const legacyOvernight = resolveRestoredWorkspaceProjectContext({
+    savedAt: yesterdayTs,
+  });
+  assert.equal(legacyOvernight.projectDate, '2026-12-08');
+  assert.equal(legacyOvernight.projectId, null);
+  assert.equal(legacyOvernight.projectName, '');
+  assert.equal(legacyOvernight.askSaveLocationEachSave, false);
+
+  const explicitCarryover = resolveRestoredWorkspaceProjectContext({
+    savedAt: yesterdayTs,
+    projectId: 'proj_123',
+    projectName: 'Batch Sore',
+    projectDate: '2026-12-08',
+    askSaveLocationEachSave: true,
+  });
+  assert.equal(explicitCarryover.projectId, 'proj_123');
+  assert.equal(explicitCarryover.projectName, 'Batch Sore');
+  assert.equal(explicitCarryover.projectDate, '2026-12-08');
+  assert.equal(explicitCarryover.askSaveLocationEachSave, true);
+});
+
 

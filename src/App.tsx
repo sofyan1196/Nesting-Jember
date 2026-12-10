@@ -8,6 +8,7 @@ import { ExportCostView } from './components/ExportCostView';
 import { ExportModal } from './components/ExportModal';
 import { ImportPickerModal } from './components/ImportPickerModal';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
+import { CarryoverSaveLocationModal } from './components/CarryoverSaveLocationModal';
 import { AboutModal } from './components/AboutModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { ColorCalibrationModal } from './components/ColorCalibrationModal';
@@ -65,6 +66,7 @@ import {
 import {
   closeLockedPanelsAndReindex,
   closePanelAndReindex,
+  resolveCarryoverSuggestedName,
   rolloverProjectContextToToday,
 } from './utils/panelClose';
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
@@ -76,20 +78,25 @@ import {
   loadSavedProjectFolderHandle,
   pickAndSaveHotFolder,
   pickAndSaveProjectFolder,
+  pickOneOffProjectFolder,
+  saveProjectFileAs,
   saveProjectFileViaDesktop,
   subscribeDesktopOpenAbout,
   subscribeDesktopOpenProjectFile,
   subscribeDesktopOpenShortcuts,
+  writeProjectFileToFolder,
   writeProjectToLocalFolder,
   type HotFolderDirectoryHandle,
 } from './utils/hotFolderBridge';
 import {
   clearSavedWorkspace,
+  createProjectId,
   deleteProjectFromLibrary,
   getTodayDateKey,
   listSavedProjects,
   loadProjectFromLibrary,
   loadSavedWorkspace,
+  normalizeDateKey,
   parseProjectContent,
   parseProjectFile,
   saveProjectToLibrary,
@@ -268,6 +275,13 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeProjectName, setActiveProjectName] = useState<string>('');
   const [activeProjectDate, setActiveProjectDate] = useState<string>(() => getTodayDateKey());
+  const [askSaveLocationEachSave, setAskSaveLocationEachSave] = useState<boolean>(false);
+  const [carryoverSavePrompt, setCarryoverSavePrompt] = useState<{
+    mode: 'rollover' | 'ask_again';
+    rolledOverFromDate: string | null;
+    initialName: string;
+    initialDate: string;
+  } | null>(null);
   const [localProjectFolderHandle, setLocalProjectFolderHandle] =
     useState<HotFolderDirectoryHandle | null>(null);
   const [localProjectFolderError, setLocalProjectFolderError] = useState<string | null>(null);
@@ -470,6 +484,10 @@ export default function App() {
             )
           );
           setSelectedAssetId(restored.assets[0].id);
+          setActiveProjectId(restored.projectId);
+          setActiveProjectName(restored.projectName);
+          setActiveProjectDate(restored.projectDate);
+          setAskSaveLocationEachSave(restored.askSaveLocationEachSave);
           showToast(
             `Proyek terakhir (${restored.assets.length} desain) dipulihkan otomatis.`
           );
@@ -493,6 +511,10 @@ export default function App() {
     if (!isWorkspaceHydrated) return;
     const timer = window.setTimeout(() => {
       saveWorkspaceState({
+        projectId: activeProjectId,
+        projectName: activeProjectName,
+        projectDate: activeProjectDate,
+        askSaveLocationEachSave,
         assets,
         placedItems,
         lockedSheetIndices,
@@ -507,6 +529,10 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [
     isWorkspaceHydrated,
+    activeProjectId,
+    activeProjectName,
+    activeProjectDate,
+    askSaveLocationEachSave,
     assets,
     placedItems,
     lockedSheetIndices,
@@ -1575,6 +1601,8 @@ export default function App() {
     setActiveProjectId(null);
     setActiveProjectName('');
     setActiveProjectDate(getTodayDateKey());
+    setAskSaveLocationEachSave(false);
+    setCarryoverSavePrompt(null);
     clearSavedWorkspace().catch(() => {});
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
   }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
@@ -1618,9 +1646,19 @@ export default function App() {
         setActiveProjectId(rolled.projectId);
         setActiveProjectName(rolled.projectName);
         setActiveProjectDate(rolled.projectDate);
+        if (rolled.shouldPromptSaveLocation) {
+          setAskSaveLocationEachSave(true);
+          setCarryoverSavePrompt({
+            mode: 'rollover',
+            rolledOverFromDate: rolled.rolledOverFromDate,
+            initialName: resolveCarryoverSuggestedName(rolled.projectName, todayKey),
+            initialDate: todayKey,
+          });
+        }
       }
 
       if (res.assets.length === 0) {
+        setAskSaveLocationEachSave(false);
         setUnplacedCount(0);
         setEffectiveSheetLengthCm(roll.lengthCm);
         showToast(
@@ -1714,10 +1752,20 @@ export default function App() {
       setActiveProjectId(rolled.projectId);
       setActiveProjectName(rolled.projectName);
       setActiveProjectDate(rolled.projectDate);
+      if (rolled.shouldPromptSaveLocation) {
+        setAskSaveLocationEachSave(true);
+        setCarryoverSavePrompt({
+          mode: 'rollover',
+          rolledOverFromDate: rolled.rolledOverFromDate,
+          initialName: resolveCarryoverSuggestedName(rolled.projectName, todayKey),
+          initialDate: todayKey,
+        });
+      }
     }
 
     const prefix = (exportSettings.filePrefix || 'DTF').trim() || 'DTF';
     if (res.assets.length === 0) {
+      setAskSaveLocationEachSave(false);
       setUnplacedCount(0);
       setEffectiveSheetLengthCm(roll.lengthCm);
       showToast(
@@ -2367,6 +2415,16 @@ export default function App() {
       showToast('Tambahkan minimal 1 desain di kanvas sebelum menyimpan proyek.');
       return;
     }
+    if (askSaveLocationEachSave) {
+      const targetDate = normalizeDateKey(activeProjectDate || getTodayDateKey());
+      setCarryoverSavePrompt({
+        mode: 'ask_again',
+        rolledOverFromDate: null,
+        initialName: resolveCarryoverSuggestedName(activeProjectName, targetDate),
+        initialDate: targetDate,
+      });
+      return;
+    }
     if (isQuickSavingRef.current) return;
     isQuickSavingRef.current = true;
     try {
@@ -2384,12 +2442,210 @@ export default function App() {
     }
   }, [
     assets.length,
+    askSaveLocationEachSave,
     activeProjectId,
     activeProjectName,
     activeProjectDate,
     handleSaveProjectToLibrary,
     showToast,
   ]);
+
+  const prepareCarryoverPayload = useCallback(
+    async (opts: { name: string; projectDate: string; syncArchive: boolean }) => {
+      const cleanDate = normalizeDateKey(opts.projectDate);
+      const cleanName = resolveCarryoverSuggestedName(opts.name, cleanDate);
+      const targetId =
+        activeProjectId || (opts.syncArchive ? createProjectId(cleanDate) : undefined);
+      const serialized = await serializeProjectToFileContent({
+        id: targetId,
+        name: cleanName,
+        projectDate: cleanDate,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        panelRepeatCounts,
+        panelDimensionsCm,
+        effectiveSheetLengthCm,
+        activeSheetIndex,
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      return { cleanDate, cleanName, targetId, ...serialized };
+    },
+    [
+      activeProjectId,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      roll,
+      spotConfig,
+      exportSettings,
+    ]
+  );
+
+  const finalizeCarryoverContext = useCallback(
+    async (params: {
+      cleanDate: string;
+      cleanName: string;
+      targetId?: string;
+      syncArchive: boolean;
+      toastMessage: string;
+    }) => {
+      let nextProjectId = activeProjectId;
+      if (params.syncArchive) {
+        const summary = await saveProjectToLibrary({
+          id: params.targetId,
+          name: params.cleanName,
+          projectDate: params.cleanDate,
+          assets,
+          placedItems,
+          lockedSheetIndices,
+          panelRepeatCounts,
+          panelDimensionsCm,
+          effectiveSheetLengthCm,
+          activeSheetIndex,
+          sheetCount: metrics.sheetCount,
+          usedLengthCm: metrics.totalUsedRollLengthCm,
+          roll,
+          spotConfig,
+          exportSettings,
+        });
+        nextProjectId = summary.id;
+        await refreshSavedProjects();
+      }
+      setActiveProjectId(nextProjectId);
+      setActiveProjectName(params.cleanName);
+      setActiveProjectDate(params.cleanDate);
+      // Confirmed Decision 3: Keep asking save location on subsequent saves in this session
+      setAskSaveLocationEachSave(true);
+      showToast(params.toastMessage);
+    },
+    [
+      activeProjectId,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      effectiveSheetLengthCm,
+      activeSheetIndex,
+      metrics.sheetCount,
+      metrics.totalUsedRollLengthCm,
+      roll,
+      spotConfig,
+      exportSettings,
+      refreshSavedProjects,
+      showToast,
+    ]
+  );
+
+  const handleCarryoverSaveToDateFolder = useCallback(
+    async (opts: {
+      name: string;
+      projectDate: string;
+      syncArchive: boolean;
+      useLinkedParent: boolean;
+    }): Promise<boolean> => {
+      let targetHandle: HotFolderDirectoryHandle | null =
+        opts.useLinkedParent && localProjectFolderHandle ? localProjectFolderHandle : null;
+
+      if (!targetHandle) {
+        const picked = await pickOneOffProjectFolder({
+          title: `Pilih Folder Induk Proyek (Subfolder ${normalizeDateKey(opts.projectDate)})`,
+          buttonLabel: 'Buat Folder Tanggal & Simpan',
+        });
+        if (picked.canceled) return false;
+        if (!picked.handle) {
+          throw new Error(picked.error || 'Folder induk belum dipilih.');
+        }
+        targetHandle = picked.handle;
+      }
+
+      const payload = await prepareCarryoverPayload(opts);
+      const writeRes = await writeProjectFileToFolder({
+        handle: targetHandle,
+        filename: payload.filename,
+        content: payload.content,
+        dateSubdir: payload.cleanDate,
+      });
+
+      await finalizeCarryoverContext({
+        cleanDate: payload.cleanDate,
+        cleanName: payload.cleanName,
+        targetId: payload.targetId,
+        syncArchive: opts.syncArchive,
+        toastMessage: `Proyek "${payload.cleanName}" disimpan ke ${writeRes.targetPathLabel}/${payload.filename}.`,
+      });
+      return true;
+    },
+    [localProjectFolderHandle, prepareCarryoverPayload, finalizeCarryoverContext]
+  );
+
+  const handleCarryoverSaveToCustomFolder = useCallback(
+    async (opts: {
+      name: string;
+      projectDate: string;
+      syncArchive: boolean;
+      createDateSubdir: boolean;
+    }): Promise<boolean> => {
+      const picked = await pickOneOffProjectFolder({
+        title: 'Pilih Folder Tujuan Simpan Proyek (.nestprint)',
+        buttonLabel: 'Simpan ke Folder Ini',
+      });
+      if (picked.canceled) return false;
+      if (!picked.handle) {
+        throw new Error(picked.error || 'Folder tujuan belum dipilih.');
+      }
+
+      const payload = await prepareCarryoverPayload(opts);
+      const writeRes = await writeProjectFileToFolder({
+        handle: picked.handle,
+        filename: payload.filename,
+        content: payload.content,
+        dateSubdir: opts.createDateSubdir ? payload.cleanDate : undefined,
+      });
+
+      await finalizeCarryoverContext({
+        cleanDate: payload.cleanDate,
+        cleanName: payload.cleanName,
+        targetId: payload.targetId,
+        syncArchive: opts.syncArchive,
+        toastMessage: `Proyek "${payload.cleanName}" disimpan ke ${writeRes.targetPathLabel}/${payload.filename}.`,
+      });
+      return true;
+    },
+    [prepareCarryoverPayload, finalizeCarryoverContext]
+  );
+
+  const handleCarryoverSaveViaDialog = useCallback(
+    async (opts: {
+      name: string;
+      projectDate: string;
+      syncArchive: boolean;
+    }): Promise<boolean> => {
+      const payload = await prepareCarryoverPayload(opts);
+      const saveRes = await saveProjectFileAs({
+        filename: payload.filename,
+        content: payload.content,
+      });
+      if (saveRes.canceled) return false;
+
+      await finalizeCarryoverContext({
+        cleanDate: payload.cleanDate,
+        cleanName: payload.cleanName,
+        targetId: payload.targetId,
+        syncArchive: opts.syncArchive,
+        toastMessage: `File "${saveRes.savedName || payload.filename}" disimpan (${saveRes.targetLabel || 'lokasi pilihan'}).`,
+      });
+      return true;
+    },
+    [prepareCarryoverPayload, finalizeCarryoverContext]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -2405,6 +2661,7 @@ export default function App() {
         showSplash ||
         isExportModalOpen ||
         isProjectModalOpen ||
+        carryoverSavePrompt !== null ||
         isAboutModalOpen ||
         isColorModalOpen ||
         isPantoneModalOpen ||
@@ -2418,7 +2675,7 @@ export default function App() {
       // even if focus is still on a sidebar number input or dropdown
       if (modKey && keyLower === 's') {
         e.preventDefault();
-        if (!showSplash && !isExportModalOpen && !isAboutModalOpen && !isColorModalOpen && !isPantoneModalOpen && !isManualModalOpen && !isShortcutsModalOpen && activeImportSession === null) {
+        if (!showSplash && !isExportModalOpen && carryoverSavePrompt === null && !isAboutModalOpen && !isColorModalOpen && !isPantoneModalOpen && !isManualModalOpen && !isShortcutsModalOpen && activeImportSession === null) {
           if (e.shiftKey) {
             setIsProjectModalOpen(true);
           } else if (!isProjectModalOpen) {
@@ -2555,6 +2812,7 @@ export default function App() {
     showSplash,
     isExportModalOpen,
     isProjectModalOpen,
+    carryoverSavePrompt,
     isAboutModalOpen,
     isColorModalOpen,
     isPantoneModalOpen,
@@ -2664,6 +2922,8 @@ export default function App() {
       setActiveProjectId(restored.id);
       setActiveProjectName(restored.name);
       setActiveProjectDate(restored.projectDate);
+      setAskSaveLocationEachSave(false);
+      setCarryoverSavePrompt(null);
     },
     [assets.length, placedItems.length, pushHistory, roll, exportSettings]
   );
@@ -3152,6 +3412,16 @@ export default function App() {
         localProjectFolderName={localProjectFolderHandle?.name || null}
         localProjectFolderError={localProjectFolderError}
         dualSaveToLocalFolder={dualSaveToLocalFolder}
+        askSaveLocationEachSave={askSaveLocationEachSave}
+        onPromptCarryoverSaveLocation={({ name, projectDate }) => {
+          setIsProjectModalOpen(false);
+          setCarryoverSavePrompt({
+            mode: 'ask_again',
+            rolledOverFromDate: null,
+            initialName: name,
+            initialDate: projectDate,
+          });
+        }}
         onPickLocalProjectFolder={handlePickLocalProjectFolder}
         onClearLocalProjectFolder={handleClearLocalProjectFolder}
         onToggleDualSaveLocal={handleToggleDualSaveLocal}
@@ -3172,6 +3442,22 @@ export default function App() {
         }
         onDownloadArchivedAssetPng={handleDownloadSingleAssetPng}
         onAddArchivedAssetsToCanvas={handleAddArchivedAssetsToCanvas}
+      />
+
+      <CarryoverSaveLocationModal
+        isOpen={carryoverSavePrompt !== null}
+        mode={carryoverSavePrompt?.mode || 'rollover'}
+        rolledOverFromDate={carryoverSavePrompt?.rolledOverFromDate || null}
+        initialName={carryoverSavePrompt?.initialName || activeProjectName || `Lanjutan ${getTodayDateKey()}`}
+        initialDate={carryoverSavePrompt?.initialDate || activeProjectDate || getTodayDateKey()}
+        assetCount={assets.length}
+        placedCount={placedItems.length}
+        usedLengthCm={metrics.totalUsedRollLengthCm}
+        linkedParentFolderName={localProjectFolderHandle?.name || null}
+        onClose={() => setCarryoverSavePrompt(null)}
+        onSaveToDateFolder={handleCarryoverSaveToDateFolder}
+        onSaveToCustomFolder={handleCarryoverSaveToCustomFolder}
+        onSaveViaDialog={handleCarryoverSaveViaDialog}
       />
 
       <ShortcutsModal

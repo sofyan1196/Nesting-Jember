@@ -63,6 +63,10 @@ interface PortableSerializedAsset {
 
 export interface PersistedWorkspaceData {
   savedAt: number;
+  projectId?: string | null;
+  projectName?: string;
+  projectDate?: string;
+  askSaveLocationEachSave?: boolean;
   assets: SerializedAssetMeta[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
@@ -74,6 +78,10 @@ export interface PersistedWorkspaceData {
 
 export interface RestoredWorkspaceState {
   savedAt: number;
+  projectId: string | null;
+  projectName: string;
+  projectDate: string;
+  askSaveLocationEachSave: boolean;
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
@@ -152,6 +160,48 @@ export function getTodayDateKey(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getDateKeyFromTimestamp(ts?: number): string {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) {
+    return getTodayDateKey();
+  }
+  const dt = new Date(ts);
+  if (Number.isNaN(dt.getTime())) {
+    return getTodayDateKey();
+  }
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function resolveRestoredWorkspaceProjectContext(record: {
+  savedAt?: number;
+  projectId?: string | null;
+  projectName?: string;
+  projectDate?: string;
+  askSaveLocationEachSave?: boolean;
+}): {
+  projectId: string | null;
+  projectName: string;
+  projectDate: string;
+  askSaveLocationEachSave: boolean;
+} {
+  const projectDate =
+    typeof record.projectDate === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(record.projectDate.trim())
+      ? record.projectDate.trim()
+      : getDateKeyFromTimestamp(record.savedAt);
+  return {
+    projectId:
+      typeof record.projectId === 'string' && record.projectId.trim()
+        ? record.projectId
+        : null,
+    projectName: typeof record.projectName === 'string' ? record.projectName : '',
+    projectDate,
+    askSaveLocationEachSave: Boolean(record.askSaveLocationEachSave),
+  };
 }
 
 export function normalizeDateKey(input?: string): string {
@@ -371,6 +421,10 @@ async function deserializeBlobAssets(serialized: SerializedAsset[]): Promise<Des
 const persistedAssetCanvasById = new Map<string, HTMLCanvasElement>();
 
 export async function saveWorkspaceState(params: {
+  projectId?: string | null;
+  projectName?: string;
+  projectDate?: string;
+  askSaveLocationEachSave?: boolean;
   assets: DesignAsset[];
   placedItems: PlacedItem[];
   lockedSheetIndices: number[];
@@ -415,6 +469,10 @@ export async function saveWorkspaceState(params: {
 
   const payload: PersistedWorkspaceData = {
     savedAt: Date.now(),
+    projectId: params.projectId ?? null,
+    projectName: params.projectName ?? '',
+    projectDate: normalizeDateKey(params.projectDate),
+    askSaveLocationEachSave: Boolean(params.askSaveLocationEachSave),
     assets: assetsMeta,
     placedItems: params.placedItems,
     lockedSheetIndices: params.lockedSheetIndices,
@@ -510,8 +568,14 @@ export async function loadSavedWorkspace(): Promise<RestoredWorkspaceState | nul
     persistedAssetCanvasById.set(a.id, a.canvas);
   }
 
+  const restoredContext = resolveRestoredWorkspaceProjectContext(record);
+
   return {
     savedAt: record.savedAt,
+    projectId: restoredContext.projectId,
+    projectName: restoredContext.projectName,
+    projectDate: restoredContext.projectDate,
+    askSaveLocationEachSave: restoredContext.askSaveLocationEachSave,
     assets: restoredAssets,
     placedItems: Array.isArray(record.placedItems) ? record.placedItems : [],
     lockedSheetIndices: Array.isArray(record.lockedSheetIndices)
@@ -541,6 +605,13 @@ export async function clearSavedWorkspace(): Promise<void> {
   }
 }
 
+export function createProjectId(projectDate: string): string {
+  const cleanDate = normalizeDateKey(projectDate);
+  return `prj_${cleanDate.replace(/-/g, '')}_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 6)}`;
+}
+
 export async function saveProjectToLibrary(params: {
   id?: string;
   name: string;
@@ -564,11 +635,7 @@ export async function saveProjectToLibrary(params: {
 
   const cleanDate = normalizeDateKey(params.projectDate);
   const cleanName = params.name.trim() || `Order ${cleanDate}`;
-  const id =
-    params.id ||
-    `prj_${cleanDate.replace(/-/g, '')}_${Date.now().toString(36)}_${Math.random()
-      .toString(36)
-      .slice(2, 6)}`;
+  const id = params.id || createProjectId(cleanDate);
 
   const serializedAssets = await serializeAssetsToBlobs(params.assets);
   const savedAt = Date.now();

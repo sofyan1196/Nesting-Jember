@@ -249,6 +249,16 @@ export interface ProjectDateRolloverResult {
   projectName: string;
   projectDate: string;
   rolledOverFromDate: string | null;
+  shouldPromptSaveLocation: boolean;
+  askSaveLocationEachSave: boolean;
+}
+
+export function resolveCarryoverSuggestedName(
+  projectName: string,
+  todayDateKey: string
+): string {
+  const trimmed = (projectName || '').trim();
+  return trimmed || `Lanjutan ${todayDateKey}`;
 }
 
 /**
@@ -277,6 +287,8 @@ export function rolloverProjectContextToToday(params: {
       projectName,
       projectDate: todayDateKey,
       rolledOverFromDate: null,
+      shouldPromptSaveLocation: false,
+      askSaveLocationEachSave: false,
     };
   }
 
@@ -293,5 +305,7 @@ export function rolloverProjectContextToToday(params: {
     projectName: nextName,
     projectDate: todayDateKey,
     rolledOverFromDate: projectDate,
+    shouldPromptSaveLocation: hasRemainingAssets,
+    askSaveLocationEachSave: hasRemainingAssets,
   };
 }

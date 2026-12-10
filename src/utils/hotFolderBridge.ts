@@ -121,6 +121,13 @@ interface PickerWindow {
     mode?: 'read' | 'readwrite';
     startIn?: 'desktop' | 'documents' | 'downloads';
   }) => Promise<HotFolderDirectoryHandle>;
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<HotFolderFileHandle & { name?: string }>;
   nestprintDesktop?: NestPrintDesktopBridge;
 }
 
@@ -842,4 +849,182 @@ export async function writeProjectToLocalFolder(
   await writable.write(new Blob([content], { type: 'application/json' }));
   await writable.close();
 }
+
+export async function pickOneOffProjectFolder(options?: {
+  title?: string;
+  buttonLabel?: string;
+}): Promise<{
+  handle: HotFolderDirectoryHandle | null;
+  canceled?: boolean;
+  error?: string;
+  unsupported?: boolean;
+}> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    try {
+      const picked = await desktop.pickHotFolder({
+        title: options?.title || 'Pilih Folder Tujuan Simpan Proyek (.nestprint)',
+        buttonLabel: options?.buttonLabel || 'Pilih Folder Ini',
+      });
+      if (picked.canceled || !picked.dirPath) {
+        return { handle: null, canceled: true };
+      }
+      const handle = createDesktopFolderHandle(
+        picked.dirPath,
+        picked.name || picked.dirPath
+      );
+      return { handle, canceled: false };
+    } catch (err) {
+      return {
+        handle: null,
+        error: err instanceof Error ? err.message : 'Gagal memilih folder tujuan di Windows.',
+      };
+    }
+  }
+
+  if (!isHotFolderApiSupported()) {
+    return {
+      handle: null,
+      unsupported: true,
+      error:
+        'Browser ini belum mendukung akses folder langsung. Gunakan tombol Simpan Sebagai (.nestprint) untuk memilih lokasi atau mengunduh file.',
+    };
+  }
+
+  try {
+    const picker = (window as unknown as PickerWindow).showDirectoryPicker!;
+    const handle = await picker({
+      id: 'sofnest_oneoff_project_folder',
+      mode: 'readwrite',
+      startIn: 'documents',
+    });
+    return { handle, canceled: false };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { handle: null, canceled: true };
+    }
+    if (err instanceof DOMException && err.name === 'SecurityError') {
+      return {
+        handle: null,
+        unsupported: true,
+        error:
+          'Akses folder langsung diblokir di mode pratinjau tersemat. Gunakan tombol Simpan Sebagai (.nestprint) untuk menyimpan file.',
+      };
+    }
+    return {
+      handle: null,
+      error: err instanceof Error ? err.message : 'Gagal memilih folder tujuan.',
+    };
+  }
+}
+
+export async function writeProjectFileToFolder(params: {
+  handle: HotFolderDirectoryHandle;
+  filename: string;
+  content: string;
+  dateSubdir?: string;
+}): Promise<{ targetPathLabel: string }> {
+  const { handle, filename, content, dateSubdir } = params;
+  const trimmedSubdir = typeof dateSubdir === 'string' ? dateSubdir.trim() : '';
+
+  if (trimmedSubdir) {
+    const safeSubdir = sanitizeSubdirName(trimmedSubdir);
+    await writeProjectToLocalFolder(handle, safeSubdir, filename, content);
+    return { targetPathLabel: `${handle.name}/${safeSubdir}` };
+  }
+
+  const desktop = getDesktopBridge();
+  if (desktop && handle.desktopPath) {
+    if (typeof desktop.writeSubdirFile !== 'function') {
+      throw new Error('Bridge desktop belum mendukung penulisan file proyek.');
+    }
+    await desktop.writeSubdirFile(handle.desktopPath, '', filename, content);
+    return { targetPathLabel: handle.name };
+  }
+
+  const allowed = await ensureHotFolderPermission(handle);
+  if (!allowed) {
+    throw new Error('Izin tulis ke folder tujuan belum diberikan.');
+  }
+  const fileHandle = await handle.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(new Blob([content], { type: 'application/json' }));
+  await writable.close();
+  return { targetPathLabel: handle.name };
+}
+
+export async function saveProjectFileAs(params: {
+  filename: string;
+  content: string;
+}): Promise<{
+  canceled: boolean;
+  savedName?: string;
+  targetLabel?: string;
+  method: 'desktop' | 'web_picker' | 'download';
+}> {
+  const { filename, content } = params;
+  const desktopRes = await saveProjectFileViaDesktop(filename, content);
+  if (desktopRes.handled) {
+    if (desktopRes.canceled) {
+      return { canceled: true, method: 'desktop' };
+    }
+    return {
+      canceled: false,
+      savedName: desktopRes.savedName || filename,
+      targetLabel: desktopRes.savedName || filename,
+      method: 'desktop',
+    };
+  }
+
+  const pickerWindow =
+    typeof window !== 'undefined' ? (window as unknown as PickerWindow) : undefined;
+  if (pickerWindow && typeof pickerWindow.showSaveFilePicker === 'function') {
+    try {
+      const fileHandle = await pickerWindow.showSaveFilePicker({
+        suggestedName: filename,
+        types: [
+          {
+            description: 'File Proyek SofNest Studio (.nestprint)',
+            accept: { 'application/json': ['.nestprint'] },
+          },
+        ],
+      });
+      const writable = await fileHandle.createWritable();
+      await writable.write(new Blob([content], { type: 'application/json' }));
+      await writable.close();
+      const chosenName = fileHandle.name || filename;
+      return {
+        canceled: false,
+        savedName: chosenName,
+        targetLabel: chosenName,
+        method: 'web_picker',
+      };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { canceled: true, method: 'web_picker' };
+      }
+      if (!(err instanceof DOMException && err.name === 'SecurityError')) {
+        throw err;
+      }
+      // Fall back to direct browser download if preview iframe blocks showSaveFilePicker
+    }
+  }
+
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+  return {
+    canceled: false,
+    savedName: filename,
+    targetLabel: 'Folder Unduhan Browser',
+    method: 'download',
+  };
+}
+
 
