@@ -1,7 +1,7 @@
 {
   "name": "nestprint-studio",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "SofNest Studio — DTF Auto-Nesting & Pre-Press untuk automatic nesting, inspeksi Spot White (W1), optimasi film PET, dan ekspor TIFF siap RIP.",
   "author": "Sofyan Hadi",
   "main": "electron/main.cjs",

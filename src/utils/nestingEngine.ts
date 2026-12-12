@@ -26,10 +26,14 @@ interface Rect {
   h: number;
 }
 
+type MaxRectsHeuristic = 'bssf' | 'bl' | 'bl_min_bottom';
+type MaxRectsOrientPref = 'auto' | 'prefer_upright' | 'prefer_upright_first_row';
+
 class MaxRectsBin {
   readonly width: number;
   readonly height: number;
   freeRects: Rect[];
+  currentMaxBottom = 0;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -41,51 +45,84 @@ class MaxRectsBin {
     itemW: number,
     itemH: number,
     allowRotate: boolean,
-    maxBottom?: number
+    maxBottom?: number,
+    heuristic: MaxRectsHeuristic = 'bssf',
+    orientPref: MaxRectsOrientPref = 'auto'
   ): (Rect & { rotated: boolean }) | null {
+    let bestTier = Number.POSITIVE_INFINITY;
     let bestScore1 = Number.POSITIVE_INFINITY;
     let bestScore2 = Number.POSITIVE_INFINITY;
+    let bestScore3 = Number.POSITIVE_INFINITY;
     let bestRect: (Rect & { rotated: boolean }) | null = null;
 
-    for (const free of this.freeRects) {
+    const canRotate = allowRotate && Math.abs(itemW - itemH) > 1e-3;
+
+    const consider = (
+      free: Rect,
+      w: number,
+      h: number,
+      rotated: boolean
+    ) => {
       if (
-        free.w >= itemW - 1e-6 &&
-        free.h >= itemH - 1e-6 &&
-        (maxBottom === undefined || free.y + itemH <= maxBottom + 1e-6)
+        free.w < w - 1e-6 ||
+        free.h < h - 1e-6 ||
+        (maxBottom !== undefined && free.y + h > maxBottom + 1e-6)
       ) {
-        const leftoverH = Math.abs(free.w - itemW);
-        const leftoverV = Math.abs(free.h - itemH);
-        const shortSideFit = Math.min(leftoverH, leftoverV);
-        const longSideFit = Math.max(leftoverH, leftoverV);
-        if (
-          shortSideFit < bestScore1 ||
-          (Math.abs(shortSideFit - bestScore1) < 1e-6 && longSideFit < bestScore2)
-        ) {
-          bestScore1 = shortSideFit;
-          bestScore2 = longSideFit;
-          bestRect = { x: free.x, y: free.y, w: itemW, h: itemH, rotated: false };
+        return;
+      }
+
+      let tier = 0;
+      if (orientPref === 'prefer_upright' && canRotate) {
+        tier = rotated ? 1 : 0;
+      } else if (orientPref === 'prefer_upright_first_row' && canRotate) {
+        if (free.y <= 0.15) {
+          tier = rotated ? 1 : 0;
         }
       }
 
-      if (
-        allowRotate &&
-        Math.abs(itemW - itemH) > 1e-3 &&
-        free.w >= itemH - 1e-6 &&
-        free.h >= itemW - 1e-6 &&
-        (maxBottom === undefined || free.y + itemW <= maxBottom + 1e-6)
-      ) {
-        const leftoverH = Math.abs(free.w - itemH);
-        const leftoverV = Math.abs(free.h - itemW);
-        const shortSideFit = Math.min(leftoverH, leftoverV);
-        const longSideFit = Math.max(leftoverH, leftoverV);
-        if (
-          shortSideFit < bestScore1 ||
-          (Math.abs(shortSideFit - bestScore1) < 1e-6 && longSideFit < bestScore2)
-        ) {
-          bestScore1 = shortSideFit;
-          bestScore2 = longSideFit;
-          bestRect = { x: free.x, y: free.y, w: itemH, h: itemW, rotated: true };
-        }
+      let score1: number;
+      let score2: number;
+      let score3: number;
+      const leftoverH = Math.abs(free.w - w);
+      const leftoverV = Math.abs(free.h - h);
+      const shortSideFit = Math.min(leftoverH, leftoverV);
+      const longSideFit = Math.max(leftoverH, leftoverV);
+
+      if (heuristic === 'bl') {
+        score1 = free.y;
+        score2 = free.x;
+        score3 = shortSideFit;
+      } else if (heuristic === 'bl_min_bottom') {
+        score1 = Math.max(this.currentMaxBottom, free.y + h);
+        score2 = free.y;
+        score3 = free.x;
+      } else {
+        score1 = shortSideFit;
+        score2 = longSideFit;
+        score3 = free.y;
+      }
+
+      const better =
+        tier < bestTier ||
+        (tier === bestTier &&
+          (score1 < bestScore1 - 1e-6 ||
+            (Math.abs(score1 - bestScore1) <= 1e-6 &&
+              (score2 < bestScore2 - 1e-6 ||
+                (Math.abs(score2 - bestScore2) <= 1e-6 && score3 < bestScore3 - 1e-6)))));
+
+      if (better) {
+        bestTier = tier;
+        bestScore1 = score1;
+        bestScore2 = score2;
+        bestScore3 = score3;
+        bestRect = { x: free.x, y: free.y, w, h, rotated };
+      }
+    };
+
+    for (const free of this.freeRects) {
+      consider(free, itemW, itemH, false);
+      if (canRotate) {
+        consider(free, itemH, itemW, true);
       }
     }
 
@@ -99,6 +136,7 @@ class MaxRectsBin {
   }
 
   private placeRect(used: Rect): void {
+    this.currentMaxBottom = Math.max(this.currentMaxBottom, used.y + used.h);
     const nextFree: Rect[] = [];
     for (const free of this.freeRects) {
       if (!intersects(free, used)) {
@@ -690,7 +728,8 @@ class ContourBin {
 
   insertBest(
     variants: ContourMask[],
-    maxInkBottomRow?: number
+    maxInkBottomRow?: number,
+    strategy: ContourPlacementStrategy = 'min_height'
   ): { xCells: number; yCells: number; mask: ContourMask } | null {
     let bestCost = Number.POSITIVE_INFINITY;
     let bestChoice: { xCells: number; yCells: number; mask: ContourMask } | null = null;
@@ -699,6 +738,7 @@ class ContourBin {
     const searchLimitRow = Math.min(this.hCells - 1, this.maxSearchRow + 1);
     const binStride = this.wordsPerRow;
     const blockedBits = this.blockedBits;
+    const xWeight = strategy === 'fill_row' ? 0.25 : 0.12;
 
     for (let vIdx = 0; vIdx < variants.length; vIdx++) {
       const mask = variants[vIdx];
@@ -718,7 +758,10 @@ class ContourBin {
         if (this.rowBlockedCount[gy] >= this.wCells) continue;
 
         const newMaxRow = Math.max(currentMaxRow, gy + mask.maxInkY + 1);
-        const rowBaseCost = newMaxRow * 24 + gy * 4;
+        const rowBaseCost =
+          strategy === 'fill_row'
+            ? gy * 24 + newMaxRow * 4
+            : newMaxRow * 24 + gy * 4;
         if (rowBaseCost - maxAdjBonus > bestCost) {
           break;
         }
@@ -734,7 +777,7 @@ class ContourBin {
             continue;
           }
 
-          if (rowBaseCost + gx * 0.12 - maxAdjBonus > bestCost) {
+          if (rowBaseCost + gx * xWeight - maxAdjBonus > bestCost) {
             break;
           }
 
@@ -751,7 +794,7 @@ class ContourBin {
           lastRowFitValid = true;
 
           const adj = this.contourAdjacency(mask, gx, gy);
-          const cost = rowBaseCost + gx * 0.12 - adj * 1.15;
+          const cost = rowBaseCost + gx * xWeight - adj * 1.15;
 
           if (cost < bestCost) {
             bestCost = cost;
@@ -765,6 +808,48 @@ class ContourBin {
     this.stampMask(bestChoice.mask, bestChoice.xCells, bestChoice.yCells);
     return bestChoice;
   }
+}
+
+type ContourPlacementStrategy = 'min_height' | 'fill_row';
+type ContourPassMode = 'standard' | 'fill_row_4way' | 'upright_pair' | 'upright_seed';
+
+function selectVariantsForPass(
+  allVariants: ContourMask[],
+  passMode: ContourPassMode,
+  itemIndexInPass: number,
+  usableWCells: number,
+  usableHCells: number
+): ContourMask[] {
+  if (passMode === 'standard' || allVariants.length <= 1) {
+    return allVariants;
+  }
+  const isCardinal = (d: number) => d === 0 || d === 90 || d === 180 || d === 270;
+  const isUpright = (d: number) => d === 0 || d === 180;
+
+  if (passMode === 'fill_row_4way') {
+    const fourWay = allVariants.filter((v) => isCardinal(v.deg));
+    return fourWay.length > 0 ? fourWay : allVariants;
+  }
+
+  if (passMode === 'upright_pair') {
+    const uprightFit = allVariants.filter(
+      (v) => isUpright(v.deg) && v.wCells <= usableWCells && v.hCells <= usableHCells
+    );
+    if (uprightFit.length > 0) return uprightFit;
+    const fourWay = allVariants.filter((v) => isCardinal(v.deg));
+    return fourWay.length > 0 ? fourWay : allVariants;
+  }
+
+  // upright_seed: force the initial item(s) into 0°/180° to open multi-column interlocking, then allow 4-way
+  const fourWay = allVariants.filter((v) => isCardinal(v.deg));
+  const pool = fourWay.length > 0 ? fourWay : allVariants;
+  if (itemIndexInPass === 0) {
+    const uprightFit = pool.filter(
+      (v) => isUpright(v.deg) && v.wCells <= usableWCells && v.hCells <= usableHCells
+    );
+    if (uprightFit.length > 0) return uprightFit;
+  }
+  return pool;
 }
 
 // ---------------------------------------------------------------------------
@@ -907,12 +992,15 @@ function runContourPackingPass(
   usableW: number,
   maxFixedUsableH: number,
   uidPrefix: string,
-  includeColorBar: boolean
+  includeColorBar: boolean,
+  passMode: ContourPassMode = 'standard'
 ): PassOutcome {
   const margin = Math.max(0, roll.marginCm);
   const bottomReserve = getBottomReserveCm(margin, includeColorBar);
   const gap = Math.max(0, roll.gapCm);
   const isAutoExtend = Boolean(roll.autoExtendLength);
+  const binStrategy: ContourPlacementStrategy =
+    passMode === 'fill_row_4way' || passMode === 'upright_pair' ? 'fill_row' : 'min_height';
 
   if (isAutoExtend) {
     const maxRollUsableH = Math.max(0.25, 500 - margin - bottomReserve);
@@ -927,7 +1015,14 @@ function runContourPackingPass(
 
     for (let i = 0; i < orderedQueue.length; i++) {
       const q = orderedQueue[i];
-      const variants = variantCache.get(q.asset.id) || [];
+      const allVariants = variantCache.get(q.asset.id) || [];
+      const variants = selectVariantsForPass(
+        allVariants,
+        passMode,
+        i,
+        bins[0].bin.wCells,
+        bins[0].bin.hCells
+      );
       const canFitAnywhere = variants.some(
         (v) => v.wCells <= bins[0].bin.wCells && v.hCells <= bins[0].bin.hCells
       );
@@ -938,7 +1033,7 @@ function runContourPackingPass(
 
       let placed = false;
       for (const entry of bins) {
-        const fit = entry.bin.insertBest(variants);
+        const fit = entry.bin.insertBest(variants, undefined, binStrategy);
         if (fit) {
           placedItems.push({
             id: `${uidPrefix}_${i}_${q.asset.id}`,
@@ -963,7 +1058,7 @@ function runContourPackingPass(
         );
         openSheetSet.add(nextSheetIdx);
         const newBin = new ContourBin(usableW, maxRollUsableH, gap);
-        const fit = newBin.insertBest(variants);
+        const fit = newBin.insertBest(variants, undefined, binStrategy);
         if (fit) {
           bins.push({ sheetIndex: nextSheetIdx, bin: newBin });
           placedItems.push({
@@ -1013,7 +1108,14 @@ function runContourPackingPass(
 
   for (let i = 0; i < orderedQueue.length; i++) {
     const q = orderedQueue[i];
-    const variants = variantCache.get(q.asset.id) || [];
+    const allVariants = variantCache.get(q.asset.id) || [];
+    const variants = selectVariantsForPass(
+      allVariants,
+      passMode,
+      i,
+      bins[0].bin.wCells,
+      bins[0].bin.hCells
+    );
     const canFitAnywhere = variants.some(
       (v) => v.wCells <= bins[0].bin.wCells && v.hCells <= bins[0].bin.hCells
     );
@@ -1024,7 +1126,7 @@ function runContourPackingPass(
 
     let placed = false;
     for (const entry of bins) {
-      const fit = entry.bin.insertBest(variants);
+      const fit = entry.bin.insertBest(variants, undefined, binStrategy);
       if (fit) {
         placedItems.push({
           id: `${uidPrefix}_${i}_${q.asset.id}`,
@@ -1049,7 +1151,7 @@ function runContourPackingPass(
       );
       openSheetSet.add(nextSheetIdx);
       const newBin = new ContourBin(usableW, maxFixedUsableH, gap);
-      const fit = newBin.insertBest(variants);
+      const fit = newBin.insertBest(variants, undefined, binStrategy);
       if (fit) {
         bins.push({ sheetIndex: nextSheetIdx, bin: newBin });
         placedItems.push({
@@ -1124,10 +1226,10 @@ function packSingleMasterSheet(
   const margin = Math.max(0, roll.marginCm);
   const gap = Math.max(0, roll.gapCm);
   const capLimit = Math.min(Math.max(0, maxNeeded), 500);
-  const slots: MasterSlot[] = [];
+  const emptySlots: MasterSlot[] = [];
 
   if (capLimit === 0) {
-    return { slots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
+    return { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
   }
 
   if (roll.packingMode !== 'fast_box') {
@@ -1136,31 +1238,62 @@ function packSingleMasterSheet(
       variants = getAssetContourVariants(asset, roll.allowRotation, roll.packingMode);
       variantCache.set(asset.id, variants);
     }
-    const bin = new ContourBin(usableW, usableH, gap);
-    const fitsAtAll = variants.some((v) => v.wCells <= bin.wCells && v.hCells <= bin.hCells);
+
+    const probeBin = new ContourBin(usableW, usableH, gap);
+    const fitsAtAll = variants.some((v) => v.wCells <= probeBin.wCells && v.hCells <= probeBin.hCells);
     if (!fitsAtAll) {
-      return { slots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
+      return { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
     }
-    for (let i = 0; i < capLimit; i++) {
-      const fit = bin.insertBest(variants);
-      if (!fit) break;
-      slots.push({
-        xCm: Number((margin + fit.xCells * CONTOUR_CELL_CM).toFixed(2)),
-        yCm: Number((margin + fit.yCells * CONTOUR_CELL_CM).toFixed(2)),
-        widthCm: fit.mask.widthCm,
-        heightCm: fit.mask.heightCm,
-        rotationDeg: fit.mask.deg,
-      });
+
+    const passModes: ContourPassMode[] =
+      !roll.allowRotation || capLimit <= 1
+        ? ['standard']
+        : ['standard', 'fill_row_4way', 'upright_pair', 'upright_seed'];
+
+    const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let bestResult: MasterSheetPackResult | null = null;
+
+    for (let p = 0; p < passModes.length; p++) {
+      if (p > 0) {
+        const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs;
+        if (elapsed > 260) break;
+      }
+      const mode = passModes[p];
+      const binStrategy: ContourPlacementStrategy =
+        mode === 'fill_row_4way' || mode === 'upright_pair' ? 'fill_row' : 'min_height';
+      const bin = new ContourBin(usableW, usableH, gap);
+      const slots: MasterSlot[] = [];
+      for (let i = 0; i < capLimit; i++) {
+        const passVariants = selectVariantsForPass(variants, mode, i, bin.wCells, bin.hCells);
+        const fit = bin.insertBest(passVariants, undefined, binStrategy);
+        if (!fit) break;
+        slots.push({
+          xCm: Number((margin + fit.xCells * CONTOUR_CELL_CM).toFixed(2)),
+          yCm: Number((margin + fit.yCells * CONTOUR_CELL_CM).toFixed(2)),
+          widthCm: fit.mask.widthCm,
+          heightCm: fit.mask.heightCm,
+          rotationDeg: fit.mask.deg,
+        });
+      }
+      const candResult: MasterSheetPackResult = {
+        slots,
+        contourBin: bin,
+        maxRectsBin: null,
+        maxUsedBottomBoxCm: bin.maxInkRow * CONTOUR_CELL_CM,
+      };
+      if (
+        !bestResult ||
+        candResult.slots.length > bestResult.slots.length ||
+        (candResult.slots.length === bestResult.slots.length &&
+          candResult.maxUsedBottomBoxCm < bestResult.maxUsedBottomBoxCm - 0.05)
+      ) {
+        bestResult = candResult;
+      }
     }
-    return {
-      slots,
-      contourBin: bin,
-      maxRectsBin: null,
-      maxUsedBottomBoxCm: bin.maxInkRow * CONTOUR_CELL_CM,
-    };
+
+    return bestResult || { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
   }
 
-  const bin = new MaxRectsBin(usableW + gap, usableH + gap);
   const w = Math.max(0.5, asset.widthCm);
   const h = Math.max(0.5, asset.heightCm);
   const boxW = w + gap;
@@ -1168,25 +1301,50 @@ function packSingleMasterSheet(
   const fitsWidth = boxW <= usableW + gap && boxH <= usableH + gap;
   const fitsRotated = roll.allowRotation && boxH <= usableW + gap && boxW <= usableH + gap;
   if (!fitsWidth && !fitsRotated) {
-    return { slots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
+    return { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
   }
 
-  let maxUsedBottomBoxCm = 0;
-  for (let i = 0; i < capLimit; i++) {
-    const fit = bin.insert(boxW, boxH, roll.allowRotation);
-    if (!fit) break;
-    const placedW = fit.rotated ? h : w;
-    const placedH = fit.rotated ? w : h;
-    maxUsedBottomBoxCm = Math.max(maxUsedBottomBoxCm, fit.y + boxH);
-    slots.push({
-      xCm: Number((margin + fit.x).toFixed(2)),
-      yCm: Number((margin + fit.y).toFixed(2)),
-      widthCm: Number(placedW.toFixed(2)),
-      heightCm: Number(placedH.toFixed(2)),
-      rotationDeg: fit.rotated ? 90 : 0,
-    });
+  const fastStrategies: Array<{ heuristic: MaxRectsHeuristic; orientPref: MaxRectsOrientPref }> =
+    !roll.allowRotation || capLimit <= 1 || Math.abs(w - h) <= 1e-3
+      ? [{ heuristic: 'bssf', orientPref: 'auto' }]
+      : [
+          { heuristic: 'bssf', orientPref: 'auto' },
+          { heuristic: 'bl', orientPref: 'auto' },
+          { heuristic: 'bl', orientPref: 'prefer_upright' },
+          { heuristic: 'bl_min_bottom', orientPref: 'prefer_upright_first_row' },
+        ];
+
+  let bestFastResult: MasterSheetPackResult | null = null;
+  for (const strat of fastStrategies) {
+    const bin = new MaxRectsBin(usableW + gap, usableH + gap);
+    const slots: MasterSlot[] = [];
+    let maxUsedBottomBoxCm = 0;
+    for (let i = 0; i < capLimit; i++) {
+      const fit = bin.insert(boxW, boxH, roll.allowRotation, undefined, strat.heuristic, strat.orientPref);
+      if (!fit) break;
+      const placedW = fit.rotated ? h : w;
+      const placedH = fit.rotated ? w : h;
+      maxUsedBottomBoxCm = Math.max(maxUsedBottomBoxCm, fit.y + boxH);
+      slots.push({
+        xCm: Number((margin + fit.x).toFixed(2)),
+        yCm: Number((margin + fit.y).toFixed(2)),
+        widthCm: Number(placedW.toFixed(2)),
+        heightCm: Number(placedH.toFixed(2)),
+        rotationDeg: fit.rotated ? 90 : 0,
+      });
+    }
+    const cand: MasterSheetPackResult = { slots, contourBin: null, maxRectsBin: bin, maxUsedBottomBoxCm };
+    if (
+      !bestFastResult ||
+      cand.slots.length > bestFastResult.slots.length ||
+      (cand.slots.length === bestFastResult.slots.length &&
+        cand.maxUsedBottomBoxCm < bestFastResult.maxUsedBottomBoxCm - 0.05)
+    ) {
+      bestFastResult = cand;
+    }
   }
-  return { slots, contourBin: null, maxRectsBin: bin, maxUsedBottomBoxCm };
+
+  return bestFastResult!;
 }
 
 function fillMasterSheetHoles(params: {
@@ -1389,7 +1547,9 @@ function runFastBoxMixedPass(
   usableW: number,
   maxFixedUsableH: number,
   uidPrefix: string,
-  includeColorBar: boolean
+  includeColorBar: boolean,
+  heuristic: MaxRectsHeuristic = 'bssf',
+  orientPref: MaxRectsOrientPref = 'auto'
 ): PassOutcome {
   const margin = Math.max(0, roll.marginCm);
   const bottomReserve = getBottomReserveCm(margin, includeColorBar);
@@ -1419,7 +1579,7 @@ function runFastBoxMixedPass(
 
     let placed = false;
     for (const entry of bins) {
-      const fit = entry.bin.insert(boxW, boxH, roll.allowRotation);
+      const fit = entry.bin.insert(boxW, boxH, roll.allowRotation, undefined, heuristic, orientPref);
       if (fit) {
         const placedW = fit.rotated ? q.h : q.w;
         const placedH = fit.rotated ? q.w : q.h;
@@ -1448,7 +1608,7 @@ function runFastBoxMixedPass(
       );
       openSheetSet.add(nextSheetIdx);
       const newBin = new MaxRectsBin(maxUsableW, maxBoxFixedH);
-      const fit = newBin.insert(boxW, boxH, roll.allowRotation);
+      const fit = newBin.insert(boxW, boxH, roll.allowRotation, undefined, heuristic, orientPref);
       if (fit) {
         const placedW = fit.rotated ? q.h : q.w;
         const placedH = fit.rotated ? q.w : q.h;
@@ -1537,21 +1697,40 @@ function selectBestFastBoxMixedOutcome(
     });
   }
 
+  const fastStrategies: Array<{ heuristic: MaxRectsHeuristic; orientPref: MaxRectsOrientPref }> =
+    !roll.allowRotation || fastQueue.length <= 1
+      ? [
+          { heuristic: 'bssf', orientPref: 'auto' },
+          { heuristic: 'bl', orientPref: 'auto' },
+        ]
+      : [
+          { heuristic: 'bssf', orientPref: 'auto' },
+          { heuristic: 'bl', orientPref: 'auto' },
+          { heuristic: 'bl', orientPref: 'prefer_upright' },
+          { heuristic: 'bl_min_bottom', orientPref: 'prefer_upright_first_row' },
+        ];
+
   let best: PassOutcome | null = null;
+  let passIdx = 0;
   for (let p = 0; p < sorters.length; p++) {
     const ordered = [...fastQueue].sort(sorters[p]);
-    const outcome = runFastBoxMixedPass(
-      ordered,
-      roll,
-      lockedItems,
-      blockedSheetSet,
-      usableW,
-      maxFixedUsableH,
-      `${uidPrefix}_fb${p}`,
-      includeColorBar
-    );
-    if (!best || isBetterOutcome(outcome, best)) {
-      best = outcome;
+    const strategiesForOrder = p === 0 ? fastStrategies : fastStrategies.slice(0, 2);
+    for (const strat of strategiesForOrder) {
+      const outcome = runFastBoxMixedPass(
+        ordered,
+        roll,
+        lockedItems,
+        blockedSheetSet,
+        usableW,
+        maxFixedUsableH,
+        `${uidPrefix}_fb${passIdx++}`,
+        includeColorBar,
+        strat.heuristic,
+        strat.orientPref
+      );
+      if (!best || isBetterOutcome(outcome, best)) {
+        best = outcome;
+      }
     }
   }
   return best!;
@@ -1572,6 +1751,7 @@ function packMixedAssetsQueue(
   }
 
   if (roll.packingMode !== 'fast_box') {
+    const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const queue: QueueItem[] = [];
     for (const entry of mixedAssetsWithQty) {
       let variants = variantCache.get(entry.asset.id);
@@ -1598,23 +1778,37 @@ function packMixedAssetsQueue(
       hasPriority && distinctCount > 1,
       hasRegular && distinctCount > 1
     );
-    const maxPasses = queue.length <= 1 || distinctCount <= 1 ? 1 : sorters.length;
+    const maxSorterPasses = queue.length <= 1 || distinctCount <= 1 ? 1 : sorters.length;
+    const strategyModes: ContourPassMode[] =
+      roll.allowRotation && queue.length >= 2
+        ? ['standard', 'fill_row_4way', 'upright_pair', 'upright_seed']
+        : ['standard'];
+
     let best: PassOutcome | null = null;
-    for (let p = 0; p < maxPasses; p++) {
+    let passIdx = 0;
+    for (let p = 0; p < maxSorterPasses; p++) {
       const ordered = [...queue].sort(sorters[p]);
-      const outcome = runContourPackingPass(
-        ordered,
-        variantCache,
-        roll,
-        [],
-        blockedSheetSet,
-        usableW,
-        maxFixedUsableH,
-        `${uidPrefix}_mx${p}`,
-        includeColorBar
-      );
-      if (!best || isBetterOutcome(outcome, best)) {
-        best = outcome;
+      const modesForSorter = p === 0 ? strategyModes : (['standard'] as ContourPassMode[]);
+      for (const passMode of modesForSorter) {
+        if (passIdx > 0) {
+          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs;
+          if (elapsed > 360) break;
+        }
+        const outcome = runContourPackingPass(
+          ordered,
+          variantCache,
+          roll,
+          [],
+          blockedSheetSet,
+          usableW,
+          maxFixedUsableH,
+          `${uidPrefix}_mx${passIdx++}`,
+          includeColorBar,
+          passMode
+        );
+        if (!best || isBetterOutcome(outcome, best)) {
+          best = outcome;
+        }
       }
     }
     return {
@@ -2523,32 +2717,42 @@ export function runAutoNesting(
     ];
 
     let bestOutcome: PassOutcome | null = null;
-    const maxPasses =
+    const maxSorterPasses =
       queue.length <= 1 || distinctAssets <= 1
         ? 1
         : queue.length <= 160
           ? sorters.length
           : Math.min(4, sorters.length);
 
-    for (let p = 0; p < maxPasses; p++) {
-      if (p > 0) {
-        const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs;
-        if (elapsed > 420) break;
-      }
+    const strategyModes: ContourPassMode[] =
+      roll.allowRotation && queue.length >= 2
+        ? ['standard', 'fill_row_4way', 'upright_pair', 'upright_seed']
+        : ['standard'];
+
+    let passIdx = 0;
+    for (let p = 0; p < maxSorterPasses; p++) {
       const ordered = [...queue].sort(sorters[p]);
-      const outcome = runContourPackingPass(
-        ordered,
-        variantCache,
-        roll,
-        lockedItems,
-        lockedSet,
-        usableW,
-        maxFixedUsableH,
-        `${uidPrefix}_p${p}`,
-        includeColorBar
-      );
-      if (!bestOutcome || isBetterOutcome(outcome, bestOutcome)) {
-        bestOutcome = outcome;
+      const modesForSorter = p === 0 ? strategyModes : (['standard'] as ContourPassMode[]);
+      for (const passMode of modesForSorter) {
+        if (passIdx > 0) {
+          const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs;
+          if (elapsed > 450) break;
+        }
+        const outcome = runContourPackingPass(
+          ordered,
+          variantCache,
+          roll,
+          lockedItems,
+          lockedSet,
+          usableW,
+          maxFixedUsableH,
+          `${uidPrefix}_p${passIdx++}`,
+          includeColorBar,
+          passMode
+        );
+        if (!bestOutcome || isBetterOutcome(outcome, bestOutcome)) {
+          bestOutcome = outcome;
+        }
       }
     }
 
@@ -2608,96 +2812,137 @@ export function runAutoNesting(
 
   if (roll.autoExtendLength) {
     const maxRollH = Math.max(0.25, 500 - margin - bottomReserve) + gap;
-    const openSheetSet = new Set<number>();
-    const firstSheetIdx = getNextUnlockedSheetIndex(0, lockedSet, openSheetSet);
-    openSheetSet.add(firstSheetIdx);
-    const bins: Array<{ sheetIndex: number; bin: MaxRectsBin; maxBottomCm: number }> = [
-      { sheetIndex: firstSheetIdx, bin: new MaxRectsBin(maxUsableW, maxRollH), maxBottomCm: margin },
-    ];
-    const placedItems: PlacedItem[] = [...lockedItems];
-    let unplacedCount = 0;
+    const fastStrategies: Array<{ heuristic: MaxRectsHeuristic; orientPref: MaxRectsOrientPref }> =
+      !roll.allowRotation || fastQueue.length <= 1
+        ? [{ heuristic: 'bssf', orientPref: 'auto' }]
+        : [
+            { heuristic: 'bssf', orientPref: 'auto' },
+            { heuristic: 'bl', orientPref: 'auto' },
+            { heuristic: 'bl', orientPref: 'prefer_upright' },
+            { heuristic: 'bl_min_bottom', orientPref: 'prefer_upright_first_row' },
+          ];
 
-    for (let i = 0; i < fastQueue.length; i++) {
-      const q = fastQueue[i];
-      const boxW = q.w + gap;
-      const boxH = q.h + gap;
-      const fitsWidth = boxW <= maxUsableW && boxH <= maxRollH;
-      const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxRollH;
-      if (!fitsWidth && !fitsRotated) {
-        unplacedCount++;
-        continue;
-      }
+    let bestExtendOutcome: PassOutcome | null = null;
+    let extPassIdx = 0;
 
-      let placed = false;
-      for (const entry of bins) {
-        const fit = entry.bin.insert(boxW, boxH, roll.allowRotation);
-        if (fit) {
-          const placedW = fit.rotated ? q.h : q.w;
-          const placedH = fit.rotated ? q.w : q.h;
-          const xCm = Number((margin + fit.x).toFixed(2));
-          const yCm = Number((margin + fit.y).toFixed(2));
-          entry.maxBottomCm = Math.max(entry.maxBottomCm, yCm + placedH + bottomReserve);
+    for (const strat of fastStrategies) {
+      const openSheetSet = new Set<number>();
+      const firstSheetIdx = getNextUnlockedSheetIndex(0, lockedSet, openSheetSet);
+      openSheetSet.add(firstSheetIdx);
+      const bins: Array<{ sheetIndex: number; bin: MaxRectsBin; maxBottomCm: number }> = [
+        { sheetIndex: firstSheetIdx, bin: new MaxRectsBin(maxUsableW, maxRollH), maxBottomCm: margin },
+      ];
+      const placedItems: PlacedItem[] = [...lockedItems];
+      let unplacedCount = 0;
 
-          placedItems.push({
-            id: `${uidPrefix}_${i}_${q.asset.id}`,
-            assetId: q.asset.id,
-            sheetIndex: entry.sheetIndex,
-            xCm,
-            yCm,
-            widthCm: Number(placedW.toFixed(2)),
-            heightCm: Number(placedH.toFixed(2)),
-            rotationDeg: fit.rotated ? 90 : 0,
-          });
-          placed = true;
-          break;
-        }
-      }
-
-      if (!placed) {
-        const nextSheetIdx = getNextUnlockedSheetIndex(
-          bins[bins.length - 1].sheetIndex + 1,
-          lockedSet,
-          openSheetSet
-        );
-        openSheetSet.add(nextSheetIdx);
-        const newBin = new MaxRectsBin(maxUsableW, maxRollH);
-        const fit = newBin.insert(boxW, boxH, roll.allowRotation);
-        if (fit) {
-          const placedW = fit.rotated ? q.h : q.w;
-          const placedH = fit.rotated ? q.w : q.h;
-          const xCm = Number((margin + fit.x).toFixed(2));
-          const yCm = Number((margin + fit.y).toFixed(2));
-          bins.push({
-            sheetIndex: nextSheetIdx,
-            bin: newBin,
-            maxBottomCm: yCm + placedH + bottomReserve,
-          });
-          placedItems.push({
-            id: `${uidPrefix}_${i}_${q.asset.id}`,
-            assetId: q.asset.id,
-            sheetIndex: nextSheetIdx,
-            xCm,
-            yCm,
-            widthCm: Number(placedW.toFixed(2)),
-            heightCm: Number(placedH.toFixed(2)),
-            rotationDeg: fit.rotated ? 90 : 0,
-          });
-        } else {
+      for (let i = 0; i < fastQueue.length; i++) {
+        const q = fastQueue[i];
+        const boxW = q.w + gap;
+        const boxH = q.h + gap;
+        const fitsWidth = boxW <= maxUsableW && boxH <= maxRollH;
+        const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxRollH;
+        if (!fitsWidth && !fitsRotated) {
           unplacedCount++;
+          continue;
         }
+
+        let placed = false;
+        for (const entry of bins) {
+          const fit = entry.bin.insert(
+            boxW,
+            boxH,
+            roll.allowRotation,
+            undefined,
+            strat.heuristic,
+            strat.orientPref
+          );
+          if (fit) {
+            const placedW = fit.rotated ? q.h : q.w;
+            const placedH = fit.rotated ? q.w : q.h;
+            const xCm = Number((margin + fit.x).toFixed(2));
+            const yCm = Number((margin + fit.y).toFixed(2));
+            entry.maxBottomCm = Math.max(entry.maxBottomCm, yCm + placedH + bottomReserve);
+
+            placedItems.push({
+              id: `${uidPrefix}_ext${extPassIdx}_${i}_${q.asset.id}`,
+              assetId: q.asset.id,
+              sheetIndex: entry.sheetIndex,
+              xCm,
+              yCm,
+              widthCm: Number(placedW.toFixed(2)),
+              heightCm: Number(placedH.toFixed(2)),
+              rotationDeg: fit.rotated ? 90 : 0,
+            });
+            placed = true;
+            break;
+          }
+        }
+
+        if (!placed) {
+          const nextSheetIdx = getNextUnlockedSheetIndex(
+            bins[bins.length - 1].sheetIndex + 1,
+            lockedSet,
+            openSheetSet
+          );
+          openSheetSet.add(nextSheetIdx);
+          const newBin = new MaxRectsBin(maxUsableW, maxRollH);
+          const fit = newBin.insert(
+            boxW,
+            boxH,
+            roll.allowRotation,
+            undefined,
+            strat.heuristic,
+            strat.orientPref
+          );
+          if (fit) {
+            const placedW = fit.rotated ? q.h : q.w;
+            const placedH = fit.rotated ? q.w : q.h;
+            const xCm = Number((margin + fit.x).toFixed(2));
+            const yCm = Number((margin + fit.y).toFixed(2));
+            bins.push({
+              sheetIndex: nextSheetIdx,
+              bin: newBin,
+              maxBottomCm: yCm + placedH + bottomReserve,
+            });
+            placedItems.push({
+              id: `${uidPrefix}_ext${extPassIdx}_${i}_${q.asset.id}`,
+              assetId: q.asset.id,
+              sheetIndex: nextSheetIdx,
+              xCm,
+              yCm,
+              widthCm: Number(placedW.toFixed(2)),
+              heightCm: Number(placedH.toFixed(2)),
+              rotationDeg: fit.rotated ? 90 : 0,
+            });
+          } else {
+            unplacedCount++;
+          }
+        }
+      }
+
+      extPassIdx++;
+      const overallMaxBottom = bins.reduce((m, b) => Math.max(m, b.maxBottomCm), margin);
+      const outcome: PassOutcome = {
+        placedItems,
+        unplacedCount,
+        effectiveSheetLengthCm: Math.max(roll.lengthCm, Math.ceil(overallMaxBottom)),
+        sheetCount: bins.length,
+        totalUsedLengthCm: overallMaxBottom,
+      };
+      if (!bestExtendOutcome || isBetterOutcome(outcome, bestExtendOutcome)) {
+        bestExtendOutcome = outcome;
       }
     }
 
-    const overallMaxBottom = bins.reduce((m, b) => Math.max(m, b.maxBottomCm), margin);
     return {
       placedItems: orientPriorityPanelsBottomFirst({
-        placedItems,
+        placedItems: bestExtendOutcome!.placedItems,
         assets,
         roll,
         lockedSet,
       }),
-      unplacedCount,
-      effectiveSheetLengthCm: Math.max(roll.lengthCm, Math.ceil(overallMaxBottom)),
+      unplacedCount: bestExtendOutcome!.unplacedCount,
+      effectiveSheetLengthCm: bestExtendOutcome!.effectiveSheetLengthCm,
       panelRepeatCounts: normalizePanelRepeatCounts(lockedRepeatCounts),
     };
   }
