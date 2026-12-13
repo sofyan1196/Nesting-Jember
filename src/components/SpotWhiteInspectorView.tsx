@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut, Layers, CheckCircle2 } from 'lucide-react';
+import { ZoomIn, ZoomOut, Layers, CheckCircle2, ShieldAlert, RotateCcw, Sparkles } from 'lucide-react';
 import type {
   DesignAsset,
+  DtfPreflightReport,
   ExportSettings,
   SpotChannelPolarity,
   SpotDisplayColorMode,
@@ -14,6 +15,10 @@ import {
   resolveChokeMm,
   resolveChokePx,
 } from '../utils/spotWhiteEngine';
+import {
+  analyzeDtfPreflightFromRgba,
+  renderPreflightRiskOverlayCanvas,
+} from '../utils/dtfPreflight';
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 
@@ -23,9 +28,14 @@ interface SpotWhiteInspectorViewProps {
   spotConfig: SpotWhiteConfig;
   exportDpi?: 150 | 300;
   exportFormat?: ExportSettings['format'];
+  initialLayerMode?: SpotPreviewLayerMode;
   onSelectAsset: (assetId: string) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onUpdateExportFormat?: (format: ExportSettings['format']) => void;
+  onApplyPreflightFix?: (
+    assetId: string,
+    action: 'thicken_lines' | 'harden_alpha' | 'reset'
+  ) => void;
   onLoadSamples: () => void;
 }
 
@@ -35,15 +45,26 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
   spotConfig,
   exportDpi = 300,
   exportFormat = 'tiff_rgb_w1',
+  initialLayerMode,
   onSelectAsset,
   onUpdateSpot,
   onUpdateExportFormat,
+  onApplyPreflightFix,
   onLoadSamples,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [layerMode, setLayerMode] = useState<SpotPreviewLayerMode>('overlay_magenta');
+  const [layerMode, setLayerMode] = useState<SpotPreviewLayerMode>(
+    initialLayerMode || 'overlay_magenta'
+  );
   const [loupeZoom, setLoupeZoom] = useState<number>(2);
   const [canvasPixelWidth, setCanvasPixelWidth] = useState<number | null>(null);
+  const [preflightReport, setPreflightReport] = useState<DtfPreflightReport | null>(null);
+
+  useEffect(() => {
+    if (initialLayerMode) {
+      setLayerMode(initialLayerMode);
+    }
+  }, [initialLayerMode]);
   const [stats, setStats] = useState({
     coveragePercent: 0,
     chokedPixelsRemoved: 0,
@@ -109,16 +130,49 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
         };
       }
 
-      const res = renderSpotInspectionCanvas(
-        workCanvas,
-        canvasRef.current,
-        spotConfig,
-        layerMode,
-        effectiveDpi,
-        exportDpi
-      );
+      if (layerMode === 'preflight_risk') {
+        const pfReport = renderPreflightRiskOverlayCanvas(
+          workCanvas,
+          canvasRef.current,
+          spotConfig,
+          effectiveDpi,
+          exportDpi
+        );
+        setPreflightReport(pfReport);
+        const spotStats = renderSpotInspectionCanvas(
+          workCanvas,
+          document.createElement('canvas'),
+          spotConfig,
+          'overlay_magenta',
+          effectiveDpi,
+          exportDpi
+        );
+        setStats(spotStats);
+      } else {
+        const res = renderSpotInspectionCanvas(
+          workCanvas,
+          canvasRef.current,
+          spotConfig,
+          layerMode,
+          effectiveDpi,
+          exportDpi
+        );
+        setStats(res);
+        const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+        if (wCtx) {
+          const img = wCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+          const { report } = analyzeDtfPreflightFromRgba({
+            rgba: img.data,
+            width: workCanvas.width,
+            height: workCanvas.height,
+            effectiveDpi,
+            spotConfig,
+            exportDpi,
+          });
+          setPreflightReport(report);
+        }
+      }
       setCanvasPixelWidth(workCanvas.width);
-      setStats(res);
     });
 
     return () => {
@@ -211,6 +265,7 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
                 { id: 'overlay_magenta', label: `Overlay Choke (${safeSpotName})` },
                 { id: 'spot_white_only', label: `Channel ${safeSpotName} Saja` },
                 { id: 'press_simulation', label: 'Simulasi Kaos Hitam' },
+                { id: 'preflight_risk', label: 'Peta Risiko DTF' },
               ] as const
             ).map((m) => (
               <button
@@ -219,7 +274,9 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
                 onClick={() => setLayerMode(m.id)}
                 className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                   layerMode === m.id
-                    ? 'bg-[#2B2F37] text-sky-300'
+                    ? m.id === 'preflight_risk'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-[#2B2F37] text-sky-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -272,7 +329,12 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
             <span className="flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-pink-400" />
               <span>
-                {layerMode === 'spot_white_only' ? (
+                {layerMode === 'preflight_risk' ? (
+                  <>
+                    Peta Risiko DTF: area <strong className="text-red-400 font-medium">Merah</strong> = garis tipis &lt;0.5 mm rawan rontok · area{' '}
+                    <strong className="text-amber-300 font-medium">Kuning</strong> = bayangan/alpha halus rawan putih pecah
+                  </>
+                ) : layerMode === 'spot_white_only' ? (
                   <>
                     Channel <strong className="text-white font-medium">{safeSpotName}</strong>: area{' '}
                     <strong className="text-white font-medium">Putih</strong> = dicetak tinta putih · area{' '}
@@ -295,6 +357,125 @@ export const SpotWhiteInspectorView: React.FC<SpotWhiteInspectorViewProps> = ({
 
       {/* Right Technical Spot White Panel */}
       <aside className="w-[320px] shrink-0 bg-[#232529] border-l border-[#34373D] p-5 overflow-y-auto space-y-5">
+        {/* DTF Dropout & Shadow Preflight Panel */}
+        <div
+          data-testid="preflight-inspector-card"
+          className="rounded-md border border-[#34373D] bg-[#1A1B1E] p-3.5 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+              <ShieldAlert
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  preflightReport?.riskLevel === 'kritis'
+                    ? 'text-red-400'
+                    : preflightReport?.riskLevel === 'perlu_perhatian'
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                }`}
+              />
+              <span>Preflight Anti-Rontok DTF</span>
+            </h3>
+            <span
+              className={`font-mono-num text-[11px] font-medium ${
+                preflightReport?.riskLevel === 'kritis'
+                  ? 'text-red-400'
+                  : preflightReport?.riskLevel === 'perlu_perhatian'
+                    ? 'text-amber-300'
+                    : 'text-emerald-400'
+              }`}
+            >
+              {preflightReport?.riskLevel === 'kritis'
+                ? 'Risiko Tinggi'
+                : preflightReport?.riskLevel === 'perlu_perhatian'
+                  ? 'Perlu Cek'
+                  : 'Aman Press'}
+            </span>
+          </div>
+
+          {preflightReport && (
+            <>
+              <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+                <div>
+                  <span className="block text-[10px] text-slate-400">Garis Min</span>
+                  <span className="font-mono-num text-slate-100 font-medium">
+                    {preflightReport.dropoutRiskPixels > 0
+                      ? `${preflightReport.minStrokeMm} mm`
+                      : '≥ 0.5 mm'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] text-slate-400">Area Tipis</span>
+                  <span className="font-mono-num text-slate-100 font-medium">
+                    {preflightReport.dropoutRiskPercent}%
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] text-slate-400">Alpha Halus</span>
+                  <span className="font-mono-num text-slate-100 font-medium">
+                    {preflightReport.softShadowPercent}%
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-300 leading-snug">
+                {preflightReport.summary}
+              </p>
+
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLayerMode((m) =>
+                      m === 'preflight_risk' ? 'overlay_magenta' : 'preflight_risk'
+                    )
+                  }
+                  className={`flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                    layerMode === 'preflight_risk'
+                      ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
+                      : 'border-[#34373D] bg-[#232529] text-slate-200 hover:border-sky-500/50'
+                  }`}
+                >
+                  {layerMode === 'preflight_risk' ? 'Tutup Peta Risiko' : 'Lihat Peta Risiko'}
+                </button>
+              </div>
+
+              {onApplyPreflightFix && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onApplyPreflightFix(activeAsset.id, 'thicken_lines')}
+                    title="Tebalkan garis tipis +1 px non-destruktif agar lem powder menempel kuat"
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded border border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>Perkuat Garis</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyPreflightFix(activeAsset.id, 'harden_alpha')}
+                    title="Padatkan bayangan/alpha semi-transparan agar tidak mencetak putih pucat"
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>Keraskan Alpha</span>
+                  </button>
+                </div>
+              )}
+
+              {onApplyPreflightFix && activeAsset.originalCanvas && (
+                <button
+                  type="button"
+                  onClick={() => onApplyPreflightFix(activeAsset.id, 'reset')}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded border border-[#34373D] bg-[#232529] text-slate-300 hover:text-white hover:border-slate-500 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Kembalikan ke File Asli</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
         <div>
           <h2 className="font-display text-sm font-semibold text-slate-100">
             Pengaturan Contract / Choke ({safeSpotName})

@@ -17,16 +17,19 @@ import {
   Download,
   Palette,
 } from 'lucide-react';
-import type { DesignAsset } from '../types/dtf';
+import type { DesignAsset, DtfPreflightReport, SpotWhiteConfig } from '../types/dtf';
 import type { RasterImportDpiMode } from '../utils/fileParsers';
 import { PWAInstallButton } from './PWAInstallButton';
 import { evaluateAssetDpi } from '../utils/dpiPreflight';
 import { compareAssetPriority } from '../utils/nestingEngine';
 import { buildAssetArchiveFilename } from '../utils/assetArchive';
+import { analyzeDesignAssetPreflight } from '../utils/dtfPreflight';
 
 interface AssetSidebarProps {
   assets: DesignAsset[];
   selectedAssetId: string | null;
+  spotConfig?: SpotWhiteConfig;
+  exportDpi?: 150 | 300;
   isParsing: boolean;
   parseError: string | null;
   rasterImportDpiMode: RasterImportDpiMode;
@@ -38,9 +41,10 @@ interface AssetSidebarProps {
   onUpdateAsset: (assetId: string, patch: Partial<DesignAsset>) => void;
   onTogglePriority: (assetId: string) => void;
   onRemoveAsset: (assetId: string) => void;
+  onManualCropAsset: (assetId: string) => void;
   onTrimAsset: (assetId: string) => void;
   onSplitAsset: (assetId: string) => void;
-  onInspectSpotWhite: (assetId: string) => void;
+  onInspectSpotWhite: (assetId: string, initialLayer?: 'overlay_magenta' | 'preflight_risk') => void;
   onDownloadAssetPng: (assetId: string) => Promise<void> | void;
   onResetWorkspace: () => void;
   onClearError: () => void;
@@ -49,6 +53,8 @@ interface AssetSidebarProps {
 export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   assets,
   selectedAssetId,
+  spotConfig,
+  exportDpi = 300,
   isParsing,
   parseError,
   rasterImportDpiMode,
@@ -60,6 +66,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onUpdateAsset,
   onTogglePriority,
   onRemoveAsset,
+  onManualCropAsset,
   onTrimAsset,
   onSplitAsset,
   onInspectSpotWhite,
@@ -71,6 +78,29 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
+  const preflightCacheRef = useRef<
+    WeakMap<HTMLCanvasElement, { sig: string; report: DtfPreflightReport }>
+  >(new WeakMap());
+
+  const preflightByAssetId = React.useMemo(() => {
+    const map = new Map<string, DtfPreflightReport>();
+    if (!spotConfig) return map;
+    const spotSig = `${spotConfig.alphaThreshold}_${spotConfig.chokeUnit ?? 'mm'}_${
+      spotConfig.chokePx ?? 2
+    }_${spotConfig.chokeMm}_${exportDpi}`;
+    for (const asset of assets) {
+      const sig = `${asset.widthCm}_${asset.heightCm}_${spotSig}`;
+      const cached = preflightCacheRef.current.get(asset.canvas);
+      if (cached && cached.sig === sig) {
+        map.set(asset.id, cached.report);
+      } else {
+        const report = analyzeDesignAssetPreflight(asset, spotConfig, exportDpi);
+        preflightCacheRef.current.set(asset.canvas, { sig, report });
+        map.set(asset.id, report);
+      }
+    }
+    return map;
+  }, [assets, spotConfig, exportDpi]);
 
   const orderedAssets = React.useMemo(
     () =>
@@ -342,6 +372,42 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                         <span className="truncate">{dpiReport.shortLabel} — kurang tajam untuk detail kecil</span>
                       </p>
                     )}
+                    {(() => {
+                      const pf = preflightByAssetId.get(asset.id);
+                      if (!pf) return null;
+                      const isSafe = pf.riskLevel === 'aman';
+                      return (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectSpotWhite(
+                              asset.id,
+                              isSafe ? 'overlay_magenta' : 'preflight_risk'
+                            );
+                          }}
+                          title={pf.summary}
+                          className={`mt-1 text-left font-mono-num text-[11px] leading-tight block truncate w-full transition-colors ${
+                            pf.riskLevel === 'kritis'
+                              ? 'text-red-400 hover:text-red-300'
+                              : pf.riskLevel === 'perlu_perhatian'
+                                ? 'text-amber-300 hover:text-amber-200'
+                                : 'text-emerald-400/90 hover:text-emerald-300'
+                          }`}
+                        >
+                          {isSafe
+                            ? 'Aman Press · Garis ≥0.5mm'
+                            : pf.riskLevel === 'kritis'
+                              ? pf.dropoutRiskPixels >= 8
+                                ? `Risiko Rontok · ~${pf.minStrokeMm}mm`
+                                : `Risiko Alpha Halus · ${pf.softShadowPercent}%`
+                              : pf.dropoutRiskPixels >= 8
+                                ? `Perlu Cek · Garis ~${pf.minStrokeMm}mm`
+                                : `Perlu Cek · Alpha ${pf.softShadowPercent}%`}
+                          {asset.originalCanvas ? ' · Diperbaiki' : ''}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -452,53 +518,67 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                 </div>
 
                 <div
-                  className="mt-1.5 grid grid-cols-4 gap-1"
+                  className="mt-1.5 space-y-1"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onTrimAsset(asset.id)}
-                    title="Potong tepi transparan kosong (Auto-Trim)"
-                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                  >
-                    <Crop className="w-3 h-3 shrink-0" />
-                    <span>Trim</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onSplitAsset(asset.id)}
-                    title="Pecah objek terpisah di dalam desain ini"
-                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                  >
-                    <Scissors className="w-3 h-3 shrink-0" />
-                    <span>Pecah</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onInspectSpotWhite(asset.id)}
-                    title="Lihat pratinjau lapisan tinta putih (Spot White)"
-                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
-                  >
-                    <Eye className="w-3 h-3 shrink-0" />
-                    <span>W1</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={downloadingAssetId === asset.id}
-                    onClick={async () => {
-                      setDownloadingAssetId(asset.id);
-                      try {
-                        await onDownloadAssetPng(asset.id);
-                      } finally {
-                        setDownloadingAssetId((prev) => (prev === asset.id ? null : prev));
-                      }
-                    }}
-                    title={`Unduh PNG transparan (${buildAssetArchiveFilename(asset.name, asset.widthCm, asset.heightCm)})`}
-                    className="flex items-center justify-center gap-1 px-1 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 disabled:opacity-50 transition-colors whitespace-nowrap"
-                  >
-                    <Download className="w-3 h-3 shrink-0" />
-                    <span>{downloadingAssetId === asset.id ? '...' : 'PNG'}</span>
-                  </button>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      data-testid={`crop-asset-btn-${asset.id}`}
+                      onClick={() => onManualCropAsset(asset.id)}
+                      title="Buka editor Crop Manual (potong sebagian area desain)"
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-200 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    >
+                      <Crop className="w-3 h-3 shrink-0 text-sky-400" />
+                      <span>Crop</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onTrimAsset(asset.id)}
+                      title="Potong tepi transparan kosong secara otomatis (Auto-Trim)"
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>Auto-Trim</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSplitAsset(asset.id)}
+                      title="Pecah objek terpisah di dalam desain ini"
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    >
+                      <Scissors className="w-3 h-3 shrink-0" />
+                      <span>Pecah</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onInspectSpotWhite(asset.id)}
+                      title="Lihat pratinjau lapisan tinta putih (Spot White)"
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40 transition-colors whitespace-nowrap"
+                    >
+                      <Eye className="w-3 h-3 shrink-0" />
+                      <span>Inspektor W1</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingAssetId === asset.id}
+                      onClick={async () => {
+                        setDownloadingAssetId(asset.id);
+                        try {
+                          await onDownloadAssetPng(asset.id);
+                        } finally {
+                          setDownloadingAssetId((prev) => (prev === asset.id ? null : prev));
+                        }
+                      }}
+                      title={`Unduh PNG transparan (${buildAssetArchiveFilename(asset.name, asset.widthCm, asset.heightCm)})`}
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3 shrink-0" />
+                      <span>{downloadingAssetId === asset.id ? 'Menyiapkan...' : 'Unduh PNG'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             );

@@ -1,4 +1,6 @@
 import type {
+  CanvasCutLine,
+  CanvasTextLabel,
   DesignAsset,
   ExportSettings,
   PanelDimensionsMap,
@@ -74,6 +76,8 @@ export interface PersistedWorkspaceData {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
 }
 
 export interface RestoredWorkspaceState {
@@ -89,6 +93,8 @@ export interface RestoredWorkspaceState {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels: CanvasTextLabel[];
+  manualCutLines: CanvasCutLine[];
 }
 
 export interface SavedProjectSummary {
@@ -112,6 +118,8 @@ interface SavedProjectRecord extends SavedProjectSummary {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   roll?: RollConfig;
   spotConfig?: SpotWhiteConfig;
   exportSettings?: ExportSettings;
@@ -129,6 +137,8 @@ export interface RestoredProjectState {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels: CanvasTextLabel[];
+  manualCutLines: CanvasCutLine[];
   roll?: RollConfig;
   spotConfig?: SpotWhiteConfig;
   exportSettings?: ExportSettings;
@@ -149,6 +159,8 @@ interface NestPrintProjectFileV1 {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   roll?: RollConfig;
   spotConfig?: SpotWhiteConfig;
   exportSettings?: ExportSettings;
@@ -432,10 +444,17 @@ export async function saveWorkspaceState(params: {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
 }): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
 
-  if (params.assets.length === 0 && params.placedItems.length === 0) {
+  if (
+    params.assets.length === 0 &&
+    params.placedItems.length === 0 &&
+    (!params.textLabels || params.textLabels.length === 0) &&
+    (!params.manualCutLines || params.manualCutLines.length === 0)
+  ) {
     await clearSavedWorkspace();
     return;
   }
@@ -480,6 +499,8 @@ export async function saveWorkspaceState(params: {
     panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
+    textLabels: Array.isArray(params.textLabels) ? params.textLabels : [],
+    manualCutLines: Array.isArray(params.manualCutLines) ? params.manualCutLines : [],
   };
 
   const activeIds = new Set(params.assets.map((a) => a.id));
@@ -585,6 +606,8 @@ export async function loadSavedWorkspace(): Promise<RestoredWorkspaceState | nul
     panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
+    textLabels: Array.isArray(record.textLabels) ? record.textLabels : [],
+    manualCutLines: Array.isArray(record.manualCutLines) ? record.manualCutLines : [],
   };
 }
 
@@ -623,6 +646,8 @@ export async function saveProjectToLibrary(params: {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   sheetCount: number;
   usedLengthCm: number;
   roll: RollConfig;
@@ -669,6 +694,8 @@ export async function saveProjectToLibrary(params: {
     panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
+    textLabels: Array.isArray(params.textLabels) ? params.textLabels : [],
+    manualCutLines: Array.isArray(params.manualCutLines) ? params.manualCutLines : [],
     roll: params.roll,
     spotConfig: params.spotConfig,
     exportSettings: params.exportSettings,
@@ -764,6 +791,8 @@ export async function loadProjectFromLibrary(id: string): Promise<RestoredProjec
     panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
+    textLabels: Array.isArray(record.textLabels) ? record.textLabels : [],
+    manualCutLines: Array.isArray(record.manualCutLines) ? record.manualCutLines : [],
     roll: record.roll,
     spotConfig: record.spotConfig,
     exportSettings: record.exportSettings,
@@ -796,6 +825,8 @@ export async function serializeProjectToFileContent(params: {
   panelDimensionsCm?: PanelDimensionsMap;
   effectiveSheetLengthCm: number;
   activeSheetIndex: number;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   roll: RollConfig;
   spotConfig: SpotWhiteConfig;
   exportSettings: ExportSettings;
@@ -850,6 +881,8 @@ export async function serializeProjectToFileContent(params: {
     panelDimensionsCm: normalizePanelDimensionsMap(params.panelDimensionsCm),
     effectiveSheetLengthCm: params.effectiveSheetLengthCm,
     activeSheetIndex: params.activeSheetIndex,
+    textLabels: Array.isArray(params.textLabels) ? params.textLabels : [],
+    manualCutLines: Array.isArray(params.manualCutLines) ? params.manualCutLines : [],
     roll: params.roll,
     spotConfig: params.spotConfig,
     exportSettings: params.exportSettings,
@@ -915,6 +948,8 @@ export async function serializeSavedProjectIdToFileContent(
     panelDimensionsCm: normalizePanelDimensionsMap(record.panelDimensionsCm),
     effectiveSheetLengthCm: record.effectiveSheetLengthCm || 100,
     activeSheetIndex: record.activeSheetIndex || 0,
+    textLabels: Array.isArray(record.textLabels) ? record.textLabels : [],
+    manualCutLines: Array.isArray(record.manualCutLines) ? record.manualCutLines : [],
     roll: record.roll,
     spotConfig: record.spotConfig,
     exportSettings: record.exportSettings,
@@ -1025,6 +1060,8 @@ export async function parseProjectContent(
     panelDimensionsCm: normalizePanelDimensionsMap(data.panelDimensionsCm),
     effectiveSheetLengthCm: data.effectiveSheetLengthCm || 100,
     activeSheetIndex: data.activeSheetIndex || 0,
+    textLabels: Array.isArray(data.textLabels) ? data.textLabels : [],
+    manualCutLines: Array.isArray(data.manualCutLines) ? data.manualCutLines : [],
     roll: data.roll,
     spotConfig: data.spotConfig,
     exportSettings: data.exportSettings,

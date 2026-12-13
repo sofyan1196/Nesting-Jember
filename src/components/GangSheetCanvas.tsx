@@ -17,12 +17,31 @@ import {
   Redo2,
   AlertTriangle,
   X,
+  Magnet,
+  Grid,
+  FlipHorizontal2,
+  AlignHorizontalJustifyStart,
+  AlignHorizontalJustifyCenter,
+  AlignHorizontalJustifyEnd,
+  AlignVerticalJustifyStart,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignHorizontalSpaceAround,
+  AlignVerticalSpaceAround,
+  Type,
+  Scissors,
 } from 'lucide-react';
 import type {
+  CanvasAlignMode,
+  CanvasCutLine,
+  CanvasSnapConfig,
+  CanvasTextLabel,
   DesignAsset,
+  ItemCutMarkMode,
   PanelDimensionsMap,
   PlacedItem,
   RollConfig,
+  SnapGuideLine,
   SpotWhiteConfig,
   SubstratePreviewMode,
 } from '../types/dtf';
@@ -42,15 +61,27 @@ import {
   getVisiblePanelIndices,
   type PanelViewMode,
 } from '../utils/panelFocus';
+import { computeSmartSnap } from '../utils/canvasLayoutTools';
+import {
+  clampCutLinePosCm,
+  computeItemCutBoxCm,
+  estimateTextLabelBoxCm,
+} from '../utils/canvasAnnotations';
+import { getAssetContourCutLoops } from '../utils/contourCutPath';
 
 interface GangSheetCanvasProps {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   roll: RollConfig;
   sheetHeightCm: number;
   sheetCount: number;
   activeSheetIndex: number;
-  selectedItemId: string | null;
+  selectedItemIds: string[];
+  selectedLabelId?: string | null;
+  selectedCutLineId?: string | null;
+  snapConfig: CanvasSnapConfig;
   substrateMode: SubstratePreviewMode;
   showSpotOverlayOnCanvas: boolean;
   includeColorBar?: boolean;
@@ -66,11 +97,28 @@ interface GangSheetCanvasProps {
   onBeginDragHistory: () => void;
   onMoveItemToSheet: (itemId: string, targetSheetIndex: number) => void;
   onSelectSheet: (index: number) => void;
-  onSelectItem: (itemId: string | null) => void;
-  onMoveItem: (itemId: string, xCm: number, yCm: number) => void;
+  onSelectItems: (itemIds: string[]) => void;
+  onSelectLabel?: (labelId: string | null) => void;
+  onSelectCutLine?: (lineId: string | null) => void;
+  onMoveItems: (moves: Array<{ itemId: string; xCm: number; yCm: number }>) => void;
   onRotateItem: (itemId: string) => void;
-  onDuplicateItem: (itemId: string) => void;
-  onDeleteItem: (itemId: string) => void;
+  onSetItemsAngle: (itemIds: string[], angleDeg: number) => void;
+  onMirrorItems: (itemIds: string[]) => void;
+  onAlignItems: (itemIds: string[], mode: CanvasAlignMode) => void;
+  onSetItemsCutMark?: (itemIds: string[], mode: ItemCutMarkMode, offsetMm?: number) => void;
+  onTogglePanelContourCut?: (sheetIndex: number) => void;
+  onDuplicateItems: (itemIds: string[]) => void;
+  onDeleteItems: (itemIds: string[]) => void;
+  onAddTextLabel?: (sheetIndex: number) => void;
+  onUpdateTextLabel?: (labelId: string, patch: Partial<CanvasTextLabel>) => void;
+  onMoveTextLabel?: (labelId: string, xCm: number, yCm: number) => void;
+  onDuplicateTextLabel?: (labelId: string) => void;
+  onDeleteTextLabel?: (labelId: string) => void;
+  onAddCutLine?: (sheetIndex: number, orientation: 'horizontal' | 'vertical') => void;
+  onUpdateCutLine?: (lineId: string, patch: Partial<CanvasCutLine>) => void;
+  onMoveCutLine?: (lineId: string, posCm: number) => void;
+  onDeleteCutLine?: (lineId: string) => void;
+  onUpdateSnapConfig: (patch: Partial<CanvasSnapConfig>) => void;
   onToggleLockSheet: (sheetIndex: number) => void;
   onLockedEditAttempt: (sheetIndex: number) => void;
   onAutoNest: () => void;
@@ -157,6 +205,7 @@ interface PlacedItemNodeProps {
   isLockedPanel: boolean;
   isDragging: boolean;
   showSpotOverlay: boolean;
+  substrateMode: SubstratePreviewMode;
   onItemPointerDown: (e: React.PointerEvent, item: PlacedItem, isLocked: boolean) => void;
 }
 
@@ -171,6 +220,7 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
     isLockedPanel,
     isDragging,
     showSpotOverlay,
+    substrateMode,
     onItemPointerDown,
   }) => {
     const left = displayXCm * pxPerCm;
@@ -179,30 +229,46 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
     const height = item.heightCm * pxPerCm;
 
     const deg = item.rotationDeg || 0;
+    const isMirrored = Boolean(item.mirrored);
     const unrotW = asset.widthCm * pxPerCm;
     const unrotH = asset.heightCm * pxPerCm;
+    const transformStr = `${deg !== 0 ? `rotate(${deg}deg)` : ''}${
+      isMirrored ? `${deg !== 0 ? ' ' : ''}scaleX(-1)` : ''
+    }`;
     const imgStyle: React.CSSProperties =
-      deg === 0
+      deg === 0 || deg === 180
         ? {
             width: '100%',
             height: '100%',
+            ...(transformStr ? { transform: transformStr } : {}),
           }
-        : deg === 180
-          ? {
-              width: '100%',
-              height: '100%',
-              transform: 'rotate(180deg)',
-            }
-          : {
-              width: unrotW,
-              height: unrotH,
-              maxWidth: 'none',
-              flexShrink: 0,
-              transform: `rotate(${deg}deg)`,
-            };
+        : {
+            width: unrotW,
+            height: unrotH,
+            maxWidth: 'none',
+            flexShrink: 0,
+            transform: transformStr || undefined,
+          };
+
+    const cutMode = item.cutMarkMode || 'none';
+    const cutOffsetMm = item.cutMarkOffsetMm ?? 2;
+    const contourLoops =
+      cutMode === 'contour' ? getAssetContourCutLoops(asset, cutOffsetMm) : [];
+    const useContourSvg = cutMode === 'contour' && contourLoops.length > 0;
+    const contourBaseW = deg === 0 || deg === 180 ? width : unrotW;
+    const contourBaseH = deg === 0 || deg === 180 ? height : unrotH;
+    const cutBox = cutMode !== 'none' && !useContourSvg ? computeItemCutBoxCm(item) : null;
+    const cutLeftPx = cutBox ? (cutBox.xCm - item.xCm) * pxPerCm : 0;
+    const cutTopPx = cutBox ? (cutBox.yCm - item.yCm) * pxPerCm : 0;
+    const cutW = cutBox ? Math.max(4, cutBox.widthCm * pxPerCm) : 0;
+    const cutH = cutBox ? Math.max(4, cutBox.heightCm * pxPerCm) : 0;
+    const cutStroke =
+      substrateMode === 'light_fabric' ? '#0F172A' : '#E2E8F0';
+    const cutCornerLen = Math.min(Math.max(6, pxPerCm * 0.4), cutW * 0.35, cutH * 0.35);
 
     return (
       <div
+        data-testid={`placed-item-${item.id}`}
         onPointerDown={(e) => onItemPointerDown(e, item, isLockedPanel)}
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -235,6 +301,73 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
             className="object-fill pointer-events-none select-none"
           />
 
+          {useContourSvg && (
+            <svg
+              aria-hidden="true"
+              data-testid={`item-cut-mark-${item.id}`}
+              data-cut-mode="contour"
+              width={contourBaseW}
+              height={contourBaseH}
+              style={{
+                width: contourBaseW,
+                height: contourBaseH,
+                transform: transformStr || undefined,
+              }}
+              className="absolute pointer-events-none overflow-visible z-20"
+            >
+              <path
+                d={contourLoops
+                  .map(
+                    (loop) =>
+                      loop
+                        .map(
+                          (pt, idx) =>
+                            `${idx === 0 ? 'M' : 'L'} ${(pt.xNorm * contourBaseW).toFixed(1)} ${(pt.yNorm * contourBaseH).toFixed(1)}`
+                        )
+                        .join(' ') + ' Z'
+                  )
+                  .join(' ')}
+                fill="none"
+                stroke={cutStroke}
+                strokeWidth={1.35}
+                strokeDasharray="4 3"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+
+          {cutBox && cutMode !== 'none' && (
+            <svg
+              aria-hidden="true"
+              data-testid={`item-cut-mark-${item.id}`}
+              data-cut-mode={cutMode}
+              width={cutW}
+              height={cutH}
+              style={{ left: cutLeftPx, top: cutTopPx }}
+              className="absolute pointer-events-none overflow-visible z-20"
+            >
+              {cutMode === 'dashed_box' || cutMode === 'contour' ? (
+                <rect
+                  x={0.5}
+                  y={0.5}
+                  width={Math.max(1, cutW - 1)}
+                  height={Math.max(1, cutH - 1)}
+                  fill="none"
+                  stroke={cutStroke}
+                  strokeWidth={1.2}
+                  strokeDasharray="4 3"
+                />
+              ) : (
+                <path
+                  d={`M 0 ${cutCornerLen} V 0 H ${cutCornerLen} M ${cutW - cutCornerLen} 0 H ${cutW} V ${cutCornerLen} M 0 ${cutH - cutCornerLen} V ${cutH} H ${cutCornerLen} M ${cutW - cutCornerLen} ${cutH} H ${cutW} V ${cutH - cutCornerLen}`}
+                  fill="none"
+                  stroke={cutStroke}
+                  strokeWidth={1.5}
+                />
+              )}
+            </svg>
+          )}
+
           {asset.isPriority && (
             <div
               aria-hidden="true"
@@ -258,12 +391,16 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
               <div
                 style={
                   deg === 0 || deg === 180
-                    ? { width: '100%', height: '100%' }
+                    ? {
+                        width: '100%',
+                        height: '100%',
+                        ...(transformStr ? { transform: transformStr } : {}),
+                      }
                     : {
                         width: unrotW,
                         height: unrotH,
                         flexShrink: 0,
-                        transform: `rotate(${deg}deg)`,
+                        transform: transformStr || undefined,
                       }
                 }
                 className="border border-pink-400/70 bg-pink-500/20"
@@ -279,11 +416,16 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
 export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   assets,
   placedItems,
+  textLabels = [],
+  manualCutLines = [],
   roll,
   sheetHeightCm,
   sheetCount,
   activeSheetIndex,
-  selectedItemId,
+  selectedItemIds,
+  selectedLabelId = null,
+  selectedCutLineId = null,
+  snapConfig,
   substrateMode,
   showSpotOverlayOnCanvas,
   includeColorBar = true,
@@ -299,11 +441,28 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   onBeginDragHistory,
   onMoveItemToSheet,
   onSelectSheet,
-  onSelectItem,
-  onMoveItem,
+  onSelectItems,
+  onSelectLabel,
+  onSelectCutLine,
+  onMoveItems,
   onRotateItem,
-  onDuplicateItem,
-  onDeleteItem,
+  onSetItemsAngle,
+  onMirrorItems,
+  onAlignItems,
+  onSetItemsCutMark,
+  onTogglePanelContourCut,
+  onDuplicateItems,
+  onDeleteItems,
+  onAddTextLabel,
+  onUpdateTextLabel,
+  onMoveTextLabel,
+  onDuplicateTextLabel,
+  onDeleteTextLabel,
+  onAddCutLine,
+  onUpdateCutLine,
+  onMoveCutLine,
+  onDeleteCutLine,
+  onUpdateSnapConfig,
   onToggleLockSheet,
   onLockedEditAttempt,
   onAutoNest,
@@ -319,6 +478,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const panelRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const dragHistoryCapturedRef = useRef<boolean>(false);
+  const labelHistoryCapturedRef = useRef<boolean>(false);
+  const cutLineHistoryCapturedRef = useRef<boolean>(false);
   const pendingZoomScrollRef = useRef<{
     contentX: number;
     contentY: number;
@@ -340,24 +501,81 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     origScrollTop: number;
   } | null>(null);
   const [dragState, setDragState] = useState<{
-    itemId: string;
+    leadItemId: string;
+    sheetIndex: number;
+    startClientX: number;
+    startClientY: number;
+    origPositions: Array<{ itemId: string; origXCm: number; origYCm: number; widthCm: number; heightCm: number }>;
+    leadWidthCm: number;
+    leadHeightCm: number;
+    otherItems: PlacedItem[];
+  } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    sheetIndex: number;
+    positions: Record<string, { xCm: number; yCm: number }>;
+    guides: SnapGuideLine[];
+  } | null>(null);
+  const dragPreviewRef = useRef<{
+    sheetIndex: number;
+    positions: Record<string, { xCm: number; yCm: number }>;
+    guides: SnapGuideLine[];
+  } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+
+  const [labelDragState, setLabelDragState] = useState<{
+    labelId: string;
     sheetIndex: number;
     startClientX: number;
     startClientY: number;
     origXCm: number;
     origYCm: number;
-    itemWidthCm: number;
-    itemHeightCm: number;
-    snapXs: number[];
-    snapYs: number[];
+    widthCm: number;
+    heightCm: number;
+    otherItems: PlacedItem[];
   } | null>(null);
-  const [dragPreview, setDragPreview] = useState<{
-    itemId: string;
+  const [labelDragPreview, setLabelDragPreview] = useState<{
+    labelId: string;
+    sheetIndex: number;
     xCm: number;
     yCm: number;
+    guides: SnapGuideLine[];
   } | null>(null);
-  const dragPreviewRef = useRef<{ itemId: string; xCm: number; yCm: number } | null>(null);
-  const dragRafRef = useRef<number | null>(null);
+  const labelDragPreviewRef = useRef<{
+    labelId: string;
+    sheetIndex: number;
+    xCm: number;
+    yCm: number;
+    guides: SnapGuideLine[];
+  } | null>(null);
+
+  const [cutLineDragState, setCutLineDragState] = useState<{
+    lineId: string;
+    sheetIndex: number;
+    orientation: 'horizontal' | 'vertical';
+    startClientX: number;
+    startClientY: number;
+    origPosCm: number;
+  } | null>(null);
+  const [cutLineDragPreview, setCutLineDragPreview] = useState<{
+    lineId: string;
+    posCm: number;
+  } | null>(null);
+  const cutLineDragPreviewRef = useRef<{
+    lineId: string;
+    posCm: number;
+  } | null>(null);
+
+  const [marqueeState, setMarqueeState] = useState<{
+    sheetIndex: number;
+    artboardRect: DOMRect;
+    startXCm: number;
+    startYCm: number;
+    currXCm: number;
+    currYCm: number;
+    additive: boolean;
+  } | null>(null);
+  const [angleDraft, setAngleDraft] = useState<string>('0');
+  const justFinishedMarqueeRef = useRef<boolean>(false);
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
@@ -518,12 +736,10 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     };
   }, [panState]);
 
-  // Item drag with one-time undo snapshot, precomputed snap targets, rAF batching, and single commit on pointerup
+  // Item drag (supports single or multi-select batch drag + live Smart Snap Guides)
   useEffect(() => {
     if (!dragState) return;
 
-    const minX = 0;
-    const minY = 0;
     const currentPanelW = getPanelWidthCm(
       dragState.sheetIndex,
       roll,
@@ -545,9 +761,14 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       roll.fitToObjects && !isFixedDragPanel
         ? Math.max(roll.lengthCm, currentPanelH)
         : currentPanelH;
-    const maxX = Math.max(0, currentPanelW - dragState.itemWidthCm);
-    const maxY = Math.max(0, dragLimitH - dragState.itemHeightCm);
-    const snapThresholdCm = 0.35;
+    const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
+
+    const leadOrig = dragState.origPositions.find(
+      (p) => p.itemId === dragState.leadItemId
+    ) || dragState.origPositions[0];
+
+    const maxLeadX = Math.max(0, currentPanelW - leadOrig.widthCm);
+    const maxLeadY = Math.max(0, dragLimitH - leadOrig.heightCm);
 
     const handleMove = (e: PointerEvent) => {
       if (
@@ -558,41 +779,49 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         onBeginDragHistory();
       }
 
-      const dxCm = (e.clientX - dragState.startClientX) / pxPerCm;
-      const dyCm = (e.clientY - dragState.startClientY) / pxPerCm;
+      const rawDx = (e.clientX - dragState.startClientX) / pxPerCm;
+      const rawDy = (e.clientY - dragState.startClientY) / pxPerCm;
 
-      let nextX = Math.min(maxX, Math.max(minX, dragState.origXCm + dxCm));
-      let nextY = Math.min(maxY, Math.max(minY, dragState.origYCm + dyCm));
+      const rawLeadX = leadOrig.origXCm + rawDx;
+      const rawLeadY = leadOrig.origYCm + rawDy;
 
-      if (!e.shiftKey) {
-        let bestXDist = snapThresholdCm;
-        for (let i = 0; i < dragState.snapXs.length; i++) {
-          const cx = dragState.snapXs[i];
-          const dist = Math.abs(nextX - cx);
-          if (dist < bestXDist) {
-            bestXDist = dist;
-            nextX = cx;
-          }
-        }
+      const effectiveSnapConfig = e.shiftKey
+        ? { ...snapConfig, enabled: false }
+        : snapConfig;
 
-        let bestYDist = snapThresholdCm;
-        for (let i = 0; i < dragState.snapYs.length; i++) {
-          const cy = dragState.snapYs[i];
-          const dist = Math.abs(nextY - cy);
-          if (dist < bestYDist) {
-            bestYDist = dist;
-            nextY = cy;
-          }
-        }
+      const snapped = computeSmartSnap({
+        rawXCm: rawLeadX,
+        rawYCm: rawLeadY,
+        itemWidthCm: leadOrig.widthCm,
+        itemHeightCm: leadOrig.heightCm,
+        panelWidthCm: currentPanelW,
+        panelHeightCm: dragLimitH,
+        marginCm: roll.marginCm,
+        bottomReserveCm: bottomReserve,
+        gapCm: roll.gapCm,
+        otherItems: dragState.otherItems,
+        snapConfig: effectiveSnapConfig,
+        maxXCm: maxLeadX,
+        maxYCm: maxLeadY,
+      });
 
-        nextX = Math.min(maxX, Math.max(minX, nextX));
-        nextY = Math.min(maxY, Math.max(minY, nextY));
+      const appliedDx = snapped.xCm - leadOrig.origXCm;
+      const appliedDy = snapped.yCm - leadOrig.origYCm;
+      const positions: Record<string, { xCm: number; yCm: number }> = {};
+
+      for (const p of dragState.origPositions) {
+        const itemMaxX = Math.max(0, currentPanelW - p.widthCm);
+        const itemMaxY = Math.max(0, dragLimitH - p.heightCm);
+        positions[p.itemId] = {
+          xCm: Number(Math.min(itemMaxX, Math.max(0, p.origXCm + appliedDx)).toFixed(2)),
+          yCm: Number(Math.min(itemMaxY, Math.max(0, p.origYCm + appliedDy)).toFixed(2)),
+        };
       }
 
       dragPreviewRef.current = {
-        itemId: dragState.itemId,
-        xCm: Number(nextX.toFixed(2)),
-        yCm: Number(nextY.toFixed(2)),
+        sheetIndex: dragState.sheetIndex,
+        positions,
+        guides: snapped.guides,
       };
 
       if (dragRafRef.current === null) {
@@ -610,17 +839,22 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         window.cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = null;
       }
-      const finalPos = dragPreviewRef.current;
+      const finalPreview = dragPreviewRef.current;
       dragPreviewRef.current = null;
       dragHistoryCapturedRef.current = false;
       setDragPreview(null);
       setDragState(null);
-      if (
-        finalPos &&
-        finalPos.itemId === dragState.itemId &&
-        (finalPos.xCm !== dragState.origXCm || finalPos.yCm !== dragState.origYCm)
-      ) {
-        onMoveItem(finalPos.itemId, finalPos.xCm, finalPos.yCm);
+      if (finalPreview) {
+        const moves: Array<{ itemId: string; xCm: number; yCm: number }> = [];
+        for (const orig of dragState.origPositions) {
+          const nextPos = finalPreview.positions[orig.itemId];
+          if (nextPos && (nextPos.xCm !== orig.origXCm || nextPos.yCm !== orig.origYCm)) {
+            moves.push({ itemId: orig.itemId, xCm: nextPos.xCm, yCm: nextPos.yCm });
+          }
+        }
+        if (moves.length > 0) {
+          onMoveItems(moves);
+        }
       }
     };
 
@@ -643,8 +877,227 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     placedItems,
     panelDimensionsCm,
     lockedSheetIndices,
+    snapConfig,
     onBeginDragHistory,
-    onMoveItem,
+    onMoveItems,
+  ]);
+
+  // Marquee box selection pointer move / up
+  useEffect(() => {
+    if (!marqueeState) return;
+    const onMove = (e: PointerEvent) => {
+      const nextXCm = Math.max(0, (e.clientX - marqueeState.artboardRect.left) / pxPerCm);
+      const nextYCm = Math.max(0, (e.clientY - marqueeState.artboardRect.top) / pxPerCm);
+      setMarqueeState((prev) =>
+        prev ? { ...prev, currXCm: nextXCm, currYCm: nextYCm } : null
+      );
+    };
+    const onUp = () => {
+      const minX = Math.min(marqueeState.startXCm, marqueeState.currXCm);
+      const maxX = Math.max(marqueeState.startXCm, marqueeState.currXCm);
+      const minY = Math.min(marqueeState.startYCm, marqueeState.currYCm);
+      const maxY = Math.max(marqueeState.startYCm, marqueeState.currYCm);
+      const draggedEnough = maxX - minX > 0.25 || maxY - minY > 0.25;
+      if (draggedEnough) {
+        justFinishedMarqueeRef.current = true;
+        window.setTimeout(() => {
+          justFinishedMarqueeRef.current = false;
+        }, 50);
+        const hitIds = placedItems
+          .filter(
+            (it) =>
+              it.sheetIndex === marqueeState.sheetIndex &&
+              it.xCm + it.widthCm >= minX &&
+              it.xCm <= maxX &&
+              it.yCm + it.heightCm >= minY &&
+              it.yCm <= maxY
+          )
+          .map((it) => it.id);
+        if (marqueeState.additive) {
+          const merged = Array.from(new Set([...selectedItemIds, ...hitIds]));
+          onSelectItems(merged);
+        } else {
+          onSelectItems(hitIds);
+        }
+      }
+      setMarqueeState(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [marqueeState, pxPerCm, placedItems, selectedItemIds, onSelectItems]);
+
+  // Text Label drag + Smart Snap
+  useEffect(() => {
+    if (!labelDragState) return;
+    const currentPanelW = getPanelWidthCm(
+      labelDragState.sheetIndex,
+      roll,
+      panelDimensionsCm
+    );
+    const currentPanelH = getPanelHeightCm(
+      placedItems,
+      labelDragState.sheetIndex,
+      roll,
+      sheetHeightCm,
+      includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
+    );
+    const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
+    const maxX = Math.max(0, currentPanelW - labelDragState.widthCm);
+    const maxY = Math.max(0, currentPanelH - labelDragState.heightCm);
+
+    const onMove = (e: PointerEvent) => {
+      if (
+        !labelHistoryCapturedRef.current &&
+        Math.hypot(e.clientX - labelDragState.startClientX, e.clientY - labelDragState.startClientY) > 1.5
+      ) {
+        labelHistoryCapturedRef.current = true;
+        onBeginDragHistory();
+      }
+      const rawX = labelDragState.origXCm + (e.clientX - labelDragState.startClientX) / pxPerCm;
+      const rawY = labelDragState.origYCm + (e.clientY - labelDragState.startClientY) / pxPerCm;
+      const effectiveSnap = e.shiftKey ? { ...snapConfig, enabled: false } : snapConfig;
+      const snapped = computeSmartSnap({
+        rawXCm: rawX,
+        rawYCm: rawY,
+        itemWidthCm: labelDragState.widthCm,
+        itemHeightCm: labelDragState.heightCm,
+        panelWidthCm: currentPanelW,
+        panelHeightCm: currentPanelH,
+        marginCm: roll.marginCm,
+        bottomReserveCm: bottomReserve,
+        gapCm: roll.gapCm,
+        otherItems: labelDragState.otherItems,
+        snapConfig: effectiveSnap,
+        maxXCm: maxX,
+        maxYCm: maxY,
+      });
+      const preview = {
+        labelId: labelDragState.labelId,
+        sheetIndex: labelDragState.sheetIndex,
+        xCm: snapped.xCm,
+        yCm: snapped.yCm,
+        guides: snapped.guides,
+      };
+      labelDragPreviewRef.current = preview;
+      setLabelDragPreview(preview);
+    };
+
+    const onUp = () => {
+      const fin = labelDragPreviewRef.current;
+      labelDragPreviewRef.current = null;
+      labelHistoryCapturedRef.current = false;
+      setLabelDragPreview(null);
+      setLabelDragState(null);
+      if (
+        fin &&
+        onMoveTextLabel &&
+        (fin.xCm !== labelDragState.origXCm || fin.yCm !== labelDragState.origYCm)
+      ) {
+        onMoveTextLabel(fin.labelId, fin.xCm, fin.yCm);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [
+    labelDragState,
+    pxPerCm,
+    roll,
+    sheetHeightCm,
+    includeColorBar,
+    placedItems,
+    panelDimensionsCm,
+    lockedSheetIndices,
+    snapConfig,
+    onBeginDragHistory,
+    onMoveTextLabel,
+  ]);
+
+  // Manual Cut Line drag (horizontal or vertical)
+  useEffect(() => {
+    if (!cutLineDragState) return;
+    const currentPanelW = getPanelWidthCm(
+      cutLineDragState.sheetIndex,
+      roll,
+      panelDimensionsCm
+    );
+    const currentPanelH = getPanelHeightCm(
+      placedItems,
+      cutLineDragState.sheetIndex,
+      roll,
+      sheetHeightCm,
+      includeColorBar,
+      panelDimensionsCm,
+      lockedSheetIndices
+    );
+
+    const onMove = (e: PointerEvent) => {
+      if (
+        !cutLineHistoryCapturedRef.current &&
+        Math.hypot(e.clientX - cutLineDragState.startClientX, e.clientY - cutLineDragState.startClientY) > 1.5
+      ) {
+        cutLineHistoryCapturedRef.current = true;
+        onBeginDragHistory();
+      }
+      const deltaCm =
+        cutLineDragState.orientation === 'horizontal'
+          ? (e.clientY - cutLineDragState.startClientY) / pxPerCm
+          : (e.clientX - cutLineDragState.startClientX) / pxPerCm;
+      let rawPos = cutLineDragState.origPosCm + deltaCm;
+      if (snapConfig.snapToGrid && !e.shiftKey && snapConfig.gridStepCm > 0) {
+        rawPos = Math.round(rawPos / snapConfig.gridStepCm) * snapConfig.gridStepCm;
+      }
+      const clamped = clampCutLinePosCm(
+        rawPos,
+        cutLineDragState.orientation,
+        currentPanelW,
+        currentPanelH
+      );
+      const nextPreview = { lineId: cutLineDragState.lineId, posCm: clamped };
+      cutLineDragPreviewRef.current = nextPreview;
+      setCutLineDragPreview(nextPreview);
+    };
+
+    const onUp = () => {
+      const fin = cutLineDragPreviewRef.current;
+      cutLineDragPreviewRef.current = null;
+      cutLineHistoryCapturedRef.current = false;
+      setCutLineDragPreview(null);
+      setCutLineDragState(null);
+      if (fin && onMoveCutLine && fin.posCm !== cutLineDragState.origPosCm) {
+        onMoveCutLine(fin.lineId, fin.posCm);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [
+    cutLineDragState,
+    pxPerCm,
+    roll,
+    sheetHeightCm,
+    includeColorBar,
+    placedItems,
+    panelDimensionsCm,
+    lockedSheetIndices,
+    snapConfig.snapToGrid,
+    snapConfig.gridStepCm,
+    onBeginDragHistory,
+    onMoveCutLine,
   ]);
 
   const handleItemPointerDown = React.useCallback(
@@ -652,73 +1105,79 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       if (e.button === 1 || isSpaceHeld) return;
       e.stopPropagation();
       onSelectSheet(item.sheetIndex);
-      onSelectItem(item.id);
+
+      let nextSelection: string[];
+      if (e.shiftKey) {
+        const exists = selectedItemIds.includes(item.id);
+        const sameSheetExisting = selectedItemIds.filter((id) => {
+          const found = placedItems.find((p) => p.id === id);
+          return found && found.sheetIndex === item.sheetIndex;
+        });
+        nextSelection = exists
+          ? sameSheetExisting.filter((id) => id !== item.id)
+          : [...sameSheetExisting, item.id];
+        onSelectItems(nextSelection);
+      } else if (selectedItemIds.includes(item.id)) {
+        nextSelection = selectedItemIds;
+      } else {
+        nextSelection = [item.id];
+        onSelectItems(nextSelection);
+      }
+      onSelectLabel?.(null);
+      onSelectCutLine?.(null);
+
       if (isLockedPanel) {
         onLockedEditAttempt(item.sheetIndex);
         return;
       }
 
-      const panelW = getPanelWidthCm(item.sheetIndex, roll, panelDimensionsCm);
-      const panelH = getPanelHeightCm(
-        placedItems,
-        item.sheetIndex,
-        roll,
-        sheetHeightCm,
-        includeColorBar,
-        panelDimensionsCm,
-        lockedSheetIndices
+      const activeGroupIds = nextSelection.includes(item.id)
+        ? nextSelection
+        : [item.id];
+      const groupSet = new Set(activeGroupIds);
+      const groupItems = placedItems.filter(
+        (it) => groupSet.has(it.id) && it.sheetIndex === item.sheetIndex
       );
-      const bottomReserve = getBottomReserveCm(roll.marginCm, includeColorBar);
-      const snapXs = [
-        roll.marginCm,
-        Math.max(0, panelW - roll.marginCm - item.widthCm),
-      ];
-      const snapYs = [
-        roll.marginCm,
-        Math.max(0, panelH - bottomReserve - item.heightCm),
-      ];
-      for (const other of placedItems) {
-        if (other.id === item.id || other.sheetIndex !== item.sheetIndex) continue;
-        snapXs.push(
-          other.xCm,
-          other.xCm + other.widthCm + roll.gapCm,
-          other.xCm - roll.gapCm - item.widthCm,
-          other.xCm + other.widthCm - item.widthCm
-        );
-        snapYs.push(
-          other.yCm,
-          other.yCm + other.heightCm + roll.gapCm,
-          other.yCm - roll.gapCm - item.heightCm,
-          other.yCm + other.heightCm - item.heightCm
-        );
-      }
+      if (groupItems.length === 0) return;
+
+      const otherItems = placedItems.filter(
+        (it) => !groupSet.has(it.id) && it.sheetIndex === item.sheetIndex
+      );
 
       dragHistoryCapturedRef.current = false;
-      dragPreviewRef.current = { itemId: item.id, xCm: item.xCm, yCm: item.yCm };
+      const initialPositions: Record<string, { xCm: number; yCm: number }> = {};
+      for (const g of groupItems) {
+        initialPositions[g.id] = { xCm: g.xCm, yCm: g.yCm };
+      }
+      dragPreviewRef.current = {
+        sheetIndex: item.sheetIndex,
+        positions: initialPositions,
+        guides: [],
+      };
       setDragState({
-        itemId: item.id,
+        leadItemId: item.id,
         sheetIndex: item.sheetIndex,
         startClientX: e.clientX,
         startClientY: e.clientY,
-        origXCm: item.xCm,
-        origYCm: item.yCm,
-        itemWidthCm: item.widthCm,
-        itemHeightCm: item.heightCm,
-        snapXs,
-        snapYs,
+        origPositions: groupItems.map((g) => ({
+          itemId: g.id,
+          origXCm: g.xCm,
+          origYCm: g.yCm,
+          widthCm: g.widthCm,
+          heightCm: g.heightCm,
+        })),
+        leadWidthCm: item.widthCm,
+        leadHeightCm: item.heightCm,
+        otherItems,
       });
     },
     [
       isSpaceHeld,
+      selectedItemIds,
       onSelectSheet,
-      onSelectItem,
+      onSelectItems,
       onLockedEditAttempt,
-      roll,
-      sheetHeightCm,
-      includeColorBar,
       placedItems,
-      panelDimensionsCm,
-      lockedSheetIndices,
     ]
   );
 
@@ -781,7 +1240,17 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     [sheetCount, lockedSheetIndices, activeSheetIndex]
   );
 
-  const selectedItem = placedItems.find((it) => it.id === selectedItemId) || null;
+  const selectedItemsList = useMemo(() => {
+    const idSet = new Set(selectedItemIds);
+    return placedItems.filter((it) => idSet.has(it.id));
+  }, [placedItems, selectedItemIds]);
+  const selectedItem = selectedItemsList[0] || null;
+
+  useEffect(() => {
+    if (selectedItem) {
+      setAngleDraft(String(selectedItem.rotationDeg || 0));
+    }
+  }, [selectedItem?.id, selectedItem?.rotationDeg]);
 
   const handleQuickTabClick = (idx: number) => {
     onSelectSheet(idx);
@@ -845,6 +1314,95 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <Redo2 className="w-3.5 h-3.5" />
               <span>Redo</span>
             </button>
+          </div>
+          <div className="flex items-center gap-1 pl-1.5 border-l border-[#34373D] shrink-0">
+            <button
+              type="button"
+              onClick={() => onUpdateSnapConfig({ enabled: !snapConfig.enabled })}
+              title="Aktifkan / matikan Smart Snap Guides (tahan Shift saat seret untuk bebas)"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                snapConfig.enabled
+                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                  : 'border-[#34373D] bg-[#232529] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Magnet className="w-3.5 h-3.5" />
+              <span>Snap</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSnapConfig({ snapToGrid: !snapConfig.snapToGrid })}
+              title="Tampilkan & tempelkan ke Grid 0.5 cm"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                snapConfig.snapToGrid
+                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                  : 'border-[#34373D] bg-[#232529] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Grid className="w-3.5 h-3.5" />
+              <span>Grid</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 pl-1.5 border-l border-[#34373D] shrink-0">
+            <button
+              type="button"
+              data-testid="add-text-label-btn"
+              disabled={!onAddTextLabel || assets.length === 0}
+              onClick={() => onAddTextLabel?.(activeSheetIndex)}
+              title="Tambahkan Teks Label Order / Ukuran langsung ke panel aktif (tajam saat export)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#232529] text-slate-200 hover:text-sky-300 hover:border-sky-500/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            >
+              <Type className="w-3.5 h-3.5 text-sky-400" />
+              <span>+ Label</span>
+            </button>
+            <button
+              type="button"
+              data-testid="add-cut-line-h-btn"
+              disabled={!onAddCutLine || assets.length === 0}
+              onClick={() => onAddCutLine?.(activeSheetIndex, 'horizontal')}
+              title="Tambah garis potong horizontal (CMYK tanpa tinta putih agar mudah gunting film)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#232529] text-slate-200 hover:text-sky-300 hover:border-sky-500/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            >
+              <Scissors className="w-3.5 h-3.5 text-slate-400" />
+              <span>+ Potong H</span>
+            </button>
+            <button
+              type="button"
+              data-testid="add-cut-line-v-btn"
+              disabled={!onAddCutLine || assets.length === 0}
+              onClick={() => onAddCutLine?.(activeSheetIndex, 'vertical')}
+              title="Tambah garis potong vertikal (CMYK tanpa tinta putih agar mudah gunting film)"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#232529] text-slate-200 hover:text-sky-300 hover:border-sky-500/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            >
+              <Scissors className="w-3.5 h-3.5 text-slate-400 rotate-90" />
+              <span>+ Potong V</span>
+            </button>
+            {(() => {
+              const activeSheetItems = placedItems.filter(
+                (it) => it.sheetIndex === activeSheetIndex
+              );
+              const allActiveContour =
+                activeSheetItems.length > 0 &&
+                activeSheetItems.every((it) => it.cutMarkMode === 'contour');
+              return (
+                <button
+                  type="button"
+                  data-testid="toggle-all-contour-cut-btn"
+                  disabled={!onTogglePanelContourCut || activeSheetItems.length === 0}
+                  onClick={() => onTogglePanelContourCut?.(activeSheetIndex)}
+                  title="Pasang atau matikan garis potong mengikuti bentuk kontur semua desain di panel aktif (CMYK saja)"
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    allActiveContour
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-[#34373D] bg-[#232529] text-slate-200 hover:text-sky-300 hover:border-sky-500/50'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Kontur Objek</span>
+                </button>
+              );
+            })()}
           </div>
         </div>
 
@@ -1100,7 +1658,11 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           }
         }}
         onClick={() => {
-          if (!panState) onSelectItem(null);
+          if (!panState && !justFinishedMarqueeRef.current) {
+            onSelectItems([]);
+            onSelectLabel?.(null);
+            onSelectCutLine?.(null);
+          }
         }}
         className={`flex-1 overflow-auto relative p-8 flex flex-col items-center ${
           panState ? 'cursor-grabbing select-none' : isSpaceHeld ? 'cursor-grab' : ''
@@ -1158,10 +1720,17 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 panelDimensionsCm,
                 lockedSheetIndices
               );
-              const dragBottomCm =
-                dragPreview && dragState && dragState.sheetIndex === panel.sheetIndex
-                  ? dragPreview.yCm + dragState.itemHeightCm + bottomReserveCm
-                  : 0;
+              const dragBottomCm = (() => {
+                if (!dragPreview || dragPreview.sheetIndex !== panel.sheetIndex) return 0;
+                let maxB = 0;
+                for (const p of panel.items) {
+                  const pos = dragPreview.positions[p.id];
+                  if (pos) {
+                    maxB = Math.max(maxB, pos.yCm + p.heightCm + bottomReserveCm);
+                  }
+                }
+                return maxB;
+              })();
               const panelHeightCm =
                 roll.fitToObjects &&
                 !isLockedPanel &&
@@ -1347,12 +1916,48 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         height: panelPxH,
                         contain: 'layout style paint',
                       }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || isSpaceHeld) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const xCm = Math.max(0, (e.clientX - rect.left) / pxPerCm);
+                        const yCm = Math.max(0, (e.clientY - rect.top) / pxPerCm);
+                        onSelectSheet(panel.sheetIndex);
+                        setMarqueeState({
+                          sheetIndex: panel.sheetIndex,
+                          artboardRect: rect,
+                          startXCm: xCm,
+                          startYCm: yCm,
+                          currXCm: xCm,
+                          currYCm: yCm,
+                          additive: e.shiftKey,
+                        });
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectSheet(panel.sheetIndex);
-                        onSelectItem(null);
+                        if (!justFinishedMarqueeRef.current && !e.shiftKey) {
+                          onSelectItems([]);
+                          onSelectLabel?.(null);
+                          onSelectCutLine?.(null);
+                        }
                       }}
                     >
+                      {/* Optional 0.5 cm / 1 cm Precision Grid */}
+                      {snapConfig.snapToGrid && (
+                        <div
+                          aria-hidden="true"
+                          className="absolute inset-0 pointer-events-none z-0 opacity-25"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(to right, rgba(56,189,248,0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(56,189,248,0.45) 1px, transparent 1px)',
+                            backgroundSize: `${Math.max(4, snapConfig.gridStepCm * pxPerCm)}px ${Math.max(
+                              4,
+                              snapConfig.gridStepCm * pxPerCm
+                            )}px`,
+                          }}
+                        />
+                      )}
+
                       {/* Margin Safe Guide */}
                       {(roll.marginCm > 0 || includeColorBar) && (
                         <div
@@ -1418,23 +2023,265 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         .map((item) => {
                         const asset = assetMap.get(item.assetId);
                         if (!asset) return null;
-                        const isDragging = Boolean(dragPreview && dragPreview.itemId === item.id);
+                        const dragPos =
+                          dragPreview && dragPreview.sheetIndex === panel.sheetIndex
+                            ? dragPreview.positions[item.id]
+                            : undefined;
+                        const isDragging = Boolean(dragPos);
                         return (
                           <PlacedItemNode
                             key={item.id}
                             item={item}
                             asset={asset}
-                            displayXCm={isDragging && dragPreview ? dragPreview.xCm : item.xCm}
-                            displayYCm={isDragging && dragPreview ? dragPreview.yCm : item.yCm}
+                            displayXCm={dragPos ? dragPos.xCm : item.xCm}
+                            displayYCm={dragPos ? dragPos.yCm : item.yCm}
                             pxPerCm={pxPerCm}
-                            isSelected={item.id === selectedItemId}
+                            isSelected={selectedItemIds.includes(item.id)}
                             isLockedPanel={isLockedPanel}
                             isDragging={isDragging}
                             showSpotOverlay={showSpotOverlayOnCanvas}
+                            substrateMode={substrateMode}
                             onItemPointerDown={handleItemPointerDown}
                           />
                         );
                       })}
+
+                      {/* Production Text Labels (Vector-rendered on export) */}
+                      {textLabels
+                        .filter((lbl) => lbl.sheetIndex === panel.sheetIndex)
+                        .map((label) => {
+                          const isLabelDragging =
+                            labelDragPreview && labelDragPreview.labelId === label.id;
+                          const drawX = isLabelDragging ? labelDragPreview.xCm : label.xCm;
+                          const drawY = isLabelDragging ? labelDragPreview.yCm : label.yCm;
+                          const box = estimateTextLabelBoxCm(label);
+                          const isLabelSelected = selectedLabelId === label.id;
+                          const rot = ((label.rotationDeg || 0) % 360 + 360) % 360;
+                          const fontPx = Math.max(8, Math.round(label.fontSizeCm * pxPerCm));
+
+                          return (
+                            <div
+                              key={label.id}
+                              data-testid={`canvas-text-label-${label.id}`}
+                              onPointerDown={(e) => {
+                                if (e.button !== 0 || isSpaceHeld) return;
+                                e.stopPropagation();
+                                onSelectSheet(panel.sheetIndex);
+                                onSelectItems([]);
+                                onSelectCutLine?.(null);
+                                onSelectLabel?.(label.id);
+                                if (isLockedPanel) {
+                                  onLockedEditAttempt(panel.sheetIndex);
+                                  return;
+                                }
+                                labelHistoryCapturedRef.current = false;
+                                const initPreview = {
+                                  labelId: label.id,
+                                  sheetIndex: panel.sheetIndex,
+                                  xCm: label.xCm,
+                                  yCm: label.yCm,
+                                  guides: [],
+                                };
+                                labelDragPreviewRef.current = initPreview;
+                                setLabelDragState({
+                                  labelId: label.id,
+                                  sheetIndex: panel.sheetIndex,
+                                  startClientX: e.clientX,
+                                  startClientY: e.clientY,
+                                  origXCm: label.xCm,
+                                  origYCm: label.yCm,
+                                  widthCm: box.widthCm,
+                                  heightCm: box.heightCm,
+                                  otherItems: panel.items,
+                                });
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              style={{
+                                transform: `translate3d(${drawX * pxPerCm}px, ${drawY * pxPerCm}px, 0)`,
+                                width: box.widthCm * pxPerCm,
+                                height: box.heightCm * pxPerCm,
+                              }}
+                              className={`absolute top-0 left-0 z-20 flex items-center justify-center select-none ${
+                                isLockedPanel ? 'cursor-default' : 'cursor-move'
+                              } ${
+                                isLabelSelected
+                                  ? 'ring-2 ring-sky-400'
+                                  : 'hover:ring-1 hover:ring-sky-400/70'
+                              }`}
+                            >
+                              <div
+                                style={{
+                                  width: box.unrotWidthCm * pxPerCm,
+                                  height: box.unrotHeightCm * pxPerCm,
+                                  transform: rot !== 0 ? `rotate(${rot}deg)` : undefined,
+                                  backgroundColor: label.withWhiteBacking ? '#FFFFFF' : 'transparent',
+                                  borderColor: label.withWhiteBacking ? '#CBD5E1' : 'transparent',
+                                  borderWidth: label.withWhiteBacking ? 1 : 0,
+                                  color: label.colorHex || '#111827',
+                                  fontSize: fontPx,
+                                }}
+                                className="shrink-0 flex items-center justify-center font-mono-num font-bold leading-none whitespace-nowrap"
+                              >
+                                {label.text || 'LABEL'}
+                              </div>
+                              {showSpotOverlayOnCanvas &&
+                                (label.withWhiteBacking || label.printWhiteUnder) && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="absolute inset-0 border border-pink-400/80 bg-pink-500/20 pointer-events-none"
+                                  />
+                                )}
+                            </div>
+                          );
+                        })}
+
+                      {/* Manual Panel-Wide Cut Divider Lines (CMYK-only by default) */}
+                      {manualCutLines
+                        .filter((line) => line.sheetIndex === panel.sheetIndex)
+                        .map((line) => {
+                          const isLineDragging =
+                            cutLineDragPreview && cutLineDragPreview.lineId === line.id;
+                          const posCm = isLineDragging ? cutLineDragPreview.posCm : line.posCm;
+                          const isLineSelected = selectedCutLineId === line.id;
+                          const strokeHex =
+                            line.colorMode === 'cyan'
+                              ? substrateMode === 'light_fabric'
+                                ? '#0284C7'
+                                : '#38BDF8'
+                              : substrateMode === 'light_fabric'
+                                ? '#0F172A'
+                                : '#E2E8F0';
+                          const isHoriz = line.orientation === 'horizontal';
+
+                          return (
+                            <div
+                              key={line.id}
+                              data-testid={`canvas-cut-line-${line.id}`}
+                              onPointerDown={(e) => {
+                                if (e.button !== 0 || isSpaceHeld) return;
+                                e.stopPropagation();
+                                onSelectSheet(panel.sheetIndex);
+                                onSelectItems([]);
+                                onSelectLabel?.(null);
+                                onSelectCutLine?.(line.id);
+                                if (isLockedPanel) {
+                                  onLockedEditAttempt(panel.sheetIndex);
+                                  return;
+                                }
+                                cutLineHistoryCapturedRef.current = false;
+                                cutLineDragPreviewRef.current = { lineId: line.id, posCm: line.posCm };
+                                setCutLineDragState({
+                                  lineId: line.id,
+                                  sheetIndex: panel.sheetIndex,
+                                  orientation: line.orientation,
+                                  startClientX: e.clientX,
+                                  startClientY: e.clientY,
+                                  origPosCm: line.posCm,
+                                });
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              style={
+                                isHoriz
+                                  ? { top: posCm * pxPerCm - 5, left: 0, right: 0, height: 10 }
+                                  : { left: posCm * pxPerCm - 5, top: 0, bottom: 0, width: 10 }
+                              }
+                              className={`absolute z-20 flex items-center justify-center ${
+                                isLockedPanel
+                                  ? 'cursor-default'
+                                  : isHoriz
+                                    ? 'cursor-ns-resize'
+                                    : 'cursor-ew-resize'
+                              }`}
+                            >
+                              <div
+                                style={
+                                  isHoriz
+                                    ? {
+                                        width: '100%',
+                                        height: 0,
+                                        borderTopWidth: isLineSelected ? 2 : 1.5,
+                                        borderTopStyle: line.style,
+                                        borderTopColor: isLineSelected ? '#38BDF8' : strokeHex,
+                                      }
+                                    : {
+                                        height: '100%',
+                                        width: 0,
+                                        borderLeftWidth: isLineSelected ? 2 : 1.5,
+                                        borderLeftStyle: line.style,
+                                        borderLeftColor: isLineSelected ? '#38BDF8' : strokeHex,
+                                      }
+                                }
+                              />
+                              {(isLineSelected || isLineDragging) && (
+                                <span
+                                  className={`absolute pointer-events-none px-1.5 py-0.5 rounded bg-[#141518]/95 border border-sky-400/70 text-sky-200 font-mono-num text-[9px] leading-none whitespace-nowrap ${
+                                    isHoriz ? 'left-2 -top-3.5' : 'top-2 left-2.5'
+                                  }`}
+                                >
+                                  {isHoriz ? 'Potong Y' : 'Potong X'}: {posCm} cm
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                      {/* Live Smart Snap Guide Hairlines */}
+                      {((dragPreview && dragPreview.sheetIndex === panel.sheetIndex && dragPreview.guides) ||
+                        (labelDragPreview &&
+                          labelDragPreview.sheetIndex === panel.sheetIndex &&
+                          labelDragPreview.guides) ||
+                        []).map((g, gIdx) => {
+                          const isCenter = g.kind === 'center';
+                          const lineColor = isCenter ? 'bg-pink-400' : 'bg-sky-400';
+                          const textColor = isCenter ? 'text-pink-200 bg-[#141518]/90 border-pink-500/50' : 'text-sky-200 bg-[#141518]/90 border-sky-500/50';
+                          if (g.axis === 'x') {
+                            return (
+                              <div
+                                key={`gx_${gIdx}`}
+                                aria-hidden="true"
+                                className={`absolute top-0 bottom-0 w-px ${lineColor} pointer-events-none z-30`}
+                                style={{ left: g.posCm * pxPerCm }}
+                              >
+                                <span
+                                  className={`absolute top-1 left-1 px-1 py-0.5 font-mono-num text-[9px] leading-none border rounded whitespace-nowrap ${textColor}`}
+                                >
+                                  {g.label ? `${g.label} (${g.posCm} cm)` : `${g.posCm} cm`}
+                                </span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div
+                              key={`gy_${gIdx}`}
+                              aria-hidden="true"
+                              className={`absolute left-0 right-0 h-px ${lineColor} pointer-events-none z-30`}
+                              style={{ top: g.posCm * pxPerCm }}
+                            >
+                              <span
+                                className={`absolute left-1 -top-4 px-1 py-0.5 font-mono-num text-[9px] leading-none border rounded whitespace-nowrap ${textColor}`}
+                              >
+                                {g.label ? `${g.label} (${g.posCm} cm)` : `${g.posCm} cm`}
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                      {/* Marquee Drag Selection Box */}
+                      {marqueeState &&
+                        marqueeState.sheetIndex === panel.sheetIndex &&
+                        (Math.abs(marqueeState.currXCm - marqueeState.startXCm) > 0.1 ||
+                          Math.abs(marqueeState.currYCm - marqueeState.startYCm) > 0.1) && (
+                          <div
+                            aria-hidden="true"
+                            className="absolute border border-sky-400 bg-sky-500/15 pointer-events-none z-40"
+                            style={{
+                              left: Math.min(marqueeState.startXCm, marqueeState.currXCm) * pxPerCm,
+                              top: Math.min(marqueeState.startYCm, marqueeState.currYCm) * pxPerCm,
+                              width: Math.abs(marqueeState.currXCm - marqueeState.startXCm) * pxPerCm,
+                              height: Math.abs(marqueeState.currYCm - marqueeState.startYCm) * pxPerCm,
+                            }}
+                          />
+                        )}
                     </div>
                   </div>
                 </div>
@@ -1444,35 +2291,48 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         )}
       </div>
 
-      {/* Selected Item Floating Action Bar */}
-      {selectedItem && (() => {
+      {/* Selected Items Floating Action Bar (Align, Distribute, Mirror H, Free Angle) */}
+      {selectedItemsList.length > 0 && selectedItem && (() => {
         const selectedAsset = assetMap.get(selectedItem.assetId);
         const selectedDpi = selectedAsset ? evaluateAssetDpi(selectedAsset) : null;
-        const isItemLocked = lockedSheetIndices.includes(selectedItem.sheetIndex);
-        const isSelectedDragging = Boolean(dragPreview && dragPreview.itemId === selectedItem.id);
-        const shownX = isSelectedDragging && dragPreview ? dragPreview.xCm : selectedItem.xCm;
-        const shownY = isSelectedDragging && dragPreview ? dragPreview.yCm : selectedItem.yCm;
+        const isMulti = selectedItemsList.length > 1;
+        const isItemLocked = selectedItemsList.every((it) =>
+          lockedSheetIndices.includes(it.sheetIndex)
+        );
+        const anyMirrored = selectedItemsList.some((it) => Boolean(it.mirrored));
+        const dragPos =
+          dragPreview && dragPreview.sheetIndex === selectedItem.sheetIndex
+            ? dragPreview.positions[selectedItem.id]
+            : undefined;
+        const shownX = dragPos ? dragPos.xCm : selectedItem.xCm;
+        const shownY = dragPos ? dragPos.yCm : selectedItem.yCm;
+        const actionIds = selectedItemsList.map((it) => it.id);
+
         return (
           <div
             onClick={(e) => e.stopPropagation()}
+            data-testid="canvas-selection-bar"
             className="shrink-0 mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 bg-[#232529] border border-[#34373D] rounded-md px-3.5 py-2 text-xs shadow-xl"
           >
-            <div className="flex items-center gap-3 font-mono-num text-[11px] text-slate-300 min-w-0">
+            <div className="flex items-center gap-2.5 font-mono-num text-[11px] text-slate-300 min-w-0">
               <span className="font-sans font-medium text-slate-100 truncate max-w-[160px]">
-                {selectedAsset?.name}
+                {isMulti ? `${selectedItemsList.length} desain terpilih` : selectedAsset?.name}
               </span>
               <span className={isItemLocked ? 'text-amber-300' : 'text-sky-300'}>
                 Panel {selectedItem.sheetIndex + 1}
                 {isItemLocked ? ' (Terkunci)' : ''}
               </span>
-              <span>
-                {selectedItem.widthCm} × {selectedItem.heightCm} cm
-              </span>
-              <span className="text-slate-400">
-                X:{shownX} Y:{shownY} cm
-              </span>
-              <span className="text-slate-300">Sudut: {selectedItem.rotationDeg}°</span>
-              {selectedDpi && selectedDpi.level !== 'good' && (
+              {!isMulti && (
+                <>
+                  <span>
+                    {selectedItem.widthCm} × {selectedItem.heightCm} cm
+                  </span>
+                  <span className="text-slate-400">
+                    X:{shownX} Y:{shownY} cm
+                  </span>
+                </>
+              )}
+              {!isMulti && selectedDpi && selectedDpi.level !== 'good' && (
                 <span
                   className={`inline-flex items-center gap-1 ${
                     selectedDpi.level === 'critical' ? 'text-red-400' : 'text-amber-300'
@@ -1483,63 +2343,256 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+              {/* Align & Distribute Tools */}
               {!isItemLocked && (
-                <label className="flex items-center gap-1.5 mr-1 text-[11px] text-slate-400">
-                  <span className="whitespace-nowrap">Pindah ke:</span>
+                <div className="flex items-center bg-[#181A1E] border border-[#34373D] rounded p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'left')}
+                    title={isMulti ? 'Rata Kiri (sesama objek)' : 'Rata Kiri ke Margin Panel'}
+                    aria-label="Rata Kiri"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignHorizontalJustifyStart className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'center_x')}
+                    title={isMulti ? 'Rata Tengah Horizontal' : 'Pusatkan Horizontal di Panel'}
+                    aria-label="Rata Tengah Horizontal"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'right')}
+                    title={isMulti ? 'Rata Kanan (sesama objek)' : 'Rata Kanan ke Margin Panel'}
+                    aria-label="Rata Kanan"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignHorizontalJustifyEnd className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="w-px h-3.5 bg-[#34373D] mx-0.5" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'top')}
+                    title={isMulti ? 'Rata Atas' : 'Rata Atas ke Margin Panel'}
+                    aria-label="Rata Atas"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignVerticalJustifyStart className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'center_y')}
+                    title={isMulti ? 'Rata Tengah Vertikal' : 'Pusatkan Vertikal di Panel'}
+                    aria-label="Rata Tengah Vertikal"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignVerticalJustifyCenter className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAlignItems(actionIds, 'bottom')}
+                    title={isMulti ? 'Rata Bawah' : 'Rata Bawah ke Area Cetak Panel'}
+                    aria-label="Rata Bawah"
+                    className="p-1 rounded text-slate-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                  >
+                    <AlignVerticalJustifyEnd className="w-3.5 h-3.5" />
+                  </button>
+                  {isMulti && (
+                    <>
+                      <span className="w-px h-3.5 bg-[#34373D] mx-0.5" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => onAlignItems(actionIds, 'distribute_x')}
+                        title="Samakan Jarak Horizontal"
+                        aria-label="Sebar Horizontal"
+                        className="p-1 rounded text-sky-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                      >
+                        <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAlignItems(actionIds, 'distribute_y')}
+                        title="Samakan Jarak Vertikal"
+                        aria-label="Sebar Vertikal"
+                        className="p-1 rounded text-sky-300 hover:bg-[#2C3038] hover:text-white transition-colors"
+                      >
+                        <AlignVerticalSpaceAround className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {!isMulti && !isItemLocked && (
+                <label className="flex items-center gap-1.5 mr-0.5 text-[11px] text-slate-400">
+                  <span className="whitespace-nowrap">Panel:</span>
                   <select
                     value={String(selectedItem.sheetIndex)}
                     onChange={(e) =>
                       onMoveItemToSheet(selectedItem.id, parseInt(e.target.value, 10))
                     }
-                    className="font-mono-num text-[11px] bg-[#1A1B1E] border border-[#34373D] rounded px-2 py-1 text-slate-200 focus:outline-none focus:border-sky-500"
+                    className="font-mono-num text-[11px] bg-[#1A1B1E] border border-[#34373D] rounded px-1.5 py-1 text-slate-200 focus:outline-none focus:border-sky-500"
                   >
                     {Array.from({ length: sheetCount }).map((_, idx) => {
                       const locked = lockedSheetIndices.includes(idx);
                       return (
                         <option key={idx} value={String(idx)} disabled={locked}>
                           Panel {idx + 1}
-                          {locked ? ' (Terkunci)' : idx === selectedItem.sheetIndex ? ' (Aktif)' : ''}
+                          {locked ? ' (Terkunci)' : ''}
                         </option>
                       );
                     })}
                     <option value={String(sheetCount)}>
-                      + Panel {sheetCount + 1} (Baru)
+                      + Panel {sheetCount + 1}
                     </option>
                   </select>
                 </label>
               )}
+
+              {/* Mirror Horizontal */}
               <button
                 type="button"
-                onClick={() => onRotateItem(selectedItem.id)}
-                title="Putar desain +90° (R)"
-                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
+                disabled={isItemLocked}
+                onClick={() => onMirrorItems(actionIds)}
+                title="Balik cermin horizontal (Mirror H) untuk objek terpilih"
+                className={`flex items-center gap-1 px-2 py-1 rounded border transition-colors whitespace-nowrap disabled:opacity-40 ${
+                  anyMirrored
+                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                    : 'border-[#34373D] bg-[#1A1B1E] text-slate-200 hover:bg-[#31343B]'
+                }`}
               >
-                <RotateCw className="w-3.5 h-3.5 text-sky-400" />
-                <span>Putar +90°</span>
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
+                <span>Mirror H</span>
               </button>
+
+              {/* Per-Item Cut Marks Selector */}
+              {onSetItemsCutMark && (
+                <div className="flex items-center bg-[#1A1B1E] border border-[#34373D] rounded px-1.5 py-0.5 gap-1">
+                  <Scissors className="w-3 h-3 text-slate-400 shrink-0" />
+                  <select
+                    aria-label="Mode garis potong objek"
+                    data-testid="item-cut-mark-select"
+                    disabled={isItemLocked}
+                    value={selectedItem.cutMarkMode || 'none'}
+                    onChange={(e) =>
+                      onSetItemsCutMark(
+                        actionIds,
+                        e.target.value as ItemCutMarkMode,
+                        selectedItem.cutMarkOffsetMm ?? 2
+                      )
+                    }
+                    className="text-[11px] bg-transparent text-slate-200 focus:outline-none disabled:opacity-40"
+                  >
+                    <option value="none" className="bg-[#1A1B1E]">Potong: Off</option>
+                    <option value="contour" className="bg-[#1A1B1E]">Ikuti Objek (Kontur)</option>
+                    <option value="corner_marks" className="bg-[#1A1B1E]">Sudut L</option>
+                    <option value="dashed_box" className="bg-[#1A1B1E]">Garis Putus</option>
+                  </select>
+                  {(selectedItem.cutMarkMode || 'none') !== 'none' && (
+                    <>
+                      <input
+                        type="number"
+                        min={0}
+                        max={8}
+                        step={0.5}
+                        disabled={isItemLocked}
+                        aria-label="Jarak offset garis potong (mm)"
+                        data-testid="item-cut-mark-offset-input"
+                        value={selectedItem.cutMarkOffsetMm ?? 2}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (Number.isFinite(v)) {
+                            onSetItemsCutMark(
+                              actionIds,
+                              selectedItem.cutMarkMode || 'contour',
+                              Math.max(0, Math.min(8, v))
+                            );
+                          }
+                        }}
+                        className="w-8 text-right font-mono-num text-[11px] bg-[#141518] border border-[#34373D] rounded px-1 text-slate-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      />
+                      <span className="font-mono-num text-[10px] text-slate-400">mm</span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Free Rotation Angle Input + +90° */}
+              <div className="flex items-center bg-[#1A1B1E] border border-[#34373D] rounded px-1.5 py-0.5 gap-1">
+                <input
+                  type="number"
+                  min={0}
+                  max={359}
+                  step={5}
+                  disabled={isItemLocked}
+                  aria-label="Sudut rotasi kustom (derajat)"
+                  value={angleDraft}
+                  onChange={(e) => setAngleDraft(e.target.value)}
+                  onBlur={() => {
+                    const parsed = parseFloat(angleDraft);
+                    if (Number.isFinite(parsed)) {
+                      onSetItemsAngle(actionIds, parsed);
+                    } else {
+                      setAngleDraft(String(selectedItem.rotationDeg || 0));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const parsed = parseFloat(angleDraft);
+                      if (Number.isFinite(parsed)) {
+                        onSetItemsAngle(actionIds, parsed);
+                      }
+                    }
+                  }}
+                  className="w-10 text-right font-mono-num text-[11px] bg-transparent text-slate-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                />
+                <span className="font-mono-num text-[10px] text-slate-400">°</span>
+                <button
+                  type="button"
+                  disabled={isItemLocked}
+                  onClick={() => onRotateItem(selectedItem.id)}
+                  title="Putar desain +90° (R)"
+                  className="flex items-center gap-1 pl-1.5 ml-0.5 border-l border-[#34373D] text-slate-200 hover:text-sky-300 transition-colors whitespace-nowrap disabled:opacity-40"
+                >
+                  <RotateCw className="w-3 h-3 text-sky-400" />
+                  <span>+90°</span>
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => onDuplicateItem(selectedItem.id)}
-                title="Duplikat desain di panel (Ctrl+D)"
-                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
+                disabled={isItemLocked}
+                onClick={() => onDuplicateItems(actionIds)}
+                title="Duplikat desain terpilih (Ctrl+D)"
+                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap disabled:opacity-40"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>Duplikat</span>
               </button>
+
+              {!isMulti && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSpotInspector(selectedItem.assetId)}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
+                >
+                  <Eye className="w-3.5 h-3.5 text-pink-400" />
+                  <span>Spot White</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => onOpenSpotInspector(selectedItem.assetId)}
-                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 transition-colors whitespace-nowrap"
-              >
-                <Eye className="w-3.5 h-3.5 text-pink-400" />
-                <span>Spot White</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onDeleteItem(selectedItem.id)}
+                disabled={isItemLocked}
+                onClick={() => onDeleteItems(actionIds)}
                 title="Hapus desain terpilih (Del / Backspace)"
-                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-950/60 text-red-400 transition-colors whitespace-nowrap"
+                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-950/60 text-red-400 transition-colors whitespace-nowrap disabled:opacity-40"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Hapus</span>
@@ -1548,6 +2601,252 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
           </div>
         );
       })()}
+
+      {/* Selected Text Label Action Bar */}
+      {selectedItemsList.length === 0 &&
+        selectedLabelId &&
+        (() => {
+          const activeLabel = textLabels.find((l) => l.id === selectedLabelId);
+          if (!activeLabel) return null;
+          const isLblLocked = lockedSheetIndices.includes(activeLabel.sheetIndex);
+          const swatches = ['#111827', '#FFFFFF', '#DC2626', '#0284C7'];
+
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              data-testid="label-selection-bar"
+              className="shrink-0 mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 bg-[#232529] border border-[#34373D] rounded-md px-3.5 py-2 text-xs shadow-xl"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="font-medium text-sky-300 whitespace-nowrap">
+                  Label · Panel {activeLabel.sheetIndex + 1}
+                  {isLblLocked ? ' (Terkunci)' : ''}
+                </span>
+                <input
+                  type="text"
+                  maxLength={64}
+                  disabled={isLblLocked}
+                  aria-label="Teks label produksi"
+                  data-testid="selected-label-text-input"
+                  value={activeLabel.text}
+                  onChange={(e) =>
+                    onUpdateTextLabel?.(activeLabel.id, { text: e.target.value })
+                  }
+                  className="w-48 font-mono-num text-xs bg-[#141518] border border-[#34373D] rounded px-2 py-1 text-slate-100 focus:outline-none focus:border-sky-500 disabled:opacity-40"
+                />
+                <label className="flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>Ukuran</span>
+                  <input
+                    type="number"
+                    min={0.25}
+                    max={2}
+                    step={0.05}
+                    disabled={isLblLocked}
+                    value={activeLabel.fontSizeCm}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      if (Number.isFinite(v)) {
+                        onUpdateTextLabel?.(activeLabel.id, {
+                          fontSizeCm: Math.max(0.25, Math.min(2, Number(v.toFixed(2)))),
+                        });
+                      }
+                    }}
+                    className="w-14 font-mono-num text-xs bg-[#141518] border border-[#34373D] rounded px-1.5 py-1 text-slate-100 focus:outline-none focus:border-sky-500"
+                  />
+                  <span>cm</span>
+                </label>
+                <div className="flex items-center gap-1 bg-[#141518] border border-[#34373D] rounded px-1.5 py-1">
+                  {swatches.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      disabled={isLblLocked}
+                      aria-label={`Warna label ${hex}`}
+                      onClick={() =>
+                        onUpdateTextLabel?.(activeLabel.id, { colorHex: hex })
+                      }
+                      style={{ backgroundColor: hex }}
+                      className={`w-4 h-4 rounded-sm border transition-transform ${
+                        activeLabel.colorHex === hex
+                          ? 'border-sky-400 scale-110'
+                          : 'border-slate-500/70'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isLblLocked}
+                  onClick={() =>
+                    onUpdateTextLabel?.(activeLabel.id, {
+                      withWhiteBacking: !activeLabel.withWhiteBacking,
+                    })
+                  }
+                  className={`px-2 py-1 rounded border text-[11px] transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    activeLabel.withWhiteBacking
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+                      : 'border-[#34373D] bg-[#1A1B1E] text-slate-300'
+                  }`}
+                >
+                  Latar Putih
+                </button>
+                <button
+                  type="button"
+                  disabled={isLblLocked}
+                  onClick={() =>
+                    onUpdateTextLabel?.(activeLabel.id, {
+                      printWhiteUnder: !activeLabel.printWhiteUnder,
+                    })
+                  }
+                  title="Paksa tinta Spot White di bawah teks agar terbaca di kaos gelap"
+                  className={`px-2 py-1 rounded border text-[11px] transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    activeLabel.printWhiteUnder
+                      ? 'border-pink-500/50 bg-pink-500/15 text-pink-200'
+                      : 'border-[#34373D] bg-[#1A1B1E] text-slate-300'
+                  }`}
+                >
+                  Tinta Putih
+                </button>
+                <button
+                  type="button"
+                  disabled={isLblLocked}
+                  onClick={() =>
+                    onUpdateTextLabel?.(activeLabel.id, {
+                      rotationDeg: (((activeLabel.rotationDeg || 0) + 90) % 360) as
+                        | 0
+                        | 90
+                        | 180
+                        | 270,
+                    })
+                  }
+                  className="flex items-center gap-1 px-2 py-1 rounded border border-[#34373D] bg-[#1A1B1E] text-slate-200 hover:text-sky-300 whitespace-nowrap disabled:opacity-40"
+                >
+                  <RotateCw className="w-3 h-3 text-sky-400" />
+                  <span>+90°</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLblLocked}
+                  onClick={() => onDuplicateTextLabel?.(activeLabel.id)}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#31343B] text-slate-200 whitespace-nowrap disabled:opacity-40"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Duplikat</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLblLocked}
+                  onClick={() => onDeleteTextLabel?.(activeLabel.id)}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-950/60 text-red-400 whitespace-nowrap disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* Selected Manual Cut Line Action Bar */}
+      {selectedItemsList.length === 0 &&
+        !selectedLabelId &&
+        selectedCutLineId &&
+        (() => {
+          const activeLine = manualCutLines.find((l) => l.id === selectedCutLineId);
+          if (!activeLine) return null;
+          const isLineLocked = lockedSheetIndices.includes(activeLine.sheetIndex);
+
+          return (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              data-testid="cutline-selection-bar"
+              className="shrink-0 mx-4 mb-3 flex flex-wrap items-center justify-between gap-2 bg-[#232529] border border-[#34373D] rounded-md px-3.5 py-2 text-xs shadow-xl"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-medium text-sky-300 whitespace-nowrap">
+                  Garis Potong {activeLine.orientation === 'horizontal' ? 'Horizontal' : 'Vertikal'} · Panel{' '}
+                  {activeLine.sheetIndex + 1}
+                  {isLineLocked ? ' (Terkunci)' : ''}
+                </span>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <span>{activeLine.orientation === 'horizontal' ? 'Posisi Y' : 'Posisi X'}</span>
+                  <input
+                    type="number"
+                    min={0.2}
+                    max={500}
+                    step={0.5}
+                    disabled={isLineLocked}
+                    value={activeLine.posCm}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      if (Number.isFinite(v)) {
+                        onMoveCutLine?.(activeLine.id, v);
+                      }
+                    }}
+                    className="w-16 font-mono-num text-xs bg-[#141518] border border-[#34373D] rounded px-2 py-1 text-slate-100 focus:outline-none focus:border-sky-500"
+                  />
+                  <span>cm</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={isLineLocked}
+                  onClick={() =>
+                    onUpdateCutLine?.(activeLine.id, {
+                      style: activeLine.style === 'dashed' ? 'solid' : 'dashed',
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-[#34373D] bg-[#1A1B1E] text-slate-200 hover:border-sky-500/50 text-[11px] whitespace-nowrap disabled:opacity-40"
+                >
+                  {activeLine.style === 'dashed' ? 'Garis Putus-putus' : 'Garis Solid'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isLineLocked}
+                  onClick={() =>
+                    onUpdateCutLine?.(activeLine.id, {
+                      colorMode: activeLine.colorMode === 'cyan' ? 'dark' : 'cyan',
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-[#34373D] bg-[#1A1B1E] text-slate-200 hover:border-sky-500/50 text-[11px] whitespace-nowrap disabled:opacity-40"
+                >
+                  Warna: {activeLine.colorMode === 'cyan' ? 'Cyan' : 'Gelap'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isLineLocked}
+                  onClick={() =>
+                    onUpdateCutLine?.(activeLine.id, {
+                      skipWhiteInk: !activeLine.skipWhiteInk,
+                    })
+                  }
+                  title="Jika aktif, garis potong dicetak CMYK saja tanpa tinta putih sehingga lem tidak menempel di kaos"
+                  className={`px-2.5 py-1 rounded border text-[11px] transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    activeLine.skipWhiteInk
+                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                      : 'border-pink-500/50 bg-pink-500/15 text-pink-200'
+                  }`}
+                >
+                  {activeLine.skipWhiteInk ? 'CMYK Saja (0% Putih)' : 'Dengan Tinta Putih'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isLineLocked}
+                  onClick={() => onDeleteCutLine?.(activeLine.id)}
+                  className="flex items-center gap-1 px-2 py-1 rounded hover:bg-red-950/60 text-red-400 whitespace-nowrap disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
     </section>
   );
 };

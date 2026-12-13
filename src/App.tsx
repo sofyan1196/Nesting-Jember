@@ -14,18 +14,30 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { ColorCalibrationModal } from './components/ColorCalibrationModal';
 import { PantoneChartModal } from './components/PantoneChartModal';
 import { UserManualModal } from './components/UserManualModal';
+import { ShopProfilesModal } from './components/ShopProfilesModal';
+import { ShopOnboardingModal } from './components/ShopOnboardingModal';
+import { ManualCropModal } from './components/ManualCropModal';
 import { SplashScreen } from './components/SplashScreen';
 import { BRANDING } from './config/branding';
 import type {
+  CanvasAlignMode,
+  CanvasCutLine,
+  CanvasSnapConfig,
+  CanvasTextLabel,
   CustomIccMetadata,
   DesignAsset,
   ExportSettings,
   ImportCandidate,
   ImportSession,
+  ItemCutMarkMode,
+  MachineProfile,
+  ManualCropRectPx,
   PanelDimensionsMap,
   PlacedItem,
   RollConfig,
   RotationDeg,
+  ShopProfile,
+  SpotPreviewLayerMode,
   SpotWhiteConfig,
   SubstratePreviewMode,
   WorkspaceTab,
@@ -120,10 +132,39 @@ import {
   exportAssetToPngBlob,
   triggerBlobDownload,
 } from './utils/assetArchive';
+import {
+  DEFAULT_CANVAS_SNAP_CONFIG,
+  alignOrDistributeItems,
+  setItemsRotationAngle,
+  toggleItemsMirror,
+} from './utils/canvasLayoutTools';
+import { createMitigatedAssetCanvas } from './utils/dtfPreflight';
+import {
+  clampCutLinePosCm,
+  clampTextLabelPosition,
+  computeCroppedAssetPhysicalSize,
+  createDefaultTextLabel,
+  cropDesignAssetByPx,
+} from './utils/canvasAnnotations';
+import { makeThumbUrl } from './utils/canvasTrimmer';
+import {
+  createMachineProfileFromState,
+  deleteMachineProfile,
+  duplicateMachineProfile,
+  exportProfilesBundleJson,
+  loadMachineProfiles,
+  loadShopProfile,
+  parseProfilesBundleJson,
+  resetFactoryCommercialDefaults,
+  saveMachineProfiles,
+  saveShopProfile,
+} from './utils/shopProfiles';
 
 interface HistorySnapshot {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
+  textLabels: CanvasTextLabel[];
+  manualCutLines: CanvasCutLine[];
   lockedSheetIndices: number[];
   panelRepeatCounts: Record<number, number>;
   panelDimensionsCm: PanelDimensionsMap;
@@ -236,11 +277,24 @@ export default function App() {
   const [exportSettings, setExportSettings] = useState<ExportSettings>(saved.exportSettings);
 
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [textLabels, setTextLabels] = useState<CanvasTextLabel[]>([]);
+  const [manualCutLines, setManualCutLines] = useState<CanvasCutLine[]>([]);
+  const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null);
+  const [selectedCutLineId, setSelectedCutLineId] = useState<string | null>(null);
+  const [cropAssetId, setCropAssetId] = useState<string | null>(null);
+  const labelEditBurstRef = useRef<boolean>(false);
+  const labelEditBurstTimerRef = useRef<number | null>(null);
+  const selectedItemId = selectedItemIds[0] ?? null;
+  const setSelectedItemId = useCallback((id: string | null) => {
+    setSelectedItemIds(id ? [id] : []);
+  }, []);
+  const [snapConfig, setSnapConfig] = useState<CanvasSnapConfig>(DEFAULT_CANVAS_SNAP_CONFIG);
   const [activeSheetIndex, setActiveSheetIndex] = useState<number>(0);
 
   const [substrateMode, setSubstrateMode] = useState<SubstratePreviewMode>('transparent');
   const [showSpotOverlayOnCanvas, setShowSpotOverlayOnCanvas] = useState<boolean>(false);
+  const [spotInitialLayerMode, setSpotInitialLayerMode] = useState<SpotPreviewLayerMode | undefined>(undefined);
 
   const [isParsing, setIsParsing] = useState<boolean>(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -264,6 +318,11 @@ export default function App() {
   const [isColorModalOpen, setIsColorModalOpen] = useState<boolean>(false);
   const [isPantoneModalOpen, setIsPantoneModalOpen] = useState<boolean>(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
+  const [isShopProfilesModalOpen, setIsShopProfilesModalOpen] = useState<boolean>(false);
+  const [isOnboardingModalOpen, setIsOnboardingModalOpen] = useState<boolean>(false);
+  const [machineProfiles, setMachineProfiles] = useState<MachineProfile[]>(() => loadMachineProfiles());
+  const [shopProfile, setShopProfile] = useState<ShopProfile>(() => loadShopProfile());
+  const [onboardingBannerDismissed, setOnboardingBannerDismissed] = useState<boolean>(false);
   const [customIccBytes, setCustomIccBytes] = useState<Uint8Array | null>(null);
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const globalImportInputRef = useRef<HTMLInputElement>(null);
@@ -308,6 +367,8 @@ export default function App() {
   const stateSnapshotRef = useRef<HistorySnapshot>({
     assets: [],
     placedItems: [],
+    textLabels: [],
+    manualCutLines: [],
     lockedSheetIndices: [],
     panelRepeatCounts: {},
     panelDimensionsCm: {},
@@ -319,6 +380,8 @@ export default function App() {
   stateSnapshotRef.current = {
     assets,
     placedItems,
+    textLabels,
+    manualCutLines,
     lockedSheetIndices,
     panelRepeatCounts,
     panelDimensionsCm,
@@ -472,6 +535,8 @@ export default function App() {
           });
           setAssets(restored.assets);
           setPlacedItems(restored.placedItems);
+          setTextLabels(restored.textLabels || []);
+          setManualCutLines(restored.manualCutLines || []);
           setLockedSheetIndices(restored.lockedSheetIndices);
           setPanelRepeatCounts(normalizePanelRepeatCounts(restored.panelRepeatCounts));
           setPanelDimensionsCm(restoredDimensions);
@@ -517,6 +582,8 @@ export default function App() {
         askSaveLocationEachSave,
         assets,
         placedItems,
+        textLabels,
+        manualCutLines,
         lockedSheetIndices,
         panelRepeatCounts,
         panelDimensionsCm,
@@ -535,6 +602,8 @@ export default function App() {
     askSaveLocationEachSave,
     assets,
     placedItems,
+    textLabels,
+    manualCutLines,
     lockedSheetIndices,
     panelRepeatCounts,
     panelDimensionsCm,
@@ -562,6 +631,8 @@ export default function App() {
     return {
       assets: snap.assets.map((a) => ({ ...a })),
       placedItems: snap.placedItems.map((it) => ({ ...it })),
+      textLabels: snap.textLabels.map((l) => ({ ...l })),
+      manualCutLines: snap.manualCutLines.map((c) => ({ ...c })),
       lockedSheetIndices: [...snap.lockedSheetIndices],
       panelRepeatCounts: { ...snap.panelRepeatCounts },
       panelDimensionsCm: clonedDims,
@@ -581,14 +652,22 @@ export default function App() {
   const applySnapshot = useCallback((snap: HistorySnapshot) => {
     setAssets(snap.assets);
     setPlacedItems(snap.placedItems);
+    setTextLabels(snap.textLabels || []);
+    setManualCutLines(snap.manualCutLines || []);
     setLockedSheetIndices(snap.lockedSheetIndices);
     setPanelRepeatCounts(normalizePanelRepeatCounts(snap.panelRepeatCounts));
     setPanelDimensionsCm(normalizePanelDimensionsMap(snap.panelDimensionsCm));
     setEffectiveSheetLengthCm(snap.effectiveSheetLengthCm);
     setUnplacedCount(snap.unplacedCount);
     setActiveSheetIndex(snap.activeSheetIndex);
-    setSelectedItemId((prev) =>
-      prev && snap.placedItems.some((it) => it.id === prev) ? prev : null
+    setSelectedItemIds((prev) =>
+      prev.filter((id) => snap.placedItems.some((it) => it.id === id))
+    );
+    setSelectedLabelId((prev) =>
+      prev && (snap.textLabels || []).some((l) => l.id === prev) ? prev : null
+    );
+    setSelectedCutLineId((prev) =>
+      prev && (snap.manualCutLines || []).some((c) => c.id === prev) ? prev : null
     );
     setSelectedAssetId((prev) =>
       prev && snap.assets.some((a) => a.id === prev)
@@ -911,6 +990,8 @@ export default function App() {
         saveWorkspaceState({
           assets: current.assets,
           placedItems: current.placedItems,
+          textLabels: current.textLabels,
+          manualCutLines: current.manualCutLines,
           lockedSheetIndices: nextLocked,
           panelRepeatCounts: current.panelRepeatCounts,
           panelDimensionsCm: frozenDims,
@@ -1586,16 +1667,28 @@ export default function App() {
   };
 
   const handleResetWorkspace = useCallback(() => {
-    if (assets.length === 0 && placedItems.length === 0) return;
+    if (
+      assets.length === 0 &&
+      placedItems.length === 0 &&
+      textLabels.length === 0 &&
+      manualCutLines.length === 0
+    ) {
+      return;
+    }
     pushHistory();
     setAssets([]);
     setPlacedItems([]);
+    setTextLabels([]);
+    setManualCutLines([]);
     setLockedSheetIndices([]);
     setPanelRepeatCounts({});
     setPanelDimensionsCm({});
     setUnplacedCount(0);
     setSelectedAssetId(null);
     setSelectedItemId(null);
+    setSelectedLabelId(null);
+    setSelectedCutLineId(null);
+    setCropAssetId(null);
     setActiveSheetIndex(0);
     setEffectiveSheetLengthCm(roll.lengthCm);
     setActiveProjectId(null);
@@ -1605,11 +1698,26 @@ export default function App() {
     setCarryoverSavePrompt(null);
     clearSavedWorkspace().catch(() => {});
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
-  }, [assets.length, placedItems.length, pushHistory, roll.lengthCm, showToast]);
+  }, [
+    assets.length,
+    placedItems.length,
+    textLabels.length,
+    manualCutLines.length,
+    pushHistory,
+    roll.lengthCm,
+    setSelectedItemId,
+    showToast,
+  ]);
 
   const handleCloseSheet = useCallback(
     (targetSheetIndex: number) => {
-      if (assets.length === 0 && placedItems.length === 0 && lockedSheetIndices.length === 0) {
+      if (
+        assets.length === 0 &&
+        placedItems.length === 0 &&
+        lockedSheetIndices.length === 0 &&
+        textLabels.length === 0 &&
+        manualCutLines.length === 0
+      ) {
         return;
       }
       pushHistory();
@@ -1617,6 +1725,8 @@ export default function App() {
         targetSheetIndex,
         assets,
         placedItems,
+        textLabels,
+        manualCutLines,
         lockedSheetIndices,
         panelRepeatCounts,
         panelDimensionsCm,
@@ -1627,12 +1737,20 @@ export default function App() {
 
       setAssets(res.assets);
       setPlacedItems(res.placedItems);
+      setTextLabels(res.textLabels);
+      setManualCutLines(res.manualCutLines);
       setLockedSheetIndices(res.lockedSheetIndices);
       setPanelRepeatCounts(res.panelRepeatCounts);
       setPanelDimensionsCm(res.panelDimensionsCm);
       setActiveSheetIndex(res.activeSheetIndex);
       setSelectedItemId(res.selectedItemId);
       setSelectedAssetId(res.selectedAssetId);
+      setSelectedLabelId((prev) =>
+        prev && res.textLabels.some((l) => l.id === prev) ? prev : null
+      );
+      setSelectedCutLineId((prev) =>
+        prev && res.manualCutLines.some((c) => c.id === prev) ? prev : null
+      );
 
       const todayKey = getTodayDateKey();
       const rolled = rolloverProjectContextToToday({
@@ -1700,6 +1818,8 @@ export default function App() {
     [
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -1713,6 +1833,7 @@ export default function App() {
       exportSettings.includeColorBar,
       exportSettings.filePrefix,
       pushHistory,
+      setSelectedItemId,
       showToast,
     ]
   );
@@ -1723,6 +1844,8 @@ export default function App() {
     const res = closeLockedPanelsAndReindex({
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -1733,12 +1856,20 @@ export default function App() {
 
     setAssets(res.assets);
     setPlacedItems(res.placedItems);
+    setTextLabels(res.textLabels);
+    setManualCutLines(res.manualCutLines);
     setLockedSheetIndices(res.lockedSheetIndices);
     setPanelRepeatCounts(res.panelRepeatCounts);
     setPanelDimensionsCm(res.panelDimensionsCm);
     setActiveSheetIndex(res.activeSheetIndex);
     setSelectedItemId(res.selectedItemId);
     setSelectedAssetId(res.selectedAssetId);
+    setSelectedLabelId((prev) =>
+      prev && res.textLabels.some((l) => l.id === prev) ? prev : null
+    );
+    setSelectedCutLineId((prev) =>
+      prev && res.manualCutLines.some((c) => c.id === prev) ? prev : null
+    );
 
     const todayKey = getTodayDateKey();
     const rolled = rolloverProjectContextToToday({
@@ -1800,6 +1931,8 @@ export default function App() {
     lockedSheetIndices,
     assets,
     placedItems,
+    textLabels,
+    manualCutLines,
     panelRepeatCounts,
     panelDimensionsCm,
     activeSheetIndex,
@@ -1812,6 +1945,7 @@ export default function App() {
     exportSettings.includeColorBar,
     exportSettings.filePrefix,
     pushHistory,
+    setSelectedItemId,
     showToast,
   ]);
 
@@ -1851,16 +1985,20 @@ export default function App() {
     [roll, activeSheetIndex, lockedSheetIndices, panelDimensionsCm, exportSettings.includeColorBar]
   );
 
-  const handleMoveItem = useCallback(
-    (itemId: string, xCm: number, yCm: number) => {
-      const target = placedItems.find((it) => it.id === itemId);
+  const handleMoveItems = useCallback(
+    (moves: Array<{ itemId: string; xCm: number; yCm: number }>) => {
+      if (moves.length === 0) return;
+      const moveMap = new Map(moves.map((m) => [m.itemId, m]));
+      let touchedSheet = activeSheetIndex;
       const next = placedItems.map((it) => {
-        if (it.id !== itemId) return it;
+        const m = moveMap.get(it.id);
+        if (!m) return it;
         if (lockedSheetIndices.includes(it.sheetIndex)) return it;
-        return { ...it, xCm, yCm };
+        touchedSheet = it.sheetIndex;
+        return { ...it, xCm: m.xCm, yCm: m.yCm };
       });
       setPlacedItems(next);
-      syncFittedSheetLength(next, target?.sheetIndex ?? activeSheetIndex);
+      syncFittedSheetLength(next, touchedSheet);
     },
     [placedItems, lockedSheetIndices, activeSheetIndex, syncFittedSheetLength]
   );
@@ -1930,21 +2068,35 @@ export default function App() {
     ]
   );
 
-  const handleDuplicateItem = useCallback(
-    (itemId: string) => {
-      const target = placedItems.find((it) => it.id === itemId);
-      if (!target) return;
-      if (lockedSheetIndices.includes(target.sheetIndex)) {
-        handleLockedEditAttempt(target.sheetIndex);
+  const handleDuplicateItems = useCallback(
+    (itemIds: string[]) => {
+      const idSet = new Set(itemIds);
+      const targets = placedItems.filter((it) => idSet.has(it.id));
+      if (targets.length === 0) return;
+      const unlockedTargets = targets.filter((t) => !lockedSheetIndices.includes(t.sheetIndex));
+      if (unlockedTargets.length === 0) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
         return;
       }
       pushHistory();
-      const targetW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
-      const panelLimitH =
-        roll.fitToObjects && !panelDimensionsCm[target.sheetIndex]
-          ? Math.max(
-              roll.lengthCm,
-              getPanelHeightCm(
+      const clones: PlacedItem[] = [];
+      for (const target of unlockedTargets) {
+        const targetW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
+        const panelLimitH =
+          roll.fitToObjects && !panelDimensionsCm[target.sheetIndex]
+            ? Math.max(
+                roll.lengthCm,
+                getPanelHeightCm(
+                  placedItems,
+                  target.sheetIndex,
+                  roll,
+                  effectiveSheetLengthCm,
+                  exportSettings.includeColorBar,
+                  panelDimensionsCm,
+                  lockedSheetIndices
+                )
+              )
+            : getPanelHeightCm(
                 placedItems,
                 target.sheetIndex,
                 roll,
@@ -1952,35 +2104,20 @@ export default function App() {
                 exportSettings.includeColorBar,
                 panelDimensionsCm,
                 lockedSheetIndices
-              )
-            )
-          : getPanelHeightCm(
-              placedItems,
-              target.sheetIndex,
-              roll,
-              effectiveSheetLengthCm,
-              exportSettings.includeColorBar,
-              panelDimensionsCm,
-              lockedSheetIndices
-            );
-      const offsetX = Math.min(
-        target.xCm + 1.5,
-        Math.max(0, targetW - target.widthCm)
-      );
-      const offsetY = Math.min(
-        target.yCm + 1.5,
-        Math.max(0, panelLimitH - target.heightCm)
-      );
-      const clone: PlacedItem = {
-        ...target,
-        id: `dup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        xCm: Number(offsetX.toFixed(2)),
-        yCm: Number(offsetY.toFixed(2)),
-      };
-      const next = [...placedItems, clone];
+              );
+        const offsetX = Math.min(target.xCm + 1.5, Math.max(0, targetW - target.widthCm));
+        const offsetY = Math.min(target.yCm + 1.5, Math.max(0, panelLimitH - target.heightCm));
+        clones.push({
+          ...target,
+          id: `dup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          xCm: Number(offsetX.toFixed(2)),
+          yCm: Number(offsetY.toFixed(2)),
+        });
+      }
+      const next = [...placedItems, ...clones];
       setPlacedItems(next);
-      setSelectedItemId(clone.id);
-      syncFittedSheetLength(next, target.sheetIndex);
+      setSelectedItemIds(clones.map((c) => c.id));
+      syncFittedSheetLength(next, unlockedTargets[0].sheetIndex);
     },
     [
       placedItems,
@@ -1995,21 +2132,817 @@ export default function App() {
     ]
   );
 
-  const handleDeleteItem = useCallback(
-    (itemId: string) => {
-      const target = placedItems.find((it) => it.id === itemId);
+  const handleDeleteItems = useCallback(
+    (itemIds: string[]) => {
+      const idSet = new Set(itemIds);
+      const targets = placedItems.filter((it) => idSet.has(it.id));
+      if (targets.length === 0) return;
+      const unlockedTargets = targets.filter((t) => !lockedSheetIndices.includes(t.sheetIndex));
+      if (unlockedTargets.length === 0) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
+        return;
+      }
+      pushHistory();
+      const removeSet = new Set(unlockedTargets.map((u) => u.id));
+      const next = placedItems.filter((it) => !removeSet.has(it.id));
+      setPlacedItems(next);
+      setSelectedItemIds((prev) => prev.filter((id) => !removeSet.has(id)));
+      syncFittedSheetLength(next, unlockedTargets[0].sheetIndex);
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory, syncFittedSheetLength]
+  );
+
+  const handleAlignItems = useCallback(
+    (itemIds: string[], mode: CanvasAlignMode) => {
+      const first = placedItems.find((it) => itemIds.includes(it.id));
+      if (!first) return;
+      if (lockedSheetIndices.includes(first.sheetIndex)) {
+        handleLockedEditAttempt(first.sheetIndex);
+        return;
+      }
+      const panelW = getPanelWidthCm(first.sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        first.sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      const bottomReserve = getBottomReserveCm(roll.marginCm, exportSettings.includeColorBar);
+      const next = alignOrDistributeItems({
+        placedItems,
+        selectedIds: itemIds,
+        mode,
+        panelWidthCm: panelW,
+        panelHeightCm: panelH,
+        marginCm: roll.marginCm,
+        bottomReserveCm: bottomReserve,
+        gapCm: roll.gapCm,
+        lockedSheetIndices,
+      });
+      if (next !== placedItems) {
+        pushHistory();
+        setPlacedItems(next);
+        syncFittedSheetLength(next, first.sheetIndex);
+      }
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      handleLockedEditAttempt,
+      pushHistory,
+      syncFittedSheetLength,
+    ]
+  );
+
+  const handleMirrorItems = useCallback(
+    (itemIds: string[]) => {
+      const targets = placedItems.filter((it) => itemIds.includes(it.id));
+      if (targets.length === 0) return;
+      if (targets.every((t) => lockedSheetIndices.includes(t.sheetIndex))) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
+        return;
+      }
+      pushHistory();
+      setPlacedItems(toggleItemsMirror(placedItems, itemIds, lockedSheetIndices));
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleSetItemsAngle = useCallback(
+    (itemIds: string[], angleDeg: number) => {
+      const targets = placedItems.filter((it) => itemIds.includes(it.id));
+      if (targets.length === 0) return;
+      if (targets.every((t) => lockedSheetIndices.includes(t.sheetIndex))) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
+        return;
+      }
+      const targetSheet = targets[0].sheetIndex;
+      const panelW = getPanelWidthCm(targetSheet, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        targetSheet,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      pushHistory();
+      const next = setItemsRotationAngle({
+        placedItems,
+        selectedIds: itemIds,
+        angleDeg,
+        assets,
+        panelWidthCm: panelW,
+        panelHeightCm: panelH,
+        lockedSheetIndices,
+      });
+      setPlacedItems(next);
+      syncFittedSheetLength(next, targetSheet);
+    },
+    [
+      placedItems,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      assets,
+      handleLockedEditAttempt,
+      pushHistory,
+      syncFittedSheetLength,
+    ]
+  );
+
+  const handleApplyPreflightFix = useCallback(
+    (assetId: string, action: 'thicken_lines' | 'harden_alpha' | 'reset') => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target) return;
+      if (action === 'reset') {
+        if (!target.originalCanvas) return;
+        pushHistory();
+        const restoredUrl = target.originalCanvas.toDataURL('image/png');
+        setAssets((prev) =>
+          prev.map((a) =>
+            a.id === assetId
+              ? {
+                  ...a,
+                  canvas: target.originalCanvas!,
+                  previewUrl: restoredUrl,
+                  originalCanvas: undefined,
+                }
+              : a
+          )
+        );
+        showToast(`"${target.name}" dikembalikan ke kanvas asli.`);
+        return;
+      }
+
+      const baseOriginal = target.originalCanvas || target.canvas;
+      const fixedCanvas = createMitigatedAssetCanvas(target.canvas, action);
+      const fixedUrl = fixedCanvas.toDataURL('image/png');
+      pushHistory();
+      setAssets((prev) =>
+        prev.map((a) =>
+          a.id === assetId
+            ? {
+                ...a,
+                canvas: fixedCanvas,
+                previewUrl: fixedUrl,
+                originalCanvas: baseOriginal,
+              }
+            : a
+        )
+      );
+      showToast(
+        action === 'thicken_lines'
+          ? `"${target.name}" diperkuat (+1 px non-destruktif) agar garis tipis aman saat press.`
+          : `Tepi alpha "${target.name}" dikeraskan agar bayangan tidak mencetak putih pucat.`
+      );
+    },
+    [assets, pushHistory, showToast]
+  );
+
+  const handleApplyManualCrop = useCallback(
+    (assetId: string, rectPx: ManualCropRectPx) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target) return;
+      const lockedPanels = Array.from(
+        new Set(
+          placedItems
+            .filter((it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex))
+            .map((it) => it.sheetIndex)
+        )
+      );
+      if (lockedPanels.length > 0) {
+        showToast(
+          `Desain "${target.name}" berada di Panel ${lockedPanels
+            .map((i) => i + 1)
+            .join(', ')} yang terkunci. Buka kunci dulu untuk crop.`
+        );
+        return;
+      }
+      const cropped = cropDesignAssetByPx(target, rectPx);
+      if (cropped === target) {
+        setCropAssetId(null);
+        return;
+      }
+      pushHistory();
+      const nextAssets = assets.map((a) => (a.id === assetId ? cropped : a));
+      setCropAssetId(null);
+      commitAssetsIncremental(nextAssets, {
+        focusLanded: false,
+        toastBuilder: () =>
+          `"${target.name}" di-crop menjadi ${cropped.widthCm} × ${cropped.heightCm} cm.`,
+      });
+    },
+    [assets, placedItems, lockedSheetIndices, pushHistory, commitAssetsIncremental, showToast]
+  );
+
+  const handleRestoreOriginalAsset = useCallback(
+    (assetId: string) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target || !target.originalCanvas) return;
+      const lockedPanels = Array.from(
+        new Set(
+          placedItems
+            .filter((it) => it.assetId === assetId && lockedSheetIndices.includes(it.sheetIndex))
+            .map((it) => it.sheetIndex)
+        )
+      );
+      if (lockedPanels.length > 0) {
+        showToast(
+          `Desain "${target.name}" berada di Panel ${lockedPanels
+            .map((i) => i + 1)
+            .join(', ')} yang terkunci.`
+        );
+        return;
+      }
+      const orig = target.originalCanvas;
+      const restoredDims = computeCroppedAssetPhysicalSize({
+        srcWidthPx: target.canvas.width,
+        srcHeightPx: target.canvas.height,
+        srcWidthCm: target.widthCm,
+        srcHeightCm: target.heightCm,
+        cropWidthPx: orig.width,
+        cropHeightPx: orig.height,
+      });
+      const restoredAsset: DesignAsset = {
+        ...target,
+        canvas: orig,
+        originalCanvas: undefined,
+        pixelWidth: orig.width,
+        pixelHeight: orig.height,
+        widthCm: restoredDims.widthCm,
+        heightCm: restoredDims.heightCm,
+        previewUrl: makeThumbUrl(orig),
+      };
+      pushHistory();
+      const nextAssets = assets.map((a) => (a.id === assetId ? restoredAsset : a));
+      setCropAssetId(null);
+      commitAssetsIncremental(nextAssets, {
+        focusLanded: false,
+        toastBuilder: () =>
+          `"${target.name}" dipulihkan ke file asli (${restoredAsset.widthCm} × ${restoredAsset.heightCm} cm).`,
+      });
+    },
+    [assets, placedItems, lockedSheetIndices, pushHistory, commitAssetsIncremental, showToast]
+  );
+
+  const handleSetItemsCutMark = useCallback(
+    (itemIds: string[], mode: ItemCutMarkMode, offsetMm?: number) => {
+      const idSet = new Set(itemIds);
+      const targets = placedItems.filter((it) => idSet.has(it.id));
+      if (targets.length === 0) return;
+      if (targets.every((t) => lockedSheetIndices.includes(t.sheetIndex))) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
+        return;
+      }
+      pushHistory();
+      const lockedSet = new Set(lockedSheetIndices);
+      const safeOffset =
+        offsetMm === undefined
+          ? undefined
+          : Math.max(0, Math.min(8, Number(offsetMm.toFixed(1))));
+      setPlacedItems((prev) =>
+        prev.map((it) =>
+          idSet.has(it.id) && !lockedSet.has(it.sheetIndex)
+            ? {
+                ...it,
+                cutMarkMode: mode,
+                cutMarkOffsetMm: safeOffset ?? it.cutMarkOffsetMm ?? 2,
+              }
+            : it
+        )
+      );
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleTogglePanelContourCut = useCallback(
+    (sheetIndex: number) => {
+      if (lockedSheetIndices.includes(sheetIndex)) {
+        handleLockedEditAttempt(sheetIndex);
+        return;
+      }
+      const targets = placedItems.filter((it) => it.sheetIndex === sheetIndex);
+      if (targets.length === 0) return;
+      const allContour = targets.every((it) => it.cutMarkMode === 'contour');
+      const nextMode: ItemCutMarkMode = allContour ? 'none' : 'contour';
+      pushHistory();
+      setPlacedItems((prev) =>
+        prev.map((it) =>
+          it.sheetIndex === sheetIndex
+            ? {
+                ...it,
+                cutMarkMode: nextMode,
+                cutMarkOffsetMm: it.cutMarkOffsetMm ?? 2,
+              }
+            : it
+        )
+      );
+      showToast(
+        nextMode === 'contour'
+          ? `Garis potong kontur (ikuti bentuk objek) dipasang ke ${targets.length} desain di Panel ${sheetIndex + 1} (CMYK saja).`
+          : `Garis potong kontur di Panel ${sheetIndex + 1} dimatikan.`
+      );
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory, showToast]
+  );
+
+  const handleAddTextLabel = useCallback(
+    (sheetIndex: number) => {
+      if (lockedSheetIndices.includes(sheetIndex)) {
+        handleLockedEditAttempt(sheetIndex);
+        return;
+      }
+      const panelW = getPanelWidthCm(sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      pushHistory();
+      const label = createDefaultTextLabel({
+        sheetIndex,
+        panelWidthCm: panelW,
+        panelHeightCm: panelH,
+        existingCount: textLabels.filter((l) => l.sheetIndex === sheetIndex).length,
+      });
+      setTextLabels((prev) => [...prev, label]);
+      setSelectedItemIds([]);
+      setSelectedCutLineId(null);
+      setSelectedLabelId(label.id);
+    },
+    [
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      textLabels,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleUpdateTextLabel = useCallback(
+    (labelId: string, patch: Partial<CanvasTextLabel>) => {
+      const target = textLabels.find((l) => l.id === labelId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      const isTextOnly = Object.keys(patch).length === 1 && patch.text !== undefined;
+      if (isTextOnly) {
+        if (!labelEditBurstRef.current) {
+          pushHistory();
+          labelEditBurstRef.current = true;
+        }
+        if (labelEditBurstTimerRef.current !== null) {
+          window.clearTimeout(labelEditBurstTimerRef.current);
+        }
+        labelEditBurstTimerRef.current = window.setTimeout(() => {
+          labelEditBurstRef.current = false;
+          labelEditBurstTimerRef.current = null;
+        }, 450);
+      } else {
+        pushHistory();
+      }
+      const panelW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        target.sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      setTextLabels((prev) =>
+        prev.map((l) =>
+          l.id === labelId
+            ? clampTextLabelPosition({ ...l, ...patch }, panelW, panelH)
+            : l
+        )
+      );
+    },
+    [
+      textLabels,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleMoveTextLabel = useCallback(
+    (labelId: string, xCm: number, yCm: number) => {
+      const target = textLabels.find((l) => l.id === labelId);
+      if (!target || lockedSheetIndices.includes(target.sheetIndex)) return;
+      const panelW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        target.sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      setTextLabels((prev) =>
+        prev.map((l) =>
+          l.id === labelId
+            ? clampTextLabelPosition({ ...l, xCm, yCm }, panelW, panelH)
+            : l
+        )
+      );
+    },
+    [
+      textLabels,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+    ]
+  );
+
+  const handleDuplicateTextLabel = useCallback(
+    (labelId: string) => {
+      const target = textLabels.find((l) => l.id === labelId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      const panelW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        target.sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      pushHistory();
+      const dup = clampTextLabelPosition(
+        {
+          ...target,
+          id: `lbl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          xCm: target.xCm + 1.2,
+          yCm: target.yCm + 1.2,
+        },
+        panelW,
+        panelH
+      );
+      setTextLabels((prev) => [...prev, dup]);
+      setSelectedLabelId(dup.id);
+    },
+    [
+      textLabels,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleDeleteTextLabel = useCallback(
+    (labelId: string) => {
+      const target = textLabels.find((l) => l.id === labelId);
       if (!target) return;
       if (lockedSheetIndices.includes(target.sheetIndex)) {
         handleLockedEditAttempt(target.sheetIndex);
         return;
       }
       pushHistory();
-      const next = placedItems.filter((it) => it.id !== itemId);
-      setPlacedItems(next);
-      setSelectedItemId((prev) => (prev === itemId ? null : prev));
-      syncFittedSheetLength(next, target.sheetIndex);
+      setTextLabels((prev) => prev.filter((l) => l.id !== labelId));
+      setSelectedLabelId((prev) => (prev === labelId ? null : prev));
     },
-    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory, syncFittedSheetLength]
+    [textLabels, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleAddCutLine = useCallback(
+    (sheetIndex: number, orientation: 'horizontal' | 'vertical') => {
+      if (lockedSheetIndices.includes(sheetIndex)) {
+        handleLockedEditAttempt(sheetIndex);
+        return;
+      }
+      const panelW = getPanelWidthCm(sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      const sameSheetCount = manualCutLines.filter(
+        (l) => l.sheetIndex === sheetIndex && l.orientation === orientation
+      ).length;
+      const basePos =
+        orientation === 'horizontal'
+          ? panelH * 0.5 + ((sameSheetCount % 5) - 2) * 3
+          : panelW * 0.5 + ((sameSheetCount % 5) - 2) * 3;
+      const posCm = clampCutLinePosCm(basePos, orientation, panelW, panelH);
+
+      pushHistory();
+      const line: CanvasCutLine = {
+        id: `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        sheetIndex,
+        orientation,
+        posCm,
+        style: 'dashed',
+        colorMode: 'dark',
+        skipWhiteInk: true,
+      };
+      setManualCutLines((prev) => [...prev, line]);
+      setSelectedItemIds([]);
+      setSelectedLabelId(null);
+      setSelectedCutLineId(line.id);
+    },
+    [
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+      manualCutLines,
+      handleLockedEditAttempt,
+      pushHistory,
+    ]
+  );
+
+  const handleUpdateCutLine = useCallback(
+    (lineId: string, patch: Partial<CanvasCutLine>) => {
+      const target = manualCutLines.find((l) => l.id === lineId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      pushHistory();
+      setManualCutLines((prev) =>
+        prev.map((l) => (l.id === lineId ? { ...l, ...patch } : l))
+      );
+    },
+    [manualCutLines, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleMoveCutLine = useCallback(
+    (lineId: string, posCm: number) => {
+      const target = manualCutLines.find((l) => l.id === lineId);
+      if (!target || lockedSheetIndices.includes(target.sheetIndex)) return;
+      const panelW = getPanelWidthCm(target.sheetIndex, roll, panelDimensionsCm);
+      const panelH = getPanelHeightCm(
+        placedItems,
+        target.sheetIndex,
+        roll,
+        effectiveSheetLengthCm,
+        exportSettings.includeColorBar,
+        panelDimensionsCm,
+        lockedSheetIndices
+      );
+      const clamped = clampCutLinePosCm(posCm, target.orientation, panelW, panelH);
+      setManualCutLines((prev) =>
+        prev.map((l) => (l.id === lineId ? { ...l, posCm: clamped } : l))
+      );
+    },
+    [
+      manualCutLines,
+      lockedSheetIndices,
+      roll,
+      panelDimensionsCm,
+      placedItems,
+      effectiveSheetLengthCm,
+      exportSettings.includeColorBar,
+    ]
+  );
+
+  const handleDeleteCutLine = useCallback(
+    (lineId: string) => {
+      const target = manualCutLines.find((l) => l.id === lineId);
+      if (!target) return;
+      if (lockedSheetIndices.includes(target.sheetIndex)) {
+        handleLockedEditAttempt(target.sheetIndex);
+        return;
+      }
+      pushHistory();
+      setManualCutLines((prev) => prev.filter((l) => l.id !== lineId));
+      setSelectedCutLineId((prev) => (prev === lineId ? null : prev));
+    },
+    [manualCutLines, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
+  const handleUpdateShopProfile = useCallback((patch: Partial<ShopProfile>) => {
+    setShopProfile((prev) => {
+      const next = { ...prev, ...patch };
+      saveShopProfile(next);
+      return next;
+    });
+  }, []);
+
+  const handleApplyMachineProfile = useCallback(
+    (profileId: string) => {
+      const target = machineProfiles.find((p) => p.id === profileId);
+      if (!target) return;
+      if (assets.length > 0) pushHistory();
+      setRoll({ ...target.roll });
+      setSpotConfig({ ...target.spotConfig });
+      setExportSettings((prev) => ({
+        ...prev,
+        ...target.exportSettings,
+      }));
+      setShopProfile((prev) => {
+        const next = { ...prev, activeMachineProfileId: target.id };
+        saveShopProfile(next);
+        return next;
+      });
+      if (assets.length > 0) {
+        executeAutoNest(
+          assets,
+          target.roll,
+          placedItems,
+          lockedSheetIndices,
+          target.exportSettings.includeColorBar,
+          panelRepeatCounts,
+          retainLockedPanelDimensions(panelDimensionsCm, lockedSheetIndices)
+        );
+      }
+      showToast(`Profil mesin "${target.name}" diterapkan.`);
+    },
+    [
+      machineProfiles,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      pushHistory,
+      executeAutoNest,
+      showToast,
+    ]
+  );
+
+  const handleSaveCurrentToActiveProfile = useCallback(
+    (customName?: string) => {
+      const activeId = shopProfile.activeMachineProfileId || machineProfiles[0]?.id;
+      const existing = machineProfiles.find((p) => p.id === activeId);
+      const updated = createMachineProfileFromState({
+        id: existing?.id,
+        name: customName?.trim() || existing?.name || 'Profil Mesin Kustom',
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      const nextList = existing
+        ? machineProfiles.map((p) => (p.id === existing.id ? updated : p))
+        : [...machineProfiles, updated];
+      setMachineProfiles(nextList);
+      saveMachineProfiles(nextList);
+      handleUpdateShopProfile({ activeMachineProfileId: updated.id });
+      showToast(`Pengaturan disimpan ke profil "${updated.name}".`);
+    },
+    [
+      shopProfile.activeMachineProfileId,
+      machineProfiles,
+      roll,
+      spotConfig,
+      exportSettings,
+      handleUpdateShopProfile,
+      showToast,
+    ]
+  );
+
+  const handleCreateMachineProfile = useCallback(
+    (name: string) => {
+      const created = createMachineProfileFromState({
+        name,
+        roll,
+        spotConfig,
+        exportSettings,
+      });
+      const nextList = [...machineProfiles, created];
+      setMachineProfiles(nextList);
+      saveMachineProfiles(nextList);
+      handleUpdateShopProfile({ activeMachineProfileId: created.id });
+      showToast(`Profil mesin baru "${created.name}" dibuat.`);
+    },
+    [machineProfiles, roll, spotConfig, exportSettings, handleUpdateShopProfile, showToast]
+  );
+
+  const handleDuplicateMachineProfile = useCallback(
+    (profileId: string) => {
+      const res = duplicateMachineProfile(machineProfiles, profileId);
+      if (!res.created) return;
+      setMachineProfiles(res.profiles);
+      saveMachineProfiles(res.profiles);
+      handleUpdateShopProfile({ activeMachineProfileId: res.created.id });
+      showToast(`Profil "${res.created.name}" diduplikat.`);
+    },
+    [machineProfiles, handleUpdateShopProfile, showToast]
+  );
+
+  const handleDeleteMachineProfile = useCallback(
+    (profileId: string) => {
+      if (machineProfiles.length <= 1) return;
+      const nextList = deleteMachineProfile(machineProfiles, profileId);
+      setMachineProfiles(nextList);
+      saveMachineProfiles(nextList);
+      if (shopProfile.activeMachineProfileId === profileId && nextList[0]) {
+        handleUpdateShopProfile({ activeMachineProfileId: nextList[0].id });
+      }
+      showToast('Profil mesin dihapus.');
+    },
+    [machineProfiles, shopProfile.activeMachineProfileId, handleUpdateShopProfile, showToast]
+  );
+
+  const handleExportProfilesBundle = useCallback(() => {
+    const json = exportProfilesBundleJson(shopProfile, machineProfiles);
+    const blob = new Blob([json], { type: 'application/json' });
+    triggerBlobDownload(blob, 'sofnest-workshop-profiles.sofprofile.json');
+    showToast('Bundel profil mesin & toko diekspor (.sofprofile.json).');
+  }, [shopProfile, machineProfiles, showToast]);
+
+  const handleImportProfilesBundle = useCallback(
+    (rawJson: string) => {
+      const parsed = parseProfilesBundleJson(rawJson);
+      setMachineProfiles(parsed.machineProfiles);
+      saveMachineProfiles(parsed.machineProfiles);
+      setShopProfile(parsed.shopProfile);
+      saveShopProfile(parsed.shopProfile);
+      const target =
+        parsed.machineProfiles.find((m) => m.id === parsed.shopProfile.activeMachineProfileId) ||
+        parsed.machineProfiles[0];
+      if (target) {
+        setRoll({ ...target.roll });
+        setSpotConfig({ ...target.spotConfig });
+        setExportSettings((prev) => ({ ...prev, ...target.exportSettings }));
+      }
+      showToast(
+        `${parsed.machineProfiles.length} profil mesin dari "${parsed.shopProfile.shopName}" berhasil diimpor.`
+      );
+    },
+    [showToast]
+  );
+
+  const handleFactoryResetCommercial = useCallback(() => {
+    const defaults = resetFactoryCommercialDefaults();
+    setMachineProfiles(defaults.machineProfiles);
+    setShopProfile(defaults.shopProfile);
+    const first = defaults.machineProfiles[0];
+    if (first) {
+      setRoll({ ...first.roll });
+      setSpotConfig({ ...first.spotConfig });
+      setExportSettings((prev) => ({ ...prev, ...first.exportSettings }));
+    }
+    setIsShopProfilesModalOpen(false);
+    showToast('Pengaturan mesin & workshop dikembalikan ke standar pabrik.');
+  }, [showToast]);
+
+  const handleCompleteOnboarding = useCallback(
+    (nextShop: ShopProfile, selectedMachineId: string) => {
+      setShopProfile(nextShop);
+      saveShopProfile(nextShop);
+      setOnboardingBannerDismissed(true);
+      setIsOnboardingModalOpen(false);
+      if (selectedMachineId) {
+        const target = machineProfiles.find((p) => p.id === selectedMachineId);
+        if (target) {
+          setRoll({ ...target.roll });
+          setSpotConfig({ ...target.spotConfig });
+          setExportSettings((prev) => ({ ...prev, ...target.exportSettings }));
+        }
+      }
+      showToast(`Setup workshop "${nextShop.shopName}" selesai dan siap produksi.`);
+    },
+    [machineProfiles, showToast]
   );
 
   const handleMoveItemToSheet = useCallback(
@@ -2331,6 +3264,8 @@ export default function App() {
         projectDate: opts.projectDate,
         assets,
         placedItems,
+        textLabels,
+        manualCutLines,
         lockedSheetIndices,
         panelRepeatCounts,
         panelDimensionsCm,
@@ -2356,6 +3291,8 @@ export default function App() {
             projectDate: summary.projectDate,
             assets,
             placedItems,
+            textLabels,
+            manualCutLines,
             lockedSheetIndices,
             panelRepeatCounts,
             panelDimensionsCm,
@@ -2393,6 +3330,8 @@ export default function App() {
     [
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -2462,6 +3401,8 @@ export default function App() {
         projectDate: cleanDate,
         assets,
         placedItems,
+        textLabels,
+        manualCutLines,
         lockedSheetIndices,
         panelRepeatCounts,
         panelDimensionsCm,
@@ -2477,6 +3418,8 @@ export default function App() {
       activeProjectId,
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -2504,6 +3447,8 @@ export default function App() {
           projectDate: params.cleanDate,
           assets,
           placedItems,
+          textLabels,
+          manualCutLines,
           lockedSheetIndices,
           panelRepeatCounts,
           panelDimensionsCm,
@@ -2529,6 +3474,8 @@ export default function App() {
       activeProjectId,
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -2666,6 +3613,9 @@ export default function App() {
         isColorModalOpen ||
         isPantoneModalOpen ||
         isManualModalOpen ||
+        isShopProfilesModalOpen ||
+        isOnboardingModalOpen ||
+        cropAssetId !== null ||
         activeImportSession !== null;
 
       const modKey = e.ctrlKey || e.metaKey;
@@ -2675,7 +3625,7 @@ export default function App() {
       // even if focus is still on a sidebar number input or dropdown
       if (modKey && keyLower === 's') {
         e.preventDefault();
-        if (!showSplash && !isExportModalOpen && carryoverSavePrompt === null && !isAboutModalOpen && !isColorModalOpen && !isPantoneModalOpen && !isManualModalOpen && !isShortcutsModalOpen && activeImportSession === null) {
+        if (!showSplash && !isExportModalOpen && carryoverSavePrompt === null && !isAboutModalOpen && !isColorModalOpen && !isPantoneModalOpen && !isManualModalOpen && !isShopProfilesModalOpen && !isOnboardingModalOpen && !isShortcutsModalOpen && cropAssetId === null && activeImportSession === null) {
           if (e.shiftKey) {
             setIsProjectModalOpen(true);
           } else if (!isProjectModalOpen) {
@@ -2767,43 +3717,66 @@ export default function App() {
         }
       }
 
+      if (activeTab !== 'nesting') return;
+
+      // Selected Canvas Label or Cut Line actions
+      if (selectedItemIds.length === 0 && (selectedLabelId || selectedCutLineId)) {
+        if (e.key === 'Escape') {
+          setSelectedLabelId(null);
+          setSelectedCutLineId(null);
+          return;
+        }
+        if (modKey && keyLower === 'd' && selectedLabelId) {
+          handleDuplicateTextLabel(selectedLabelId);
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          if (selectedLabelId) handleDeleteTextLabel(selectedLabelId);
+          else if (selectedCutLineId) handleDeleteCutLine(selectedCutLineId);
+          return;
+        }
+      }
+
       // Selected Canvas Item actions
-      if (activeTab !== 'nesting' || !selectedItemId) return;
+      if (selectedItemIds.length === 0) return;
 
       if (e.key === 'Escape') {
-        setSelectedItemId(null);
+        setSelectedItemIds([]);
         return;
       }
 
       if (modKey && keyLower === 'd') {
-        handleDuplicateItem(selectedItemId);
+        handleDuplicateItems(selectedItemIds);
         return;
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        handleDeleteItem(selectedItemId);
+        handleDeleteItems(selectedItemIds);
         return;
       }
 
-      if (keyLower === 'r' && !modKey && !e.altKey) {
+      if (keyLower === 'r' && !modKey && !e.altKey && selectedItemId) {
         handleRotateItem(selectedItemId);
         return;
       }
 
-      const stepCm = e.shiftKey ? 0.5 : 0.1;
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handleNudgeItem(selectedItemId, -stepCm, 0);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        handleNudgeItem(selectedItemId, stepCm, 0);
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        handleNudgeItem(selectedItemId, 0, -stepCm);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        handleNudgeItem(selectedItemId, 0, stepCm);
+      if (selectedItemId) {
+        const stepCm = e.shiftKey ? 0.5 : 0.1;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleNudgeItem(selectedItemId, -stepCm, 0);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleNudgeItem(selectedItemId, stepCm, 0);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          handleNudgeItem(selectedItemId, 0, -stepCm);
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          handleNudgeItem(selectedItemId, 0, stepCm);
+        }
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -2817,10 +3790,16 @@ export default function App() {
     isColorModalOpen,
     isPantoneModalOpen,
     isManualModalOpen,
+    isShopProfilesModalOpen,
+    isOnboardingModalOpen,
     isShortcutsModalOpen,
+    cropAssetId,
     activeImportSession,
     activeTab,
     selectedItemId,
+    selectedItemIds,
+    selectedLabelId,
+    selectedCutLineId,
     placedItems.length,
     smartTopBarExportTarget,
     openExportForTarget,
@@ -2829,8 +3808,11 @@ export default function App() {
     handleRedo,
     handleAutoNestAction,
     handleSmartFillCallback,
-    handleDuplicateItem,
-    handleDeleteItem,
+    handleDuplicateItems,
+    handleDeleteItems,
+    handleDuplicateTextLabel,
+    handleDeleteTextLabel,
+    handleDeleteCutLine,
     handleRotateItem,
     handleNudgeItem,
     handleQuickSaveShortcut,
@@ -2887,6 +3869,8 @@ export default function App() {
       });
       setAssets(restored.assets);
       setPlacedItems(restored.placedItems);
+      setTextLabels(restored.textLabels || []);
+      setManualCutLines(restored.manualCutLines || []);
       setLockedSheetIndices(restored.lockedSheetIndices);
       setPanelRepeatCounts(normalizePanelRepeatCounts(restored.panelRepeatCounts));
       setPanelDimensionsCm(restoredDimensions);
@@ -2905,6 +3889,8 @@ export default function App() {
       setUnplacedCount(0);
       setSelectedAssetId(restored.assets[0]?.id || null);
       setSelectedItemId(null);
+      setSelectedLabelId(null);
+      setSelectedCutLineId(null);
       if (restored.roll) {
         setRoll((prev) => ({ ...prev, ...restored.roll }));
       }
@@ -2925,7 +3911,7 @@ export default function App() {
       setAskSaveLocationEachSave(false);
       setCarryoverSavePrompt(null);
     },
-    [assets.length, placedItems.length, pushHistory, roll, exportSettings]
+    [assets.length, placedItems.length, pushHistory, roll, exportSettings, setSelectedItemId]
   );
 
   const handleExportCurrentProjectFile = useCallback(
@@ -2936,6 +3922,8 @@ export default function App() {
         projectDate: opts.projectDate,
         assets,
         placedItems,
+        textLabels,
+        manualCutLines,
         lockedSheetIndices,
         panelRepeatCounts,
         panelDimensionsCm,
@@ -2951,6 +3939,8 @@ export default function App() {
       activeProjectId,
       assets,
       placedItems,
+      textLabels,
+      manualCutLines,
       lockedSheetIndices,
       panelRepeatCounts,
       panelDimensionsCm,
@@ -3023,6 +4013,8 @@ export default function App() {
         projectDate: restored.projectDate,
         assets: restored.assets,
         placedItems: restored.placedItems,
+        textLabels: restored.textLabels || [],
+        manualCutLines: restored.manualCutLines || [],
         lockedSheetIndices: restored.lockedSheetIndices,
         panelRepeatCounts: restored.panelRepeatCounts,
         panelDimensionsCm: savedDimensions,
@@ -3194,12 +4186,39 @@ export default function App() {
         activeProjectName={activeProjectName}
       />
 
+      {!shopProfile.onboardingCompleted && !onboardingBannerDismissed && (
+        <div className="shrink-0 bg-[#1B222D] border-b border-sky-500/35 px-4 py-1.5 flex items-center justify-between gap-3 text-xs">
+          <span className="text-slate-200 truncate">
+            Workshop baru? Lengkapi nama percetakan, preset mesin, &amp; folder RIP Anda agar estimasi HPP dan output langsung sesuai.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="open-onboarding-banner-btn"
+              onClick={() => setIsOnboardingModalOpen(true)}
+              className="px-2.5 py-1 text-[11px] font-medium rounded bg-sky-600 text-white hover:bg-sky-500 transition-colors whitespace-nowrap"
+            >
+              Setup Workshop (3 Langkah)
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnboardingBannerDismissed(true)}
+              className="px-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 whitespace-nowrap"
+            >
+              Nanti
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {activeTab === 'nesting' && (
           <>
             <AssetSidebar
               assets={assets}
               selectedAssetId={selectedAssetId}
+              spotConfig={spotConfig}
+              exportDpi={exportSettings.dpi}
               isParsing={isParsing}
               parseError={parseError}
               rasterImportDpiMode={rasterImportDpiMode}
@@ -3218,10 +4237,12 @@ export default function App() {
               onUpdateAsset={handleUpdateAsset}
               onTogglePriority={handleToggleAssetPriority}
               onRemoveAsset={handleRemoveAsset}
+              onManualCropAsset={(assetId) => setCropAssetId(assetId)}
               onTrimAsset={handleTrimAsset}
               onSplitAsset={handleSplitAsset}
-              onInspectSpotWhite={(assetId) => {
+              onInspectSpotWhite={(assetId, initialLayer) => {
                 setSelectedAssetId(assetId);
+                setSpotInitialLayerMode(initialLayer || 'overlay_magenta');
                 setActiveTab('spot_white');
               }}
               onDownloadAssetPng={(assetId) => {
@@ -3236,11 +4257,16 @@ export default function App() {
             <GangSheetCanvas
               assets={assets}
               placedItems={placedItems}
+              textLabels={textLabels}
+              manualCutLines={manualCutLines}
               roll={roll}
               sheetHeightCm={metrics.activeSheetHeightCm}
               sheetCount={metrics.sheetCount}
               activeSheetIndex={activeSheetIndex}
-              selectedItemId={selectedItemId}
+              selectedItemIds={selectedItemIds}
+              selectedLabelId={selectedLabelId}
+              selectedCutLineId={selectedCutLineId}
+              snapConfig={snapConfig}
               substrateMode={substrateMode}
               showSpotOverlayOnCanvas={showSpotOverlayOnCanvas}
               includeColorBar={exportSettings.includeColorBar}
@@ -3256,11 +4282,30 @@ export default function App() {
               onBeginDragHistory={pushHistory}
               onMoveItemToSheet={handleMoveItemToSheet}
               onSelectSheet={setActiveSheetIndex}
-              onSelectItem={setSelectedItemId}
-              onMoveItem={handleMoveItem}
+              onSelectItems={setSelectedItemIds}
+              onSelectLabel={setSelectedLabelId}
+              onSelectCutLine={setSelectedCutLineId}
+              onMoveItems={handleMoveItems}
               onRotateItem={handleRotateItem}
-              onDuplicateItem={handleDuplicateItem}
-              onDeleteItem={handleDeleteItem}
+              onSetItemsAngle={handleSetItemsAngle}
+              onMirrorItems={handleMirrorItems}
+              onAlignItems={handleAlignItems}
+              onSetItemsCutMark={handleSetItemsCutMark}
+              onTogglePanelContourCut={handleTogglePanelContourCut}
+              onDuplicateItems={handleDuplicateItems}
+              onDeleteItems={handleDeleteItems}
+              onAddTextLabel={handleAddTextLabel}
+              onUpdateTextLabel={handleUpdateTextLabel}
+              onMoveTextLabel={handleMoveTextLabel}
+              onDuplicateTextLabel={handleDuplicateTextLabel}
+              onDeleteTextLabel={handleDeleteTextLabel}
+              onAddCutLine={handleAddCutLine}
+              onUpdateCutLine={handleUpdateCutLine}
+              onMoveCutLine={handleMoveCutLine}
+              onDeleteCutLine={handleDeleteCutLine}
+              onUpdateSnapConfig={(patch) =>
+                setSnapConfig((prev) => ({ ...prev, ...patch }))
+              }
               onToggleLockSheet={handleToggleLockSheet}
               onLockedEditAttempt={handleLockedEditAttempt}
               onAutoNest={handleAutoNestAction}
@@ -3270,6 +4315,7 @@ export default function App() {
               onLoadSamples={handleLoadSamples}
               onOpenSpotInspector={(assetId) => {
                 setSelectedAssetId(assetId);
+                setSpotInitialLayerMode('overlay_magenta');
                 setActiveTab('spot_white');
               }}
               onExportSheet={(sheetIdx) => openExportForTarget(sheetIdx)}
@@ -3287,6 +4333,13 @@ export default function App() {
               activeSheetIndex={activeSheetIndex}
               isActiveSheetLocked={lockedSheetIndices.includes(activeSheetIndex)}
               hasCustomActivePanelDimensions={Boolean(panelDimensionsCm[activeSheetIndex])}
+              machineProfiles={machineProfiles}
+              activeMachineProfileId={shopProfile.activeMachineProfileId}
+              shopName={shopProfile.shopName}
+              onboardingCompleted={shopProfile.onboardingCompleted}
+              onSelectMachineProfile={handleApplyMachineProfile}
+              onOpenShopProfiles={() => setIsShopProfilesModalOpen(true)}
+              onOpenOnboarding={() => setIsOnboardingModalOpen(true)}
               onUpdateRoll={handleUpdateRoll}
               onFitActivePanelToObjects={handleFitActivePanelToObjects}
               onSetActivePanelLength={(len) => handleSetActivePanelLength(len)}
@@ -3295,7 +4348,10 @@ export default function App() {
               onToggleColorBar={(enabled) =>
                 handleUpdateExportSettings({ includeColorBar: enabled })
               }
-              onOpenSpotTab={() => setActiveTab('spot_white')}
+              onOpenSpotTab={() => {
+                setSpotInitialLayerMode('overlay_magenta');
+                setActiveTab('spot_white');
+              }}
               onOpenColorCalibration={() => setIsColorModalOpen(true)}
             />
           </>
@@ -3308,11 +4364,13 @@ export default function App() {
             spotConfig={spotConfig}
             exportDpi={exportSettings.dpi}
             exportFormat={exportSettings.format}
+            initialLayerMode={spotInitialLayerMode}
             onSelectAsset={setSelectedAssetId}
             onUpdateSpot={handleUpdateSpot}
             onUpdateExportFormat={(format) =>
               handleUpdateExportSettings({ format })
             }
+            onApplyPreflightFix={handleApplyPreflightFix}
             onLoadSamples={handleLoadSamples}
           />
         )}
@@ -3325,6 +4383,7 @@ export default function App() {
             spotConfig={spotConfig}
             metrics={metrics}
             exportSettings={exportSettings}
+            shopProfile={shopProfile}
             hotFolderName={hotFolderHandle?.name || null}
             hotFolderError={hotFolderError}
             lockedSheetIndices={lockedSheetIndices}
@@ -3333,6 +4392,8 @@ export default function App() {
             onUpdateRoll={handleUpdateRoll}
             onUpdateSpot={handleUpdateSpot}
             onUpdateExportSettings={handleUpdateExportSettings}
+            onUpdateShopProfile={handleUpdateShopProfile}
+            onOpenShopProfiles={() => setIsShopProfilesModalOpen(true)}
             onPickHotFolder={handlePickHotFolder}
             onClearHotFolder={handleClearHotFolder}
             onToggleLockSheet={handleToggleLockSheet}
@@ -3348,6 +4409,8 @@ export default function App() {
         isOpen={isExportModalOpen}
         assets={assets}
         placedItems={placedItems}
+        textLabels={textLabels}
+        manualCutLines={manualCutLines}
         roll={roll}
         sheetHeightCm={metrics.activeSheetHeightCm}
         sheetCount={metrics.sheetCount}
@@ -3368,6 +4431,13 @@ export default function App() {
         onOpenColorCalibration={() => setIsColorModalOpen(true)}
         onClose={() => setIsExportModalOpen(false)}
         onExportSuccess={(msg) => showToast(msg)}
+      />
+
+      <ManualCropModal
+        asset={assets.find((a) => a.id === cropAssetId) || null}
+        onApplyCrop={handleApplyManualCrop}
+        onRestoreOriginal={handleRestoreOriginalAsset}
+        onClose={() => setCropAssetId(null)}
       />
 
       <ColorCalibrationModal
@@ -3469,6 +4539,35 @@ export default function App() {
         isOpen={isAboutModalOpen}
         onClose={() => setIsAboutModalOpen(false)}
         onOpenManual={() => setIsManualModalOpen(true)}
+        onOpenShopProfiles={() => setIsShopProfilesModalOpen(true)}
+        onOpenOnboarding={() => setIsOnboardingModalOpen(true)}
+      />
+
+      <ShopProfilesModal
+        isOpen={isShopProfilesModalOpen}
+        shopProfile={shopProfile}
+        machineProfiles={machineProfiles}
+        onClose={() => setIsShopProfilesModalOpen(false)}
+        onApplyMachineProfile={handleApplyMachineProfile}
+        onSaveCurrentToActiveProfile={handleSaveCurrentToActiveProfile}
+        onCreateMachineProfile={handleCreateMachineProfile}
+        onDuplicateMachineProfile={handleDuplicateMachineProfile}
+        onDeleteMachineProfile={handleDeleteMachineProfile}
+        onUpdateShopProfile={handleUpdateShopProfile}
+        onExportBundle={handleExportProfilesBundle}
+        onImportBundle={handleImportProfilesBundle}
+        onFactoryReset={handleFactoryResetCommercial}
+        onOpenOnboarding={() => setIsOnboardingModalOpen(true)}
+      />
+
+      <ShopOnboardingModal
+        isOpen={isOnboardingModalOpen}
+        shopProfile={shopProfile}
+        machineProfiles={machineProfiles}
+        hotFolderName={hotFolderHandle?.name || null}
+        onPickHotFolder={handlePickHotFolder}
+        onComplete={handleCompleteOnboarding}
+        onClose={() => setIsOnboardingModalOpen(false)}
       />
 
       <UserManualModal

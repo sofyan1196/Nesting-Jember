@@ -1,11 +1,18 @@
 import { jsPDF } from 'jspdf';
 import type {
+  CanvasCutLine,
+  CanvasTextLabel,
   DesignAsset,
   ExportSettings,
   PlacedItem,
   RollConfig,
   SpotWhiteConfig,
 } from '../types/dtf';
+import {
+  drawManualCutGuidesToContext,
+  drawTextLabelsToContext,
+  estimateTextLabelBoxCm,
+} from './canvasAnnotations';
 import {
   computeSpotWhiteMask,
   resolveBlackWhiteMode,
@@ -119,6 +126,9 @@ function drawPlacedItemToContext(
   const deg = item.rotationDeg || 0;
   if (deg !== 0) {
     ctx.rotate((deg * Math.PI) / 180);
+  }
+  if (item.mirrored) {
+    ctx.scale(-1, 1);
   }
   const drawW = asset.widthCm * pxPerCm;
   const drawH = asset.heightCm * pxPerCm;
@@ -274,6 +284,8 @@ function resolveTiffIccProfileBytes(
 export async function exportSheetPrintFile(params: {
   assets: DesignAsset[];
   placedItems: PlacedItem[];
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   sheetIndex: number;
   roll: RollConfig;
   sheetHeightCm: number;
@@ -292,6 +304,8 @@ export async function exportSheetPrintFile(params: {
   const {
     assets,
     placedItems,
+    textLabels = [],
+    manualCutLines = [],
     sheetIndex,
     roll,
     sheetHeightCm,
@@ -304,6 +318,59 @@ export async function exportSheetPrintFile(params: {
 
   const assetMap = new Map(assets.map((a) => [a.id, a]));
   const sheetItems = placedItems.filter((it) => it.sheetIndex === sheetIndex);
+  const sheetLabels = textLabels.filter((l) => l.sheetIndex === sheetIndex);
+  const sheetCutLines = manualCutLines.filter((c) => c.sheetIndex === sheetIndex);
+  const hasItemCutMarks = sheetItems.some((it) => it.cutMarkMode && it.cutMarkMode !== 'none');
+  const hasManualCutGuides = hasItemCutMarks || sheetCutLines.length > 0;
+  const hasWhiteAnnotations =
+    sheetLabels.some((l) => l.printWhiteUnder || l.withWhiteBacking) ||
+    sheetCutLines.some((c) => !c.skipWhiteInk);
+
+  const applyAnnotationSpotOverlay = (
+    mask: Uint8Array,
+    bandTopPx: number,
+    bandW: number,
+    bandH: number,
+    pxPerCmScale: number
+  ) => {
+    if (!hasWhiteAnnotations || typeof document === 'undefined') return;
+    const mCanvas = document.createElement('canvas');
+    mCanvas.width = bandW;
+    mCanvas.height = bandH;
+    const mCtx = mCanvas.getContext('2d', { willReadFrequently: true });
+    if (!mCtx) return;
+    mCtx.save();
+    mCtx.translate(0, -bandTopPx);
+    drawTextLabelsToContext({
+      ctx: mCtx,
+      textLabels: sheetLabels,
+      pxPerCm: pxPerCmScale,
+      sheetWidthCm: roll.widthCm,
+      mirrorHorizontal: exportSettings.mirrorHorizontal,
+      pass: 'white_mask',
+      whiteDensityPercent: spotConfig.whiteDensityPercent,
+    });
+    drawManualCutGuidesToContext({
+      ctx: mCtx,
+      sheetItems,
+      manualCutLines: sheetCutLines,
+      pxPerCm: pxPerCmScale,
+      sheetWidthCm: roll.widthCm,
+      sheetHeightCm,
+      mirrorHorizontal: exportSettings.mirrorHorizontal,
+      pass: 'white_mask',
+      whiteDensityPercent: spotConfig.whiteDensityPercent,
+    });
+    mCtx.restore();
+    const mData = mCtx.getImageData(0, 0, bandW, bandH).data;
+    const total = bandW * bandH;
+    for (let i = 0; i < total; i++) {
+      const a = mData[i * 4 + 3];
+      if (a > mask[i]) mask[i] = a;
+    }
+    mCanvas.width = 0;
+    mCanvas.height = 0;
+  };
 
   const dpi = exportSettings.dpi;
   const pxPerCm = dpi / 2.54;
@@ -459,9 +526,27 @@ export async function exportSheetPrintFile(params: {
         const bandTopPx720 = y720Start - padTop;
 
         const bandHasItems = sheetItems.some((item) => {
+          const offsetPad =
+            item.cutMarkMode && item.cutMarkMode !== 'none'
+              ? Math.ceil(((item.cutMarkOffsetMm ?? 2) / 10) * pxPerCm720) + 12
+              : 4;
           const itemTop = item.yCm * pxPerCm720;
           const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
-          return itemBot >= bandTopPx720 - 4 && itemTop <= bandTopPx720 + bandHeight720 + 4;
+          return (
+            itemBot >= bandTopPx720 - offsetPad &&
+            itemTop <= bandTopPx720 + bandHeight720 + offsetPad
+          );
+        });
+        const bandHasLabels = sheetLabels.some((lbl) => {
+          const box = estimateTextLabelBoxCm(lbl);
+          const lblTop = lbl.yCm * pxPerCm720;
+          const lblBot = (lbl.yCm + box.heightCm) * pxPerCm720;
+          return lblBot >= bandTopPx720 - 4 && lblTop <= bandTopPx720 + bandHeight720 + 4;
+        });
+        const bandHasCutLines = sheetCutLines.some((line) => {
+          if (line.orientation === 'vertical') return true;
+          const ly = line.posCm * pxPerCm720;
+          return ly >= bandTopPx720 - 8 && ly <= bandTopPx720 + bandHeight720 + 8;
         });
         const bandHasColorBar =
           exportSettings.includeColorBar &&
@@ -472,7 +557,13 @@ export async function exportSheetPrintFile(params: {
           (bandTopPx720 < Math.round(1.6 * pxPerCm720) ||
             bandTopPx720 + bandHeight720 > height720Total - Math.round(1.6 * pxPerCm720));
 
-        if (!bandHasItems && !bandHasColorBar && !bandHasCutMarks) {
+        if (
+          !bandHasItems &&
+          !bandHasLabels &&
+          !bandHasCutLines &&
+          !bandHasColorBar &&
+          !bandHasCutMarks
+        ) {
           prtBuilder.appendEmptyRows(rowsOut);
         } else {
           stripCanvas.height = bandHeight720;
@@ -498,6 +589,15 @@ export async function exportSheetPrintFile(params: {
             );
           }
 
+          drawTextLabelsToContext({
+            ctx: sCtx,
+            textLabels: sheetLabels,
+            pxPerCm: pxPerCm720,
+            sheetWidthCm: roll.widthCm,
+            mirrorHorizontal: exportSettings.mirrorHorizontal,
+            pass: 'cmyk',
+          });
+
           if (exportSettings.includeCutMarks) {
             drawCutMarks(sCtx, width720, height720Total, roll.marginCm, pxPerCm720);
           }
@@ -506,7 +606,7 @@ export async function exportSheetPrintFile(params: {
           }
           sCtx.restore();
 
-          const bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
+          let bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
           const fullSpotMask = computeSpotWhiteMask(
             bandImg.data,
             width720,
@@ -527,6 +627,31 @@ export async function exportSheetPrintFile(params: {
               pxPerCm720,
               spotConfig.whiteDensityPercent
             );
+          }
+          applyAnnotationSpotOverlay(
+            fullSpotMask,
+            bandTopPx720,
+            width720,
+            bandHeight720,
+            pxPerCm720
+          );
+
+          if (hasManualCutGuides) {
+            sCtx.save();
+            sCtx.translate(0, -bandTopPx720);
+            drawManualCutGuidesToContext({
+              ctx: sCtx,
+              sheetItems,
+              assets,
+              manualCutLines: sheetCutLines,
+              pxPerCm: pxPerCm720,
+              sheetWidthCm: roll.widthCm,
+              sheetHeightCm,
+              mirrorHorizontal: exportSettings.mirrorHorizontal,
+              pass: 'cmyk',
+            });
+            sCtx.restore();
+            bandImg = sCtx.getImageData(0, 0, width720, bandHeight720);
           }
 
           const slicePxStart = padTop * width720;
@@ -686,6 +811,15 @@ export async function exportSheetPrintFile(params: {
           );
         }
 
+        drawTextLabelsToContext({
+          ctx: sCtx,
+          textLabels: sheetLabels,
+          pxPerCm,
+          sheetWidthCm: roll.widthCm,
+          mirrorHorizontal: exportSettings.mirrorHorizontal,
+          pass: 'cmyk',
+        });
+
         if (exportSettings.includeCutMarks) {
           drawCutMarks(sCtx, widthPx, heightPx, roll.marginCm, pxPerCm);
         }
@@ -694,7 +828,7 @@ export async function exportSheetPrintFile(params: {
         }
         sCtx.restore();
 
-        const bandImg = sCtx.getImageData(0, 0, widthPx, bandHeight);
+        let bandImg = sCtx.getImageData(0, 0, widthPx, bandHeight);
         const fullSpotMask = computeSpotWhiteMask(
           bandImg.data,
           widthPx,
@@ -714,6 +848,31 @@ export async function exportSheetPrintFile(params: {
             pxPerCm,
             spotConfig.whiteDensityPercent
           );
+        }
+        applyAnnotationSpotOverlay(
+          fullSpotMask,
+          bandTopPx,
+          widthPx,
+          bandHeight,
+          pxPerCm
+        );
+
+        if (hasManualCutGuides) {
+          sCtx.save();
+          sCtx.translate(0, -bandTopPx);
+          drawManualCutGuidesToContext({
+            ctx: sCtx,
+            sheetItems,
+            assets,
+            manualCutLines: sheetCutLines,
+            pxPerCm,
+            sheetWidthCm: roll.widthCm,
+            sheetHeightCm,
+            mirrorHorizontal: exportSettings.mirrorHorizontal,
+            pass: 'cmyk',
+          });
+          sCtx.restore();
+          bandImg = sCtx.getImageData(0, 0, widthPx, bandHeight);
         }
 
         const slicePixelStart = padTop * widthPx;
@@ -809,6 +968,15 @@ export async function exportSheetPrintFile(params: {
       ctx.putImageData(imgData, 0, 0);
     }
 
+    drawTextLabelsToContext({
+      ctx,
+      textLabels: sheetLabels,
+      pxPerCm,
+      sheetWidthCm: roll.widthCm,
+      mirrorHorizontal: exportSettings.mirrorHorizontal,
+      pass: 'cmyk',
+    });
+
     if (exportSettings.includeCutMarks) {
       drawCutMarks(ctx, widthPx, heightPx, roll.marginCm, pxPerCm);
     }
@@ -833,6 +1001,7 @@ export async function exportSheetPrintFile(params: {
           spotConfig.whiteDensityPercent
         );
       }
+      applyAnnotationSpotOverlay(mask, 0, widthPx, heightPx, pxPerCm);
       const out = ctx.createImageData(widthPx, heightPx);
       for (let i = 0; i < widthPx * heightPx; i++) {
         const idx = i * 4;
@@ -855,6 +1024,20 @@ export async function exportSheetPrintFile(params: {
         pixelWidth: widthPx,
         pixelHeight: heightPx,
       };
+    }
+
+    if (hasManualCutGuides) {
+      drawManualCutGuidesToContext({
+        ctx,
+        sheetItems,
+        assets,
+        manualCutLines: sheetCutLines,
+        pxPerCm,
+        sheetWidthCm: roll.widthCm,
+        sheetHeightCm,
+        mirrorHorizontal: exportSettings.mirrorHorizontal,
+        pass: 'cmyk',
+      });
     }
 
     if (exportSettings.format === 'pdf_print') {

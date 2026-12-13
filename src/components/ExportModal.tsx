@@ -12,6 +12,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type {
+  CanvasCutLine,
+  CanvasTextLabel,
   DesignAsset,
   ExportSettings,
   PanelDimensionsMap,
@@ -67,6 +69,8 @@ interface ExportModalProps {
   isOpen: boolean;
   assets: DesignAsset[];
   placedItems: PlacedItem[];
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
   roll: RollConfig;
   sheetHeightCm: number;
   sheetCount: number;
@@ -104,6 +108,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   assets,
   placedItems,
+  textLabels = [],
+  manualCutLines = [],
   roll,
   sheetHeightCm,
   sheetCount,
@@ -368,6 +374,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           result = await exportSheetPrintFile({
             assets,
             placedItems,
+            textLabels,
+            manualCutLines,
             sheetIndex: sheetIdx,
             roll: {
               ...roll,

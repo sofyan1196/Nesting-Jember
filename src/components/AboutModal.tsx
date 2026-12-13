@@ -26,9 +26,17 @@ interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenManual?: () => void;
+  onOpenShopProfiles?: () => void;
+  onOpenOnboarding?: () => void;
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, onOpenManual }) => {
+export const AboutModal: React.FC<AboutModalProps> = ({
+  isOpen,
+  onClose,
+  onOpenManual,
+  onOpenShopProfiles,
+  onOpenOnboarding,
+}) => {
   const [updaterStatus, setUpdaterStatus] = useState<AppUpdaterStatus>(() =>
     getInitialWebUpdaterStatus()
   );
@@ -464,7 +472,31 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, onOpenM
         {/* Footer */}
         <div className="px-6 py-3.5 bg-[#1A1B1E] border-t border-[#34373D] flex items-center justify-between gap-4 shrink-0">
           <p className="text-xs text-slate-400">{BRANDING.copyright}</p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenOnboarding();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#34373D] bg-[#232529] text-slate-200 hover:border-sky-500/60 hover:text-white transition-colors"
+              >
+                <span>Setup Awal</span>
+              </button>
+            )}
+            {onOpenShopProfiles && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenShopProfiles();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[#34373D] bg-[#232529] text-slate-200 hover:border-sky-500/60 hover:text-white transition-colors"
+              >
+                <span>Profil Mesin &amp; Toko</span>
+              </button>
+            )}
             {onOpenManual && (
               <button
                 type="button"

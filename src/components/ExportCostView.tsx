@@ -8,6 +8,7 @@ import type {
   RipPresetId,
   RollConfig,
   SheetMetrics,
+  ShopProfile,
   SpotChannelPolarity,
   SpotWhiteConfig,
 } from '../types/dtf';
@@ -38,6 +39,7 @@ interface ExportCostViewProps {
   spotConfig: SpotWhiteConfig;
   metrics: SheetMetrics;
   exportSettings: ExportSettings;
+  shopProfile?: ShopProfile;
   hotFolderName: string | null;
   hotFolderError: string | null;
   lockedSheetIndices: number[];
@@ -46,6 +48,8 @@ interface ExportCostViewProps {
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onUpdateSpot: (patch: Partial<SpotWhiteConfig>) => void;
   onUpdateExportSettings: (patch: Partial<ExportSettings>) => void;
+  onUpdateShopProfile?: (patch: Partial<ShopProfile>) => void;
+  onOpenShopProfiles?: () => void;
   onPickHotFolder: () => void;
   onClearHotFolder: () => void;
   onToggleLockSheet: (sheetIndex: number) => void;
@@ -62,6 +66,7 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   spotConfig,
   metrics,
   exportSettings,
+  shopProfile,
   hotFolderName,
   hotFolderError,
   lockedSheetIndices,
@@ -70,6 +75,8 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   onUpdateRoll,
   onUpdateSpot,
   onUpdateExportSettings,
+  onUpdateShopProfile,
+  onOpenShopProfiles,
   onPickHotFolder,
   onClearHotFolder,
   onToggleLockSheet,
@@ -78,8 +85,22 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
   onCloseLockedSheets,
   onOpenColorCalibration,
 }) => {
-  const [inkAndPowderCostPerMeter, setInkAndPowderCostPerMeter] = useState<number>(25000);
-  const [sellPricePerMeter, setSellPricePerMeter] = useState<number>(95000);
+  const [localInkCost, setLocalInkCost] = useState<number>(25000);
+  const [localSellPrice, setLocalSellPrice] = useState<number>(95000);
+
+  const inkAndPowderCostPerMeter =
+    shopProfile?.inkPowderCostPerMeterIdr ?? localInkCost;
+  const sellPricePerMeter = shopProfile?.sellPricePerMeterIdr ?? localSellPrice;
+
+  const setInkAndPowderCostPerMeter = (val: number) => {
+    setLocalInkCost(val);
+    onUpdateShopProfile?.({ inkPowderCostPerMeterIdr: val });
+  };
+
+  const setSellPricePerMeter = (val: number) => {
+    setLocalSellPrice(val);
+    onUpdateShopProfile?.({ sellPricePerMeterIdr: val });
+  };
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
@@ -203,12 +224,26 @@ export const ExportCostView: React.FC<ExportCostViewProps> = ({
         {/* Left Column: Cost Calculator & Sheet Breakdown */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-[#232529] border border-[#34373D] rounded-lg p-5">
-            <h2 className="font-display text-sm font-semibold text-slate-100">
-              Kalkulasi Efisiensi Bahan &amp; Biaya Produksi
-            </h2>
-            <p className="text-xs text-slate-400 mt-1">
-              Rincian pemakaian roll film {activeSheetWidthCm} × {metrics.activeSheetHeightCm} cm dan estimasi HPP per meter.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-100">
+                  Kalkulasi Efisiensi Bahan &amp; Biaya Produksi
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  {shopProfile?.shopName ? `${shopProfile.shopName}${shopProfile.operatorDefault ? ` (${shopProfile.operatorDefault})` : ''} · ` : ''}
+                  Rincian pemakaian roll film {activeSheetWidthCm} × {metrics.activeSheetHeightCm} cm dan estimasi HPP per meter.
+                </p>
+              </div>
+              {onOpenShopProfiles && (
+                <button
+                  type="button"
+                  onClick={onOpenShopProfiles}
+                  className="text-[11px] text-sky-400 hover:text-sky-300 underline whitespace-nowrap shrink-0"
+                >
+                  Ubah Profil Toko
+                </button>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-5 pt-4 border-t border-[#34373D]">
               <div>

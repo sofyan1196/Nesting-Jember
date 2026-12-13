@@ -28,7 +28,8 @@ export type SpotPreviewLayerMode =
   | 'composite_cmyk'
   | 'overlay_magenta'
   | 'spot_white_only'
-  | 'press_simulation';
+  | 'press_simulation'
+  | 'preflight_risk';
 
 export interface DesignAsset {
   id: string;
@@ -48,11 +49,14 @@ export interface DesignAsset {
   fileSizeBytes?: number;
   isPriority?: boolean;
   priorityOrder?: number;
+  originalCanvas?: HTMLCanvasElement;
 }
 
 export type RotationDeg = number;
 
 export type PackingMode = 'pro_nest' | 'contour' | 'fast_box';
+
+export type ItemCutMarkMode = 'none' | 'contour' | 'corner_marks' | 'dashed_box';
 
 export interface PlacedItem {
   id: string;
@@ -63,6 +67,34 @@ export interface PlacedItem {
   widthCm: number;
   heightCm: number;
   rotationDeg: RotationDeg;
+  mirrored?: boolean;
+  cutMarkMode?: ItemCutMarkMode;
+  cutMarkOffsetMm?: number;
+}
+
+export type CanvasAlignMode =
+  | 'left'
+  | 'center_x'
+  | 'right'
+  | 'top'
+  | 'center_y'
+  | 'bottom'
+  | 'distribute_x'
+  | 'distribute_y';
+
+export interface CanvasSnapConfig {
+  enabled: boolean;
+  snapToObjects: boolean;
+  snapToCenter: boolean;
+  snapToGrid: boolean;
+  gridStepCm: number;
+}
+
+export interface SnapGuideLine {
+  axis: 'x' | 'y';
+  posCm: number;
+  kind: 'margin' | 'center' | 'edge' | 'gap' | 'grid';
+  label?: string;
 }
 
 export interface RollConfig {
@@ -226,3 +258,82 @@ export interface ImportSession {
   cmykBlackNormalized?: boolean;
   candidates: ImportCandidate[];
 }
+
+export type PreflightRiskLevel = 'aman' | 'perlu_perhatian' | 'kritis';
+
+export interface DtfPreflightReport {
+  riskLevel: PreflightRiskLevel;
+  minStrokeMm: number;
+  dropoutRiskPixels: number;
+  dropoutRiskPercent: number;
+  softShadowPixels: number;
+  softShadowPercent: number;
+  totalForegroundPixels: number;
+  chokeRadiusPx: number;
+  summary: string;
+}
+
+export interface MachineProfile {
+  id: string;
+  name: string;
+  description?: string;
+  updatedAt: number;
+  roll: RollConfig;
+  spotConfig: SpotWhiteConfig;
+  exportSettings: Pick<
+    ExportSettings,
+    | 'format'
+    | 'dpi'
+    | 'prtQualityMode'
+    | 'prtColorCorrection'
+    | 'prtMediaName'
+    | 'prtDitherMode'
+    | 'prtSmoothGradients'
+    | 'mirrorHorizontal'
+    | 'includeCutMarks'
+    | 'includeColorBar'
+    | 'filePrefix'
+    | 'colorCalibration'
+  >;
+}
+
+export interface ShopProfile {
+  shopName: string;
+  operatorDefault: string;
+  phoneOrNote: string;
+  inkPowderCostPerMeterIdr: number;
+  sellPricePerMeterIdr: number;
+  onboardingCompleted: boolean;
+  activeMachineProfileId: string;
+}
+
+export interface ManualCropRectPx {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasTextLabel {
+  id: string;
+  sheetIndex: number;
+  text: string;
+  xCm: number;
+  yCm: number;
+  fontSizeCm: number;
+  rotationDeg: number;
+  colorHex: string;
+  withWhiteBacking: boolean;
+  printWhiteUnder: boolean;
+}
+
+export interface CanvasCutLine {
+  id: string;
+  sheetIndex: number;
+  orientation: 'horizontal' | 'vertical';
+  posCm: number;
+  style: 'dashed' | 'solid';
+  colorMode: 'dark' | 'cyan';
+  skipWhiteInk: boolean;
+}
+

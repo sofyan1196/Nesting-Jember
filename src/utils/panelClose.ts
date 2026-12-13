@@ -1,4 +1,6 @@
 import type {
+  CanvasCutLine,
+  CanvasTextLabel,
   DesignAsset,
   PanelDimensionsMap,
   PlacedItem,
@@ -6,6 +8,7 @@ import type {
 import { normalizePanelDimensionsMap } from './panelDimensions';
 import { findBestUnlockedSheetIndex } from './panelFocus';
 import { getSheetRepeatCount, normalizePanelRepeatCounts } from './repeatPlanner';
+import { remapAnnotationsOnClosePanels } from './canvasAnnotations';
 
 export interface ClosePanelsParams {
   targetSheetIndices: number[];
@@ -17,6 +20,8 @@ export interface ClosePanelsParams {
   activeSheetIndex: number;
   selectedItemId: string | null;
   selectedAssetId: string | null;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
 }
 
 export interface ClosePanelParams {
@@ -29,6 +34,8 @@ export interface ClosePanelParams {
   activeSheetIndex: number;
   selectedItemId: string | null;
   selectedAssetId: string | null;
+  textLabels?: CanvasTextLabel[];
+  manualCutLines?: CanvasCutLine[];
 }
 
 export interface ClosePanelResult {
@@ -40,6 +47,8 @@ export interface ClosePanelResult {
   activeSheetIndex: number;
   selectedItemId: string | null;
   selectedAssetId: string | null;
+  textLabels: CanvasTextLabel[];
+  manualCutLines: CanvasCutLine[];
   closedPanelCount: number;
   removedItemCount: number;
   removedPieceCount: number;
@@ -62,6 +71,8 @@ export function closePanelsAndReindex(params: ClosePanelsParams): ClosePanelResu
     activeSheetIndex,
     selectedItemId,
     selectedAssetId,
+    textLabels = [],
+    manualCutLines = [],
   } = params;
 
   const targetSet = new Set(
@@ -84,6 +95,8 @@ export function closePanelsAndReindex(params: ClosePanelsParams): ClosePanelResu
       activeSheetIndex,
       selectedItemId,
       selectedAssetId,
+      textLabels,
+      manualCutLines,
       closedPanelCount: 0,
       removedItemCount: 0,
       removedPieceCount: 0,
@@ -203,6 +216,13 @@ export function closePanelsAndReindex(params: ClosePanelsParams): ClosePanelResu
       ? selectedAssetId
       : nextAssets[0]?.id || null;
 
+  const remappedAnnotations = remapAnnotationsOnClosePanels({
+    textLabels,
+    manualCutLines,
+    targetSet,
+    remap,
+  });
+
   return {
     assets: nextAssets,
     placedItems: nextPlacedItems,
@@ -212,6 +232,8 @@ export function closePanelsAndReindex(params: ClosePanelsParams): ClosePanelResu
     activeSheetIndex: nextActiveSheetIndex,
     selectedItemId: nextSelectedItemId,
     selectedAssetId: nextSelectedAssetId,
+    textLabels: remappedAnnotations.textLabels,
+    manualCutLines: remappedAnnotations.manualCutLines,
     closedPanelCount: targetSet.size,
     removedItemCount: removedItems.length,
     removedPieceCount,

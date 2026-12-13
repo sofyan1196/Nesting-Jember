@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type {
   ColorCalibrationConfig,
+  MachineProfile,
   RipPresetId,
   RollConfig,
   SheetMetrics,
@@ -10,7 +11,7 @@ import type {
 import { SpotChannelSelector } from './SpotChannelSelector';
 import { sanitizeSpotChannelName } from '../utils/tiffEncoder';
 import { resolveChokeMm, resolveChokePx } from '../utils/spotWhiteEngine';
-import { Sliders } from 'lucide-react';
+import { Printer, Sliders } from 'lucide-react';
 
 interface InspectorSidebarProps {
   roll: RollConfig;
@@ -22,6 +23,13 @@ interface InspectorSidebarProps {
   activeSheetIndex: number;
   isActiveSheetLocked: boolean;
   hasCustomActivePanelDimensions?: boolean;
+  machineProfiles?: MachineProfile[];
+  activeMachineProfileId?: string;
+  shopName?: string;
+  onboardingCompleted?: boolean;
+  onSelectMachineProfile?: (profileId: string) => void;
+  onOpenShopProfiles?: () => void;
+  onOpenOnboarding?: () => void;
   onUpdateRoll: (patch: Partial<RollConfig>) => void;
   onFitActivePanelToObjects: () => void;
   onSetActivePanelLength: (lengthCm: number) => void;
@@ -50,6 +58,13 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
   activeSheetIndex,
   isActiveSheetLocked,
   hasCustomActivePanelDimensions = false,
+  machineProfiles = [],
+  activeMachineProfileId = '',
+  shopName = 'Workshop DTF',
+  onboardingCompleted = true,
+  onSelectMachineProfile,
+  onOpenShopProfiles,
+  onOpenOnboarding,
   onUpdateRoll,
   onFitActivePanelToObjects,
   onSetActivePanelLength,
@@ -112,8 +127,52 @@ export const InspectorSidebar: React.FC<InspectorSidebarProps> = ({
 
   return (
     <aside className="w-[300px] shrink-0 bg-[#232529] border-l border-[#34373D] flex flex-col h-full overflow-y-auto divide-y divide-[#34373D]">
-      {/* Quick Color & ICC Action Bar */}
-      <div className="px-4 py-2.5 bg-[#1E2024]">
+      {/* Machine Profile & Quick Color Calibration Bar */}
+      <div className="px-4 py-2.5 bg-[#1E2024] space-y-2">
+        {machineProfiles.length > 0 && onSelectMachineProfile && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium truncate">
+                <Printer className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">{shopName}</span>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {!onboardingCompleted && onOpenOnboarding && (
+                  <button
+                    type="button"
+                    onClick={onOpenOnboarding}
+                    className="text-amber-300 hover:text-amber-200 underline whitespace-nowrap"
+                  >
+                    Setup Awal
+                  </button>
+                )}
+                {onOpenShopProfiles && (
+                  <button
+                    type="button"
+                    data-testid="open-shop-profiles-btn"
+                    onClick={onOpenShopProfiles}
+                    className="text-sky-400 hover:text-sky-300 underline whitespace-nowrap"
+                  >
+                    Kelola Profil
+                  </button>
+                )}
+              </div>
+            </div>
+            <select
+              aria-label="Profil Mesin Printer Aktif"
+              value={activeMachineProfileId}
+              onChange={(e) => onSelectMachineProfile(e.target.value)}
+              className="w-full text-xs bg-[#181A1E] border border-[#34373D] rounded px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-sky-500"
+            >
+              {machineProfiles.map((mp) => (
+                <option key={mp.id} value={mp.id}>
+                  {mp.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={onOpenColorCalibration}
