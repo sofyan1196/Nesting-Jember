@@ -205,14 +205,15 @@ export function resolveRestoredWorkspaceProjectContext(record: {
     /^\d{4}-\d{2}-\d{2}$/.test(record.projectDate.trim())
       ? record.projectDate.trim()
       : getDateKeyFromTimestamp(record.savedAt);
+  const resolvedProjectId =
+    typeof record.projectId === 'string' && record.projectId.trim()
+      ? record.projectId
+      : null;
   return {
-    projectId:
-      typeof record.projectId === 'string' && record.projectId.trim()
-        ? record.projectId
-        : null,
+    projectId: resolvedProjectId,
     projectName: typeof record.projectName === 'string' ? record.projectName : '',
     projectDate,
-    askSaveLocationEachSave: Boolean(record.askSaveLocationEachSave),
+    askSaveLocationEachSave: Boolean(record.askSaveLocationEachSave) && !resolvedProjectId,
   };
 }
 

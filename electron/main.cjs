@@ -9,6 +9,7 @@ let mainWindow = null;
 let pendingOpenProjectFilePath = null;
 let rendererReadyForFileEvents = false;
 const authorizedDirs = new Set();
+const authorizedProjectFiles = new Set();
 const activeWriteStreams = new Map();
 let updaterController = null;
 
@@ -31,6 +32,7 @@ async function readProjectFilePayload(filePath) {
 
 function deliverOrQueueProjectFile(filePath) {
   if (!filePath || !isExistingFile(filePath)) return;
+  authorizeProjectFilePath(filePath);
   if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForFileEvents) {
     readProjectFilePayload(filePath)
       .then((payload) => {
@@ -100,6 +102,49 @@ function persistAuthorizedDirs() {
   } catch {
     // Ignore store write errors
   }
+}
+
+function getAuthFilesStorePath() {
+  return path.join(app.getPath('userData'), 'authorized-project-files.json');
+}
+
+function isProjectFileExtension(filePath) {
+  return /\.(nestprint|json)$/i.test(String(filePath || ''));
+}
+
+function loadAuthorizedProjectFiles() {
+  try {
+    const raw = fs.readFileSync(getAuthFilesStorePath(), 'utf8');
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) {
+      for (const filePath of list) {
+        if (typeof filePath === 'string' && filePath.trim() && isProjectFileExtension(filePath)) {
+          authorizedProjectFiles.add(path.resolve(filePath));
+        }
+      }
+    }
+  } catch {
+    // First run or missing store
+  }
+}
+
+function persistAuthorizedProjectFiles() {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    const recent = Array.from(authorizedProjectFiles).slice(-50);
+    fs.writeFileSync(getAuthFilesStorePath(), JSON.stringify(recent), 'utf8');
+  } catch {
+    // Ignore store write errors
+  }
+}
+
+function authorizeProjectFilePath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return null;
+  const resolved = path.resolve(filePath);
+  if (!isProjectFileExtension(resolved)) return null;
+  authorizedProjectFiles.add(resolved);
+  persistAuthorizedProjectFiles();
+  return resolved;
 }
 
 function isExistingDirectory(dirPath) {
@@ -490,11 +535,49 @@ ipcMain.handle('nestprint:save-project-file', async (_event, payload) => {
     return { canceled: true, filePath: null, name: null };
   }
 
-  await fs.promises.writeFile(result.filePath, String(content || ''), 'utf8');
+  const resolvedSaved = authorizeProjectFilePath(result.filePath) || path.resolve(result.filePath);
+  await fs.promises.writeFile(resolvedSaved, String(content || ''), 'utf8');
   return {
     canceled: false,
-    filePath: result.filePath,
-    name: path.basename(result.filePath),
+    filePath: resolvedSaved,
+    name: path.basename(resolvedSaved),
+  };
+});
+
+ipcMain.handle('nestprint:validate-project-file', async (_event, filePath) => {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    return { valid: false };
+  }
+  const resolved = path.resolve(filePath);
+  if (
+    !authorizedProjectFiles.has(resolved) ||
+    !isProjectFileExtension(resolved) ||
+    !isExistingFile(resolved)
+  ) {
+    return { valid: false };
+  }
+  return {
+    valid: true,
+    filePath: resolved,
+    name: path.basename(resolved),
+  };
+});
+
+ipcMain.handle('nestprint:write-project-file-by-path', async (_event, payload) => {
+  const { filePath, content } = payload || {};
+  const resolved = path.resolve(String(filePath || ''));
+  if (
+    !authorizedProjectFiles.has(resolved) ||
+    !isProjectFileExtension(resolved) ||
+    !isExistingDirectory(path.dirname(resolved))
+  ) {
+    throw new Error('Lokasi file proyek .nestprint belum diotorisasi atau foldernya tidak tersedia.');
+  }
+  await fs.promises.writeFile(resolved, String(content || ''), 'utf8');
+  return {
+    ok: true,
+    filePath: resolved,
+    name: path.basename(resolved),
   };
 });
 
@@ -505,6 +588,7 @@ ipcMain.handle('nestprint:consume-pending-project-file', async () => {
   pendingOpenProjectFilePath = null;
   if (!isExistingFile(targetPath)) return null;
   try {
+    authorizeProjectFilePath(targetPath);
     return await readProjectFilePayload(targetPath);
   } catch {
     return null;
@@ -525,6 +609,7 @@ ipcMain.handle('nestprint:open-project-dialog', async () => {
     return { canceled: true, file: null };
   }
   const targetPath = result.filePaths[0];
+  authorizeProjectFilePath(targetPath);
   const file = await readProjectFilePayload(targetPath);
   return { canceled: false, file };
 });
@@ -602,6 +687,7 @@ ipcMain.handle('nestprint:open-project-file-by-path', async (_event, filePath) =
   if (!authorizedProjectScanFiles.has(resolved) || !isExistingFile(resolved)) {
     throw new Error('File .nestprint tidak ditemukan atau belum diotorisasi.');
   }
+  authorizeProjectFilePath(resolved);
   return readProjectFilePayload(resolved);
 });
 
@@ -632,6 +718,7 @@ ipcMain.handle('nestprint:updater-set-prefs', async (_event, prefsPatch) => {
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
   loadAuthorizedDirs();
+  loadAuthorizedProjectFiles();
   updaterController = createDesktopUpdaterController({
     app,
     shell,

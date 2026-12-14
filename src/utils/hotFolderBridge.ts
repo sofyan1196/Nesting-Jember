@@ -11,6 +11,9 @@ export interface HotFolderWritable {
 }
 
 export interface HotFolderFileHandle {
+  name?: string;
+  queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   createWritable: () => Promise<HotFolderWritable>;
 }
 
@@ -79,6 +82,15 @@ interface NestPrintDesktopBridge {
     defaultFilename: string,
     content: string
   ) => Promise<{ canceled: boolean; filePath: string | null; name: string | null }>;
+  validateProjectFile?: (filePath: string) => Promise<{
+    valid: boolean;
+    filePath?: string;
+    name?: string;
+  }>;
+  writeProjectFileByPath?: (
+    filePath: string,
+    content: string
+  ) => Promise<{ ok: boolean; filePath: string; name: string }>;
   consumePendingProjectFile?: () => Promise<DesktopProjectFilePayload | null>;
   openProjectFileDialog?: () => Promise<{
     canceled: boolean;
@@ -137,6 +149,25 @@ const HANDLE_KEY = 'flexiprint_titan';
 const DESKTOP_HOTFOLDER_KEY = 'nestprint_desktop_hotfolder_v1';
 const PROJECT_HANDLE_KEY = 'project_local_folder';
 const DESKTOP_PROJECT_FOLDER_KEY = 'nestprint_desktop_project_folder_v1';
+const SESSION_TARGET_KEY = 'session_save_target_v1';
+const DESKTOP_SESSION_TARGET_KEY = 'nestprint_desktop_session_target_v1';
+
+export type SessionSaveTarget =
+  | {
+      kind: 'folder';
+      handle: HotFolderDirectoryHandle;
+      useDateSubdir: boolean;
+    }
+  | {
+      kind: 'web_file';
+      handle: HotFolderFileHandle;
+      name: string;
+    }
+  | {
+      kind: 'desktop_file';
+      filePath: string;
+      name: string;
+    };
 
 function getDesktopBridge(): NestPrintDesktopBridge | null {
   if (typeof window === 'undefined') return null;
@@ -167,7 +198,12 @@ export function subscribeDesktopOpenShortcuts(callback: () => void): () => void 
 export async function saveProjectFileViaDesktop(
   defaultFilename: string,
   content: string
-): Promise<{ handled: boolean; canceled?: boolean; savedName?: string }> {
+): Promise<{
+  handled: boolean;
+  canceled?: boolean;
+  savedName?: string;
+  filePath?: string;
+}> {
   const desktop = getDesktopBridge();
   if (!desktop || typeof desktop.saveProjectFile !== 'function') {
     return { handled: false };
@@ -177,6 +213,7 @@ export async function saveProjectFileViaDesktop(
     handled: true,
     canceled: res.canceled,
     savedName: res.name || defaultFilename,
+    filePath: res.filePath || undefined,
   };
 }
 
@@ -960,6 +997,8 @@ export async function saveProjectFileAs(params: {
   canceled: boolean;
   savedName?: string;
   targetLabel?: string;
+  fileHandle?: HotFolderFileHandle;
+  filePath?: string;
   method: 'desktop' | 'web_picker' | 'download';
 }> {
   const { filename, content } = params;
@@ -972,6 +1011,7 @@ export async function saveProjectFileAs(params: {
       canceled: false,
       savedName: desktopRes.savedName || filename,
       targetLabel: desktopRes.savedName || filename,
+      filePath: desktopRes.filePath,
       method: 'desktop',
     };
   }
@@ -997,6 +1037,7 @@ export async function saveProjectFileAs(params: {
         canceled: false,
         savedName: chosenName,
         targetLabel: chosenName,
+        fileHandle,
         method: 'web_picker',
       };
     } catch (err) {
@@ -1026,5 +1067,213 @@ export async function saveProjectFileAs(params: {
     method: 'download',
   };
 }
+
+async function ensureFileHandlePermission(handle: HotFolderFileHandle): Promise<boolean> {
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      const current = await handle.queryPermission({ mode: 'readwrite' });
+      if (current === 'granted') return true;
+    }
+    if (typeof handle.requestPermission === 'function') {
+      const next = await handle.requestPermission({ mode: 'readwrite' });
+      return next === 'granted';
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearSavedSessionSaveTarget(): Promise<void> {
+  try {
+    localStorage.removeItem(DESKTOP_SESSION_TARGET_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openHandleDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(SESSION_TARGET_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export async function saveSessionSaveTarget(
+  target: SessionSaveTarget | null
+): Promise<void> {
+  if (!target) {
+    await clearSavedSessionSaveTarget();
+    return;
+  }
+
+  if (target.kind === 'desktop_file') {
+    try {
+      localStorage.setItem(
+        DESKTOP_SESSION_TARGET_KEY,
+        JSON.stringify({
+          kind: 'desktop_file',
+          filePath: target.filePath,
+          name: target.name,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+
+  if (target.kind === 'folder' && target.handle.desktopPath) {
+    try {
+      localStorage.setItem(
+        DESKTOP_SESSION_TARGET_KEY,
+        JSON.stringify({
+          kind: 'folder',
+          dirPath: target.handle.desktopPath,
+          name: target.handle.name,
+          useDateSubdir: Boolean(target.useDateSubdir),
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openHandleDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(target, SESSION_TARGET_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore storage errors (e.g. non-cloneable test stub handles)
+  }
+}
+
+export async function loadSavedSessionSaveTarget(): Promise<SessionSaveTarget | null> {
+  const desktop = getDesktopBridge();
+  if (desktop) {
+    try {
+      const raw = localStorage.getItem(DESKTOP_SESSION_TARGET_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        kind?: string;
+        dirPath?: string;
+        name?: string;
+        useDateSubdir?: boolean;
+        filePath?: string;
+      };
+      if (parsed.kind === 'folder' && parsed.dirPath) {
+        const check = await desktop.validateHotFolder(parsed.dirPath);
+        if (!check.valid) {
+          localStorage.removeItem(DESKTOP_SESSION_TARGET_KEY);
+          return null;
+        }
+        return {
+          kind: 'folder',
+          handle: createDesktopFolderHandle(
+            check.dirPath || parsed.dirPath,
+            check.name || parsed.name || parsed.dirPath
+          ),
+          useDateSubdir: Boolean(parsed.useDateSubdir),
+        };
+      }
+      if (
+        parsed.kind === 'desktop_file' &&
+        parsed.filePath &&
+        typeof desktop.validateProjectFile === 'function'
+      ) {
+        const check = await desktop.validateProjectFile(parsed.filePath);
+        if (!check.valid || !check.filePath) {
+          localStorage.removeItem(DESKTOP_SESSION_TARGET_KEY);
+          return null;
+        }
+        return {
+          kind: 'desktop_file',
+          filePath: check.filePath,
+          name: check.name || parsed.name || 'proyek.nestprint',
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openHandleDb();
+    return await new Promise<SessionSaveTarget | null>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(SESSION_TARGET_KEY);
+      req.onsuccess = () => {
+        const res = req.result as SessionSaveTarget | undefined;
+        if (!res || typeof res !== 'object') {
+          resolve(null);
+          return;
+        }
+        if (res.kind === 'folder' && res.handle) {
+          resolve(res);
+          return;
+        }
+        if (res.kind === 'web_file' && res.handle) {
+          resolve(res);
+          return;
+        }
+        resolve(null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function writeProjectToSessionTarget(params: {
+  target: SessionSaveTarget;
+  filename: string;
+  projectDate: string;
+  content: string;
+}): Promise<{ targetPathLabel: string }> {
+  const { target, filename, projectDate, content } = params;
+
+  if (target.kind === 'folder') {
+    return writeProjectFileToFolder({
+      handle: target.handle,
+      filename,
+      content,
+      dateSubdir: target.useDateSubdir ? projectDate : undefined,
+    });
+  }
+
+  if (target.kind === 'web_file') {
+    const allowed = await ensureFileHandlePermission(target.handle);
+    if (!allowed) {
+      throw new Error('Izin tulis ke file proyek tujuan belum diberikan.');
+    }
+    const writable = await target.handle.createWritable();
+    await writable.write(new Blob([content], { type: 'application/json' }));
+    await writable.close();
+    return { targetPathLabel: target.name || target.handle.name || filename };
+  }
+
+  const desktop = getDesktopBridge();
+  if (!desktop || typeof desktop.writeProjectFileByPath !== 'function') {
+    throw new Error('Bridge desktop belum mendukung pembaruan file proyek langsung.');
+  }
+  const written = await desktop.writeProjectFileByPath(target.filePath, content);
+  return { targetPathLabel: written.name || target.name || filename };
+}
+
 
 

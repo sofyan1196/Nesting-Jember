@@ -64,6 +64,7 @@ interface ProjectManagerModalProps {
     name: string;
     projectDate: string;
     overwriteId?: string;
+    isNewBranch?: boolean;
   }) => Promise<void>;
   onExportCurrentFile: (opts: { name: string; projectDate: string }) => Promise<void>;
   onLoadProject: (id: string) => Promise<void>;
@@ -224,7 +225,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
     }
     const cleanDate = normalizeDateKey(dateInput);
     const cleanName = nameInput.trim() || `Order DTF ${cleanDate}`;
-    if (askSaveLocationEachSave && onPromptCarryoverSaveLocation) {
+    if (askSaveLocationEachSave && !activeProjectId && onPromptCarryoverSaveLocation) {
       onPromptCarryoverSaveLocation({ name: cleanName, projectDate: cleanDate });
       return;
     }
@@ -235,6 +236,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
         name: cleanName,
         projectDate: cleanDate,
         overwriteId: !asNew && activeProjectId ? activeProjectId : undefined,
+        isNewBranch: asNew && Boolean(activeProjectId),
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan proyek.');
@@ -835,8 +837,8 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   File: {previewFilename}
                 </span>
                 <span className="block text-[10px] text-slate-500">
-                  {askSaveLocationEachSave ? (
-                    'Sesi lanjutan aktif: tombol Simpan / Ctrl+S membuka popup pemilihan lokasi.'
+                  {askSaveLocationEachSave && !activeProjectId ? (
+                    'Belum dipilih folder simpan: tombol Simpan / Ctrl+S akan menanyakan lokasi tujuan.'
                   ) : (
                     <>
                       Tip: <span className="font-mono text-slate-400">Ctrl+S</span> langsung update

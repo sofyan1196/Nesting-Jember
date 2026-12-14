@@ -80,25 +80,32 @@ import {
   closePanelAndReindex,
   resolveCarryoverSuggestedName,
   rolloverProjectContextToToday,
+  shouldKeepSessionTargetOnOpen,
+  shouldPromptLocationOnQuickSave,
 } from './utils/panelClose';
 import { getDefaultSpotChannelForRip } from './utils/tiffEncoder';
 import {
   clearSavedHotFolderHandle,
   clearSavedProjectFolderHandle,
+  clearSavedSessionSaveTarget,
   consumePendingDesktopProjectFile,
   loadSavedHotFolderHandle,
   loadSavedProjectFolderHandle,
+  loadSavedSessionSaveTarget,
   pickAndSaveHotFolder,
   pickAndSaveProjectFolder,
   pickOneOffProjectFolder,
   saveProjectFileAs,
   saveProjectFileViaDesktop,
+  saveSessionSaveTarget,
   subscribeDesktopOpenAbout,
   subscribeDesktopOpenProjectFile,
   subscribeDesktopOpenShortcuts,
   writeProjectFileToFolder,
   writeProjectToLocalFolder,
+  writeProjectToSessionTarget,
   type HotFolderDirectoryHandle,
+  type SessionSaveTarget,
 } from './utils/hotFolderBridge';
 import {
   clearSavedWorkspace,
@@ -335,6 +342,15 @@ export default function App() {
   const [activeProjectName, setActiveProjectName] = useState<string>('');
   const [activeProjectDate, setActiveProjectDate] = useState<string>(() => getTodayDateKey());
   const [askSaveLocationEachSave, setAskSaveLocationEachSave] = useState<boolean>(false);
+  const [sessionSaveTarget, setSessionSaveTargetState] =
+    useState<SessionSaveTarget | null>(null);
+  const updateSessionSaveTarget = useCallback(
+    (next: SessionSaveTarget | null) => {
+      setSessionSaveTargetState(next);
+      void saveSessionSaveTarget(next);
+    },
+    []
+  );
   const [carryoverSavePrompt, setCarryoverSavePrompt] = useState<{
     mode: 'rollover' | 'ask_again';
     rolledOverFromDate: string | null;
@@ -503,7 +519,7 @@ export default function App() {
             pendingDesktopFile.name
           );
           if (!active) return;
-          await importRestoredProjectRef.current(restored);
+          await importRestoredProjectRef.current(restored, pendingDesktopFile.filePath);
           return;
         }
       } catch (err) {
@@ -552,10 +568,15 @@ export default function App() {
           setActiveProjectId(restored.projectId);
           setActiveProjectName(restored.projectName);
           setActiveProjectDate(restored.projectDate);
-          setAskSaveLocationEachSave(restored.askSaveLocationEachSave);
+          const savedTarget = await loadSavedSessionSaveTarget();
+          const usableTarget = !restored.askSaveLocationEachSave ? savedTarget : null;
+          setSessionSaveTargetState(usableTarget);
+          setAskSaveLocationEachSave(usableTarget ? false : restored.askSaveLocationEachSave);
           showToast(
             `Proyek terakhir (${restored.assets.length} desain) dipulihkan otomatis.`
           );
+        } else {
+          void clearSavedSessionSaveTarget();
         }
       } catch {
         // Ignore IndexedDB unavailability
@@ -754,6 +775,7 @@ export default function App() {
       if (res.handle) {
         setLocalProjectFolderHandle(res.handle);
         setDualSaveToLocalFolder(true);
+        updateSessionSaveTarget(null);
         try {
           localStorage.setItem('sofnest_dual_save_local_v1', 'true');
         } catch {
@@ -768,7 +790,7 @@ export default function App() {
         setLocalProjectFolderError(res.error);
       }
     },
-    [activeProjectDate, showToast]
+    [activeProjectDate, showToast, updateSessionSaveTarget]
   );
 
   const handleClearLocalProjectFolder = useCallback(async () => {
@@ -778,14 +800,20 @@ export default function App() {
     showToast('Koneksi Folder Proyek Lokal diputuskan.');
   }, [showToast]);
 
-  const handleToggleDualSaveLocal = useCallback((enabled: boolean) => {
-    setDualSaveToLocalFolder(enabled);
-    try {
-      localStorage.setItem('sofnest_dual_save_local_v1', enabled ? 'true' : 'false');
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
+  const handleToggleDualSaveLocal = useCallback(
+    (enabled: boolean) => {
+      setDualSaveToLocalFolder(enabled);
+      if (enabled && localProjectFolderHandle) {
+        updateSessionSaveTarget(null);
+      }
+      try {
+        localStorage.setItem('sofnest_dual_save_local_v1', enabled ? 'true' : 'false');
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [localProjectFolderHandle, updateSessionSaveTarget]
+  );
 
   const executeAutoNest = useCallback(
     (
@@ -1695,6 +1723,7 @@ export default function App() {
     setActiveProjectName('');
     setActiveProjectDate(getTodayDateKey());
     setAskSaveLocationEachSave(false);
+    updateSessionSaveTarget(null);
     setCarryoverSavePrompt(null);
     clearSavedWorkspace().catch(() => {});
     showToast('Kanvas dibersihkan untuk roll produksi baru.');
@@ -1707,6 +1736,7 @@ export default function App() {
     roll.lengthCm,
     setSelectedItemId,
     showToast,
+    updateSessionSaveTarget,
   ]);
 
   const handleCloseSheet = useCallback(
@@ -1766,6 +1796,7 @@ export default function App() {
         setActiveProjectDate(rolled.projectDate);
         if (rolled.shouldPromptSaveLocation) {
           setAskSaveLocationEachSave(true);
+          updateSessionSaveTarget(null);
           setCarryoverSavePrompt({
             mode: 'rollover',
             rolledOverFromDate: rolled.rolledOverFromDate,
@@ -1777,6 +1808,7 @@ export default function App() {
 
       if (res.assets.length === 0) {
         setAskSaveLocationEachSave(false);
+        updateSessionSaveTarget(null);
         setUnplacedCount(0);
         setEffectiveSheetLengthCm(roll.lengthCm);
         showToast(
@@ -1835,6 +1867,7 @@ export default function App() {
       pushHistory,
       setSelectedItemId,
       showToast,
+      updateSessionSaveTarget,
     ]
   );
 
@@ -1885,6 +1918,7 @@ export default function App() {
       setActiveProjectDate(rolled.projectDate);
       if (rolled.shouldPromptSaveLocation) {
         setAskSaveLocationEachSave(true);
+        updateSessionSaveTarget(null);
         setCarryoverSavePrompt({
           mode: 'rollover',
           rolledOverFromDate: rolled.rolledOverFromDate,
@@ -1897,6 +1931,7 @@ export default function App() {
     const prefix = (exportSettings.filePrefix || 'DTF').trim() || 'DTF';
     if (res.assets.length === 0) {
       setAskSaveLocationEachSave(false);
+      updateSessionSaveTarget(null);
       setUnplacedCount(0);
       setEffectiveSheetLengthCm(roll.lengthCm);
       showToast(
@@ -1947,6 +1982,7 @@ export default function App() {
     pushHistory,
     setSelectedItemId,
     showToast,
+    updateSessionSaveTarget,
   ]);
 
   const syncFittedSheetLength = useCallback(
@@ -3257,7 +3293,12 @@ export default function App() {
   }, []);
 
   const handleSaveProjectToLibrary = useCallback(
-    async (opts: { name: string; projectDate: string; overwriteId?: string }) => {
+    async (opts: {
+      name: string;
+      projectDate: string;
+      overwriteId?: string;
+      isNewBranch?: boolean;
+    }) => {
       const summary = await saveProjectToLibrary({
         id: opts.overwriteId,
         name: opts.name,
@@ -3280,7 +3321,53 @@ export default function App() {
       setActiveProjectId(summary.id);
       setActiveProjectName(summary.name);
       setActiveProjectDate(summary.projectDate);
+      setAskSaveLocationEachSave(false);
       await refreshSavedProjects();
+
+      const activeTarget = opts.isNewBranch ? null : sessionSaveTarget;
+      if (opts.isNewBranch && sessionSaveTarget) {
+        updateSessionSaveTarget(null);
+      }
+
+      if (activeTarget) {
+        try {
+          const { filename, content } = await serializeProjectToFileContent({
+            id: summary.id,
+            name: summary.name,
+            projectDate: summary.projectDate,
+            assets,
+            placedItems,
+            textLabels,
+            manualCutLines,
+            lockedSheetIndices,
+            panelRepeatCounts,
+            panelDimensionsCm,
+            effectiveSheetLengthCm,
+            activeSheetIndex,
+            roll,
+            spotConfig,
+            exportSettings,
+          });
+          const writeRes = await writeProjectToSessionTarget({
+            target: activeTarget,
+            filename,
+            projectDate: summary.projectDate,
+            content,
+          });
+          showToast(
+            `Proyek "${summary.name}" diperbarui (Arsip + ${writeRes.targetPathLabel}).`
+          );
+          return;
+        } catch (err) {
+          updateSessionSaveTarget(null);
+          const msg =
+            err instanceof Error ? err.message : 'Gagal menulis ke lokasi tujuan.';
+          showToast(
+            `Arsip aplikasi tersimpan, namun gagal memperbarui file di tujuan: ${msg}`
+          );
+          return;
+        }
+      }
 
       if (dualSaveToLocalFolder && localProjectFolderHandle) {
         try {
@@ -3342,10 +3429,12 @@ export default function App() {
       roll,
       spotConfig,
       exportSettings,
+      sessionSaveTarget,
       dualSaveToLocalFolder,
       localProjectFolderHandle,
       refreshSavedProjects,
       showToast,
+      updateSessionSaveTarget,
     ]
   );
 
@@ -3354,7 +3443,13 @@ export default function App() {
       showToast('Tambahkan minimal 1 desain di kanvas sebelum menyimpan proyek.');
       return;
     }
-    if (askSaveLocationEachSave) {
+    if (
+      shouldPromptLocationOnQuickSave({
+        askSaveLocationEachSave,
+        activeProjectId,
+        hasSessionFolderTarget: sessionSaveTarget !== null,
+      })
+    ) {
       const targetDate = normalizeDateKey(activeProjectDate || getTodayDateKey());
       setCarryoverSavePrompt({
         mode: 'ask_again',
@@ -3382,6 +3477,7 @@ export default function App() {
   }, [
     assets.length,
     askSaveLocationEachSave,
+    sessionSaveTarget,
     activeProjectId,
     activeProjectName,
     activeProjectDate,
@@ -3466,8 +3562,8 @@ export default function App() {
       setActiveProjectId(nextProjectId);
       setActiveProjectName(params.cleanName);
       setActiveProjectDate(params.cleanDate);
-      // Confirmed Decision 3: Keep asking save location on subsequent saves in this session
-      setAskSaveLocationEachSave(true);
+      // Once saved to a folder/archive, subsequent Ctrl+S updates directly without re-prompting
+      setAskSaveLocationEachSave(false);
       showToast(params.toastMessage);
     },
     [
@@ -3498,8 +3594,10 @@ export default function App() {
       syncArchive: boolean;
       useLinkedParent: boolean;
     }): Promise<boolean> => {
-      let targetHandle: HotFolderDirectoryHandle | null =
-        opts.useLinkedParent && localProjectFolderHandle ? localProjectFolderHandle : null;
+      const usingLinked = Boolean(opts.useLinkedParent && localProjectFolderHandle);
+      let targetHandle: HotFolderDirectoryHandle | null = usingLinked
+        ? localProjectFolderHandle
+        : null;
 
       if (!targetHandle) {
         const picked = await pickOneOffProjectFolder({
@@ -3521,6 +3619,12 @@ export default function App() {
         dateSubdir: payload.cleanDate,
       });
 
+      updateSessionSaveTarget(
+        usingLinked && dualSaveToLocalFolder
+          ? null
+          : { kind: 'folder', handle: targetHandle, useDateSubdir: true }
+      );
+
       await finalizeCarryoverContext({
         cleanDate: payload.cleanDate,
         cleanName: payload.cleanName,
@@ -3530,7 +3634,13 @@ export default function App() {
       });
       return true;
     },
-    [localProjectFolderHandle, prepareCarryoverPayload, finalizeCarryoverContext]
+    [
+      localProjectFolderHandle,
+      dualSaveToLocalFolder,
+      prepareCarryoverPayload,
+      finalizeCarryoverContext,
+      updateSessionSaveTarget,
+    ]
   );
 
   const handleCarryoverSaveToCustomFolder = useCallback(
@@ -3557,6 +3667,12 @@ export default function App() {
         dateSubdir: opts.createDateSubdir ? payload.cleanDate : undefined,
       });
 
+      updateSessionSaveTarget({
+        kind: 'folder',
+        handle: picked.handle,
+        useDateSubdir: opts.createDateSubdir,
+      });
+
       await finalizeCarryoverContext({
         cleanDate: payload.cleanDate,
         cleanName: payload.cleanName,
@@ -3566,7 +3682,7 @@ export default function App() {
       });
       return true;
     },
-    [prepareCarryoverPayload, finalizeCarryoverContext]
+    [prepareCarryoverPayload, finalizeCarryoverContext, updateSessionSaveTarget]
   );
 
   const handleCarryoverSaveViaDialog = useCallback(
@@ -3582,6 +3698,22 @@ export default function App() {
       });
       if (saveRes.canceled) return false;
 
+      if (saveRes.fileHandle) {
+        updateSessionSaveTarget({
+          kind: 'web_file',
+          handle: saveRes.fileHandle,
+          name: saveRes.savedName || payload.filename,
+        });
+      } else if (saveRes.filePath) {
+        updateSessionSaveTarget({
+          kind: 'desktop_file',
+          filePath: saveRes.filePath,
+          name: saveRes.savedName || payload.filename,
+        });
+      } else {
+        updateSessionSaveTarget(null);
+      }
+
       await finalizeCarryoverContext({
         cleanDate: payload.cleanDate,
         cleanName: payload.cleanName,
@@ -3591,7 +3723,7 @@ export default function App() {
       });
       return true;
     },
-    [prepareCarryoverPayload, finalizeCarryoverContext]
+    [prepareCarryoverPayload, finalizeCarryoverContext, updateSessionSaveTarget]
   );
 
   // Global keyboard shortcuts
@@ -3909,17 +4041,28 @@ export default function App() {
       setActiveProjectName(restored.name);
       setActiveProjectDate(restored.projectDate);
       setAskSaveLocationEachSave(false);
+      updateSessionSaveTarget(null);
       setCarryoverSavePrompt(null);
     },
-    [assets.length, placedItems.length, pushHistory, roll, exportSettings, setSelectedItemId]
+    [
+      assets.length,
+      placedItems.length,
+      pushHistory,
+      roll,
+      exportSettings,
+      setSelectedItemId,
+      updateSessionSaveTarget,
+    ]
   );
 
   const handleExportCurrentProjectFile = useCallback(
     async (opts: { name: string; projectDate: string }) => {
+      const cleanDate = normalizeDateKey(opts.projectDate);
+      const cleanName = opts.name.trim() || `Order DTF ${cleanDate}`;
       const { filename, content } = await serializeProjectToFileContent({
         id: activeProjectId || undefined,
-        name: opts.name,
-        projectDate: opts.projectDate,
+        name: cleanName,
+        projectDate: cleanDate,
         assets,
         placedItems,
         textLabels,
@@ -3933,10 +4076,36 @@ export default function App() {
         spotConfig,
         exportSettings,
       });
-      await deliverProjectFile(filename, content);
+      const saveRes = await saveProjectFileAs({ filename, content });
+      if (saveRes.canceled) return;
+
+      setAskSaveLocationEachSave(false);
+      if (!activeProjectName.trim()) {
+        setActiveProjectName(cleanName);
+        setActiveProjectDate(cleanDate);
+      }
+
+      if (saveRes.fileHandle) {
+        updateSessionSaveTarget({
+          kind: 'web_file',
+          handle: saveRes.fileHandle,
+          name: saveRes.savedName || filename,
+        });
+      } else if (saveRes.filePath) {
+        updateSessionSaveTarget({
+          kind: 'desktop_file',
+          filePath: saveRes.filePath,
+          name: saveRes.savedName || filename,
+        });
+      }
+
+      showToast(
+        `File "${saveRes.savedName || filename}" disimpan (${saveRes.targetLabel || 'lokasi pilihan'}).`
+      );
     },
     [
       activeProjectId,
+      activeProjectName,
       assets,
       placedItems,
       textLabels,
@@ -3949,7 +4118,8 @@ export default function App() {
       roll,
       spotConfig,
       exportSettings,
-      deliverProjectFile,
+      showToast,
+      updateSessionSaveTarget,
     ]
   );
 
@@ -3979,7 +4149,7 @@ export default function App() {
   );
 
   const importRestoredProject = useCallback(
-    async (restored: RestoredProjectState) => {
+    async (restored: RestoredProjectState, desktopFilePath?: string) => {
       hasUserInteractedRef.current = true;
       applyRestoredProject(restored);
       setActiveTab('nesting');
@@ -4007,7 +4177,7 @@ export default function App() {
         restored.panelRepeatCounts,
         savedDimensions
       );
-      await saveProjectToLibrary({
+      const summary = await saveProjectToLibrary({
         id: restored.id,
         name: restored.name,
         projectDate: restored.projectDate,
@@ -4026,6 +4196,14 @@ export default function App() {
         spotConfig: savedSpot,
         exportSettings: savedExport,
       });
+      setActiveProjectId(summary.id);
+      if (desktopFilePath && shouldKeepSessionTargetOnOpen(restored.projectDate, getTodayDateKey())) {
+        updateSessionSaveTarget({
+          kind: 'desktop_file',
+          filePath: desktopFilePath,
+          name: desktopFilePath.split(/[\\/]/).pop() || restored.name,
+        });
+      }
       await refreshSavedProjects();
       showToast(
         `File proyek "${restored.name}" (${restored.projectDate}) berhasil dibuka.`
@@ -4038,6 +4216,7 @@ export default function App() {
       exportSettings,
       refreshSavedProjects,
       showToast,
+      updateSessionSaveTarget,
     ]
   );
 
@@ -4063,7 +4242,7 @@ export default function App() {
       hasUserInteractedRef.current = true;
       try {
         const restored = await parseProjectContent(payload.content, payload.name);
-        await importRestoredProjectRef.current(restored);
+        await importRestoredProjectRef.current(restored, payload.filePath);
       } catch (err) {
         showToast(
           err instanceof Error
@@ -4482,7 +4661,13 @@ export default function App() {
         localProjectFolderName={localProjectFolderHandle?.name || null}
         localProjectFolderError={localProjectFolderError}
         dualSaveToLocalFolder={dualSaveToLocalFolder}
-        askSaveLocationEachSave={askSaveLocationEachSave}
+        askSaveLocationEachSave={
+          shouldPromptLocationOnQuickSave({
+            askSaveLocationEachSave,
+            activeProjectId,
+            hasSessionFolderTarget: sessionSaveTarget !== null,
+          })
+        }
         onPromptCarryoverSaveLocation={({ name, projectDate }) => {
           setIsProjectModalOpen(false);
           setCarryoverSavePrompt({
@@ -4502,7 +4687,7 @@ export default function App() {
         onImportProjectFile={handleImportProjectFile}
         onImportDesktopProjectPayload={async (payload) => {
           const restored = await parseProjectContent(payload.content, payload.name);
-          await importRestoredProjectRef.current(restored);
+          await importRestoredProjectRef.current(restored, payload.filePath);
         }}
         onDeleteProject={handleDeleteSavedProject}
         onInspectSavedProject={loadProjectFromLibrary}

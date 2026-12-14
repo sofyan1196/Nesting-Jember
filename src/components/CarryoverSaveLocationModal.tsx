@@ -167,7 +167,7 @@ export const CarryoverSaveLocationModal: React.FC<CarryoverSaveLocationModalProp
           <p className="text-xs text-slate-300 leading-relaxed">
             {mode === 'rollover'
               ? 'Panel sisa kemarin kini menjadi Panel 1 untuk hari baru. Tentukan nama dan lokasi penyimpanan proyek agar arsip tanggal kemarin tetap terpisah.'
-              : 'Sesi lanjutan ini meminta penentuan lokasi penyimpanan secara eksplisit untuk setiap simpan. Folder yang dipilih hanya dipakai satu kali.'}
+              : 'Proyek lanjutan ini belum disimpan ke lokasi tujuan. Pilih folder penyimpanan sekali, lalu Ctrl+S berikutnya akan langsung memperbarui file tersebut.'}
           </p>
 
           {errorMsg && (
@@ -374,9 +374,10 @@ export const CarryoverSaveLocationModal: React.FC<CarryoverSaveLocationModalProp
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-[#2C2F36] flex items-center justify-between gap-4">
           <p className="text-[11px] text-slate-400 leading-snug">
-            Pilihan lokasi berlaku satu kali dan tidak mengubah folder bawaan.{' '}
-            <span className="font-mono text-slate-300">Ctrl+S</span> berikutnya tetap menanyakan
-            lokasi.
+            Setelah disimpan ke folder tujuan,{' '}
+            <span className="font-mono text-slate-300">Ctrl+S</span> berikutnya langsung memperbarui
+            proyek di lokasi tersebut (tekan{' '}
+            <span className="font-mono text-slate-300">Ctrl+Shift+S</span> untuk pindah lokasi).
           </p>
           <button
             type="button"

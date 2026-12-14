@@ -29,6 +29,10 @@ contextBridge.exposeInMainWorld('nestprintDesktop', {
     }),
   saveProjectFile: (defaultFilename, content) =>
     ipcRenderer.invoke('nestprint:save-project-file', { defaultFilename, content }),
+  validateProjectFile: (filePath) =>
+    ipcRenderer.invoke('nestprint:validate-project-file', filePath),
+  writeProjectFileByPath: (filePath, content) =>
+    ipcRenderer.invoke('nestprint:write-project-file-by-path', { filePath, content }),
   consumePendingProjectFile: () =>
     ipcRenderer.invoke('nestprint:consume-pending-project-file'),
   openProjectFileDialog: () =>

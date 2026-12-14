@@ -7,6 +7,8 @@ import {
   closePanelsAndReindex,
   resolveCarryoverSuggestedName,
   rolloverProjectContextToToday,
+  shouldKeepSessionTargetOnOpen,
+  shouldPromptLocationOnQuickSave,
 } from './panelClose';
 import {
   buildExportFilename,
@@ -372,17 +374,68 @@ test('resolveCarryoverSuggestedName & resolveRestoredWorkspaceProjectContext han
   assert.equal(legacyOvernight.projectName, '');
   assert.equal(legacyOvernight.askSaveLocationEachSave, false);
 
-  const explicitCarryover = resolveRestoredWorkspaceProjectContext({
+  const explicitCarryoverSaved = resolveRestoredWorkspaceProjectContext({
     savedAt: yesterdayTs,
     projectId: 'proj_123',
     projectName: 'Batch Sore',
     projectDate: '2026-12-08',
     askSaveLocationEachSave: true,
   });
-  assert.equal(explicitCarryover.projectId, 'proj_123');
-  assert.equal(explicitCarryover.projectName, 'Batch Sore');
-  assert.equal(explicitCarryover.projectDate, '2026-12-08');
-  assert.equal(explicitCarryover.askSaveLocationEachSave, true);
+  assert.equal(explicitCarryoverSaved.projectId, 'proj_123');
+  assert.equal(explicitCarryoverSaved.projectName, 'Batch Sore');
+  assert.equal(explicitCarryoverSaved.projectDate, '2026-12-08');
+  assert.equal(explicitCarryoverSaved.askSaveLocationEachSave, false);
+
+  const explicitCarryoverUnsaved = resolveRestoredWorkspaceProjectContext({
+    savedAt: yesterdayTs,
+    projectId: null,
+    projectName: 'Batch Sore',
+    projectDate: '2026-12-08',
+    askSaveLocationEachSave: true,
+  });
+  assert.equal(explicitCarryoverUnsaved.askSaveLocationEachSave, true);
 });
+
+test('shouldPromptLocationOnQuickSave stops prompting once project is saved to an archive or folder', () => {
+  assert.equal(
+    shouldPromptLocationOnQuickSave({
+      askSaveLocationEachSave: true,
+      activeProjectId: null,
+      hasSessionFolderTarget: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldPromptLocationOnQuickSave({
+      askSaveLocationEachSave: true,
+      activeProjectId: 'prj_saved_1',
+      hasSessionFolderTarget: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldPromptLocationOnQuickSave({
+      askSaveLocationEachSave: true,
+      activeProjectId: null,
+      hasSessionFolderTarget: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldPromptLocationOnQuickSave({
+      askSaveLocationEachSave: false,
+      activeProjectId: null,
+      hasSessionFolderTarget: false,
+    }),
+    false
+  );
+});
+
+test('shouldKeepSessionTargetOnOpen attaches direct file target only for today date', () => {
+  assert.equal(shouldKeepSessionTargetOnOpen('2026-12-14', '2026-12-14'), true);
+  assert.equal(shouldKeepSessionTargetOnOpen('2026-12-13', '2026-12-14'), false);
+  assert.equal(shouldKeepSessionTargetOnOpen('', '2026-12-14'), false);
+});
+
 
 

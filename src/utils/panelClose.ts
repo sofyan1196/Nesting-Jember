@@ -331,3 +331,33 @@ export function rolloverProjectContextToToday(params: {
     askSaveLocationEachSave: hasRemainingAssets,
   };
 }
+
+/**
+ * Ctrl+S should prompt for a save location only while a rollover carryover session
+ * has not yet been placed/saved into an archive or chosen folder.
+ */
+export function shouldPromptLocationOnQuickSave(params: {
+  askSaveLocationEachSave: boolean;
+  activeProjectId: string | null;
+  hasSessionFolderTarget: boolean;
+}): boolean {
+  return (
+    Boolean(params.askSaveLocationEachSave) &&
+    !params.activeProjectId &&
+    !params.hasSessionFolderTarget
+  );
+}
+
+/**
+ * Only attach an opened `.nestprint` file path as the active Ctrl+S target when
+ * the file belongs to today's production date so earlier-date archives are never
+ * overwritten accidentally by same-session edits.
+ */
+export function shouldKeepSessionTargetOnOpen(
+  projectDate: string,
+  todayDateKey: string
+): boolean {
+  return Boolean(projectDate && todayDateKey && projectDate.trim() === todayDateKey.trim());
+}
+
+
