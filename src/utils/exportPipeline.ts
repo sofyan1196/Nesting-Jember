@@ -320,7 +320,11 @@ export async function exportSheetPrintFile(params: {
   const sheetItems = placedItems.filter((it) => it.sheetIndex === sheetIndex);
   const sheetLabels = textLabels.filter((l) => l.sheetIndex === sheetIndex);
   const sheetCutLines = manualCutLines.filter((c) => c.sheetIndex === sheetIndex);
-  const hasItemCutMarks = sheetItems.some((it) => it.cutMarkMode && it.cutMarkMode !== 'none');
+  const hasItemCutMarks = sheetItems.some(
+    (it) =>
+      (it.cutMarkMode && it.cutMarkMode !== 'none') ||
+      Boolean(it.cutMarkLabel && it.cutMarkLabel.trim())
+  );
   const hasManualCutGuides = hasItemCutMarks || sheetCutLines.length > 0;
   const hasWhiteAnnotations =
     sheetLabels.some((l) => l.printWhiteUnder || l.withWhiteBacking) ||
@@ -526,10 +530,12 @@ export async function exportSheetPrintFile(params: {
         const bandTopPx720 = y720Start - padTop;
 
         const bandHasItems = sheetItems.some((item) => {
+          const hasCutMode = Boolean(item.cutMarkMode && item.cutMarkMode !== 'none');
+          const hasCutLabel = Boolean(item.cutMarkLabel && item.cutMarkLabel.trim());
           const offsetPad =
-            item.cutMarkMode && item.cutMarkMode !== 'none'
+            (hasCutMode
               ? Math.ceil(((item.cutMarkOffsetMm ?? 2) / 10) * pxPerCm720) + 12
-              : 4;
+              : 4) + (hasCutLabel ? Math.ceil(0.6 * pxPerCm720) : 0);
           const itemTop = item.yCm * pxPerCm720;
           const itemBot = (item.yCm + item.heightCm) * pxPerCm720;
           return (
@@ -643,6 +649,7 @@ export async function exportSheetPrintFile(params: {
               ctx: sCtx,
               sheetItems,
               assets,
+              textLabels: sheetLabels,
               manualCutLines: sheetCutLines,
               pxPerCm: pxPerCm720,
               sheetWidthCm: roll.widthCm,
@@ -864,6 +871,7 @@ export async function exportSheetPrintFile(params: {
             ctx: sCtx,
             sheetItems,
             assets,
+            textLabels: sheetLabels,
             manualCutLines: sheetCutLines,
             pxPerCm,
             sheetWidthCm: roll.widthCm,
@@ -1031,6 +1039,7 @@ export async function exportSheetPrintFile(params: {
         ctx,
         sheetItems,
         assets,
+        textLabels: sheetLabels,
         manualCutLines: sheetCutLines,
         pxPerCm,
         sheetWidthCm: roll.widthCm,

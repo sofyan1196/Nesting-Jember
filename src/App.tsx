@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PanelLeftOpen, PanelRightOpen } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { AssetSidebar } from './components/AssetSidebar';
 import { GangSheetCanvas } from './components/GangSheetCanvas';
@@ -17,8 +18,23 @@ import { UserManualModal } from './components/UserManualModal';
 import { ShopProfilesModal } from './components/ShopProfilesModal';
 import { ShopOnboardingModal } from './components/ShopOnboardingModal';
 import { ManualCropModal } from './components/ManualCropModal';
+import { MobileMonitorView } from './components/MobileMonitorView';
 import { SplashScreen } from './components/SplashScreen';
 import { BRANDING } from './config/branding';
+import {
+  auth,
+  onAuthStateChanged,
+  saveLiveWorkspaceMonitor,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeLiveWorkspaceMonitor,
+  type User,
+} from './firebase';
+import {
+  buildCloudWorkspaceMonitorPayload,
+  computeMonitorSyncSignature,
+  type CloudWorkspaceMonitorPayload,
+} from './utils/cloudMonitor';
 import type {
   CanvasAlignMode,
   CanvasCutLine,
@@ -53,6 +69,7 @@ import {
 } from './utils/fileParsers';
 import {
   calculateSheetMetrics,
+  compactPartialPanels,
   getPanelHeightCm,
   reconcileIncrementalNesting,
   runAutoNesting,
@@ -292,6 +309,8 @@ export default function App() {
   const [cropAssetId, setCropAssetId] = useState<string | null>(null);
   const labelEditBurstRef = useRef<boolean>(false);
   const labelEditBurstTimerRef = useRef<number | null>(null);
+  const cutMarkLabelBurstRef = useRef<boolean>(false);
+  const cutMarkLabelBurstTimerRef = useRef<number | null>(null);
   const selectedItemId = selectedItemIds[0] ?? null;
   const setSelectedItemId = useCallback((id: string | null) => {
     setSelectedItemIds(id ? [id] : []);
@@ -332,6 +351,19 @@ export default function App() {
   const [onboardingBannerDismissed, setOnboardingBannerDismissed] = useState<boolean>(false);
   const [customIccBytes, setCustomIccBytes] = useState<Uint8Array | null>(null);
   const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [isLeftSidebarCollapsed, setIsLeftSidebarCollapsed] = useState<boolean>(false);
+  const [isRightSidebarCollapsed, setIsRightSidebarCollapsed] = useState<boolean>(false);
+  const [isMobileMonitorMode, setIsMobileMonitorMode] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const mobileModeUserOverrideRef = useRef<boolean>(false);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudPayload, setCloudPayload] = useState<CloudWorkspaceMonitorPayload | null>(null);
+  const [cloudUpdatedAtMs, setCloudUpdatedAtMs] = useState<number | null>(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const lastCloudSignatureRef = useRef<string>('');
   const globalImportInputRef = useRef<HTMLInputElement>(null);
   const nudgeBurstActiveRef = useRef<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
@@ -1105,6 +1137,85 @@ export default function App() {
       showToast,
     ]
   );
+
+  const handleToggleLockRotation = useCallback(
+    (assetId: string) => {
+      const target = assets.find((a) => a.id === assetId);
+      if (!target) return;
+      const nextLock = !target.lockRotation;
+      pushHistory();
+      const nextAssets = assets.map((a) =>
+        a.id === assetId ? { ...a, lockRotation: nextLock } : a
+      );
+      setAssets(nextAssets);
+      executeAutoNest(
+        nextAssets,
+        roll,
+        placedItems,
+        lockedSheetIndices,
+        exportSettings.includeColorBar,
+        panelRepeatCounts,
+        panelDimensionsCm
+      );
+      showToast(
+        nextLock
+          ? `"${target.name}" dikunci 0° — tidak akan diputar saat susun otomatis.`
+          : `Kunci rotasi "${target.name}" dibuka — bebas diputar 4 arah agar susunan lebih padat.`
+      );
+    },
+    [
+      assets,
+      roll,
+      placedItems,
+      lockedSheetIndices,
+      exportSettings.includeColorBar,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      pushHistory,
+      executeAutoNest,
+      showToast,
+    ]
+  );
+
+  const handleCompactPanels = useCallback(() => {
+    if (assets.length === 0) return;
+    const res = compactPartialPanels({
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      roll,
+      includeColorBar: exportSettings.includeColorBar,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      effectiveSheetLengthCm,
+    });
+    if (!res.changed) {
+      showToast(res.summary);
+      return;
+    }
+    pushHistory();
+    setAssets(res.assets);
+    setPlacedItems(res.placedItems);
+    setPanelRepeatCounts(res.panelRepeatCounts);
+    setEffectiveSheetLengthCm(res.effectiveSheetLengthCm);
+    setUnplacedCount(res.unplacedCount);
+    const maxSheet = res.placedItems.reduce((m, it) => Math.max(m, it.sheetIndex), 0);
+    setActiveSheetIndex((prev) =>
+      findBestUnlockedSheetIndex(maxSheet + 1, lockedSheetIndices, Math.min(prev, maxSheet))
+    );
+    showToast(res.summary);
+  }, [
+    assets,
+    placedItems,
+    lockedSheetIndices,
+    roll,
+    exportSettings.includeColorBar,
+    panelRepeatCounts,
+    panelDimensionsCm,
+    effectiveSheetLengthCm,
+    pushHistory,
+    showToast,
+  ]);
 
   const handleFitActivePanelToObjects = useCallback(() => {
     if (lockedSheetIndices.includes(activeSheetIndex)) {
@@ -2462,6 +2573,61 @@ export default function App() {
     [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
   );
 
+  const handleSetItemsCutMarkLabel = useCallback(
+    (itemIds: string[], label: string, pos?: 'auto' | 'top' | 'bottom') => {
+      const idSet = new Set(itemIds);
+      const targets = placedItems.filter((it) => idSet.has(it.id));
+      if (targets.length === 0) return;
+      if (targets.every((t) => lockedSheetIndices.includes(t.sheetIndex))) {
+        handleLockedEditAttempt(targets[0].sheetIndex);
+        return;
+      }
+
+      const nextLabel = label.slice(0, 32);
+      const prevFirstLabel = targets[0].cutMarkLabel || '';
+      const nextPos = pos ?? targets[0].cutMarkLabelPos ?? 'auto';
+      const isPosOnly =
+        pos !== undefined &&
+        nextPos !== (targets[0].cutMarkLabelPos ?? 'auto') &&
+        nextLabel === prevFirstLabel;
+      const isSingleCharEdit =
+        !isPosOnly &&
+        nextLabel !== '' &&
+        Math.abs(nextLabel.length - prevFirstLabel.length) <= 1;
+
+      if (isSingleCharEdit) {
+        if (!cutMarkLabelBurstRef.current) {
+          pushHistory();
+          cutMarkLabelBurstRef.current = true;
+        }
+        if (cutMarkLabelBurstTimerRef.current !== null) {
+          window.clearTimeout(cutMarkLabelBurstTimerRef.current);
+        }
+        cutMarkLabelBurstTimerRef.current = window.setTimeout(() => {
+          cutMarkLabelBurstRef.current = false;
+          cutMarkLabelBurstTimerRef.current = null;
+        }, 450);
+      } else {
+        pushHistory();
+      }
+
+      const lockedSet = new Set(lockedSheetIndices);
+      setPlacedItems((prev) =>
+        prev.map((it) =>
+          idSet.has(it.id) && !lockedSet.has(it.sheetIndex)
+            ? {
+                ...it,
+                cutMarkLabel: nextLabel.length > 0 ? nextLabel : undefined,
+                cutMarkLabelPos:
+                  nextLabel.length > 0 ? (pos ?? it.cutMarkLabelPos ?? 'auto') : undefined,
+              }
+            : it
+        )
+      );
+    },
+    [placedItems, lockedSheetIndices, handleLockedEditAttempt, pushHistory]
+  );
+
   const handleTogglePanelContourCut = useCallback(
     (sheetIndex: number) => {
       if (lockedSheetIndices.includes(sheetIndex)) {
@@ -3260,6 +3426,158 @@ export default function App() {
       panelDimensionsCm,
     ]
   );
+
+  const activeMachineProfileName = useMemo(
+    () =>
+      machineProfiles.find((p) => p.id === shopProfile.activeMachineProfileId)?.name ||
+      'Printer DTF',
+    [machineProfiles, shopProfile.activeMachineProfileId]
+  );
+
+  const localCloudMonitorPayload = useMemo(
+    () =>
+      buildCloudWorkspaceMonitorPayload({
+        ownerId: cloudUser?.uid || 'local',
+        shopName: shopProfile.shopName || 'Workshop DTF',
+        operatorName: shopProfile.operatorDefault || 'Operator Utama',
+        projectName: activeProjectName || 'Roll Produksi Aktif',
+        machineName: activeMachineProfileName,
+        roll,
+        metrics,
+        assets,
+        placedItems,
+        lockedSheetIndices,
+        panelRepeatCounts,
+        panelDimensionsCm,
+        includeColorBar: exportSettings.includeColorBar,
+      }),
+    [
+      cloudUser?.uid,
+      shopProfile.shopName,
+      shopProfile.operatorDefault,
+      activeProjectName,
+      activeMachineProfileName,
+      roll,
+      metrics,
+      assets,
+      placedItems,
+      lockedSheetIndices,
+      panelRepeatCounts,
+      panelDimensionsCm,
+      exportSettings.includeColorBar,
+    ]
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !cloudUser) {
+      setCloudPayload(null);
+      setCloudUpdatedAtMs(null);
+      return;
+    }
+    const unsub = subscribeLiveWorkspaceMonitor(
+      cloudUser.uid,
+      (payload, updatedAtMs) => {
+        setCloudPayload(payload);
+        setCloudUpdatedAtMs(updatedAtMs);
+        setCloudSyncError(null);
+      },
+      (err) => {
+        setCloudSyncError(err.message);
+      }
+    );
+    return unsub;
+  }, [authReady, cloudUser]);
+
+  useEffect(() => {
+    if (!authReady || !cloudUser || !isWorkspaceHydrated || assets.length === 0) return;
+    const sig = computeMonitorSyncSignature(localCloudMonitorPayload);
+    if (sig === lastCloudSignatureRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      setIsCloudSyncing(true);
+      saveLiveWorkspaceMonitor(cloudUser.uid, localCloudMonitorPayload)
+        .then(() => {
+          lastCloudSignatureRef.current = sig;
+          setCloudSyncError(null);
+        })
+        .catch((err) => {
+          setCloudSyncError(err instanceof Error ? err.message : 'Gagal menyinkronkan ke cloud.');
+        })
+        .finally(() => {
+          setIsCloudSyncing(false);
+        });
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    cloudUser,
+    isWorkspaceHydrated,
+    assets.length,
+    localCloudMonitorPayload,
+  ]);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (mobileModeUserOverrideRef.current) return;
+      setIsMobileMonitorMode(window.innerWidth < 768);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const handleSignInGoogle = useCallback(async () => {
+    try {
+      setCloudSyncError(null);
+      await signInWithGooglePopup();
+      showToast('Akun Google terhubung untuk sinkronisasi Monitor HP.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Login Google dibatalkan.';
+      setCloudSyncError(msg);
+      showToast(msg);
+    }
+  }, [showToast]);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    try {
+      await signOutFirebase();
+      lastCloudSignatureRef.current = '';
+      showToast('Koneksi Cloud Google diputuskan.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal keluar dari akun Google.');
+    }
+  }, [showToast]);
+
+  const handleForceSyncNow = useCallback(async () => {
+    if (!cloudUser) return;
+    setIsCloudSyncing(true);
+    try {
+      await saveLiveWorkspaceMonitor(cloudUser.uid, localCloudMonitorPayload);
+      lastCloudSignatureRef.current = computeMonitorSyncSignature(localCloudMonitorPayload);
+      setCloudSyncError(null);
+      showToast('Status produksi terbaru berhasil disinkronkan ke Cloud.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi ke Cloud.';
+      setCloudSyncError(msg);
+      showToast(msg);
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  }, [cloudUser, localCloudMonitorPayload, showToast]);
+
+  const handleToggleFocusCanvas = useCallback(() => {
+    const bothCollapsed = isLeftSidebarCollapsed && isRightSidebarCollapsed;
+    setIsLeftSidebarCollapsed(!bothCollapsed);
+    setIsRightSidebarCollapsed(!bothCollapsed);
+  }, [isLeftSidebarCollapsed, isRightSidebarCollapsed]);
 
   const openExportForTarget = useCallback((target: ExportModalTarget) => {
     setExportTarget(target);
@@ -4335,6 +4653,49 @@ export default function App() {
     [activeProjectId, refreshSavedProjects, showToast]
   );
 
+  if (isMobileMonitorMode) {
+    return (
+      <>
+        <MobileMonitorView
+          localPayload={localCloudMonitorPayload}
+          cloudPayload={cloudPayload}
+          cloudUpdatedAtMs={cloudUpdatedAtMs}
+          cloudUser={cloudUser}
+          authReady={authReady}
+          isSyncing={isCloudSyncing}
+          cloudError={cloudSyncError}
+          pricePerMeterIdr={roll.pricePerMeterIdr}
+          hasLocalAssets={assets.length > 0}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOutGoogle={handleSignOutGoogle}
+          onForceSyncNow={handleForceSyncNow}
+          onSwitchToDesktop={() => {
+            mobileModeUserOverrideRef.current = true;
+            setIsMobileMonitorMode(false);
+          }}
+          onLoadSamples={handleLoadSamples}
+          onDismissCloudError={() => setCloudSyncError(null)}
+        />
+        {showSplash && (
+          <SplashScreen
+            isAppReady={isWorkspaceHydrated}
+            onFinished={() => setShowSplash(false)}
+          />
+        )}
+        {toastMsg && (
+          <div
+            role="status"
+            data-testid="studio-toast"
+            className="fixed bottom-20 left-3 right-3 z-[70] flex items-center gap-2 bg-[#1E242E] border border-sky-500/60 text-slate-100 px-3.5 py-2.5 rounded-md shadow-2xl text-xs font-medium"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+            <span>{toastMsg}</span>
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#1A1B1E] text-[#F1F5F9]">
       <input
@@ -4360,6 +4721,11 @@ export default function App() {
         onOpenManual={() => setIsManualModalOpen(true)}
         onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
         onOpenColorCalibration={() => setIsColorModalOpen(true)}
+        onToggleMobileMonitor={() => {
+          mobileModeUserOverrideRef.current = true;
+          setIsMobileMonitorMode(true);
+        }}
+        isCloudSignedIn={Boolean(cloudUser)}
         isColorCalibrationActive={Boolean(exportSettings.colorCalibration?.enabled)}
         hasPlacedItems={placedItems.length > 0}
         activeProjectName={activeProjectName}
@@ -4393,45 +4759,64 @@ export default function App() {
       <main className="flex-1 min-h-0 flex overflow-hidden">
         {activeTab === 'nesting' && (
           <>
-            <AssetSidebar
-              assets={assets}
-              selectedAssetId={selectedAssetId}
-              spotConfig={spotConfig}
-              exportDpi={exportSettings.dpi}
-              isParsing={isParsing}
-              parseError={parseError}
-              rasterImportDpiMode={rasterImportDpiMode}
-              onChangeRasterImportDpiMode={(mode) => {
-                setRasterImportDpiMode(mode);
-                try {
-                  localStorage.setItem('sofnest_raster_import_dpi_v1', mode);
-                } catch {
-                  // Ignore storage errors
-                }
-              }}
-              onFilesSelected={handleFilesSelected}
-              onLoadSamples={handleLoadSamples}
-              onOpenPantoneChart={() => setIsPantoneModalOpen(true)}
-              onSelectAsset={(id) => setSelectedAssetId(id)}
-              onUpdateAsset={handleUpdateAsset}
-              onTogglePriority={handleToggleAssetPriority}
-              onRemoveAsset={handleRemoveAsset}
-              onManualCropAsset={(assetId) => setCropAssetId(assetId)}
-              onTrimAsset={handleTrimAsset}
-              onSplitAsset={handleSplitAsset}
-              onInspectSpotWhite={(assetId, initialLayer) => {
-                setSelectedAssetId(assetId);
-                setSpotInitialLayerMode(initialLayer || 'overlay_magenta');
-                setActiveTab('spot_white');
-              }}
-              onDownloadAssetPng={(assetId) => {
-                const target = assets.find((a) => a.id === assetId);
-                if (!target) return;
-                return handleDownloadSingleAssetPng(target);
-              }}
-              onResetWorkspace={handleResetWorkspace}
-              onClearError={() => setParseError(null)}
-            />
+            {isLeftSidebarCollapsed ? (
+              <div className="w-9 shrink-0 bg-[#1C1E22] border-r border-[#34373D] flex flex-col items-center py-2.5 gap-2">
+                <button
+                  type="button"
+                  data-testid="expand-left-sidebar-rail-btn"
+                  onClick={() => setIsLeftSidebarCollapsed(false)}
+                  title="Buka Panel Desain Kiri"
+                  aria-label="Buka Panel Desain Kiri"
+                  className="p-1.5 rounded bg-[#24272D] border border-[#34373D] text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
+                >
+                  <PanelLeftOpen className="w-4 h-4" />
+                </button>
+                <span className="text-[10px] font-medium text-slate-500 [writing-mode:vertical-rl] rotate-180 tracking-wider uppercase select-none">
+                  Desain ({assets.length})
+                </span>
+              </div>
+            ) : (
+              <AssetSidebar
+                assets={assets}
+                selectedAssetId={selectedAssetId}
+                spotConfig={spotConfig}
+                exportDpi={exportSettings.dpi}
+                isParsing={isParsing}
+                parseError={parseError}
+                rasterImportDpiMode={rasterImportDpiMode}
+                onChangeRasterImportDpiMode={(mode) => {
+                  setRasterImportDpiMode(mode);
+                  try {
+                    localStorage.setItem('sofnest_raster_import_dpi_v1', mode);
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }}
+                onFilesSelected={handleFilesSelected}
+                onLoadSamples={handleLoadSamples}
+                onOpenPantoneChart={() => setIsPantoneModalOpen(true)}
+                onSelectAsset={(id) => setSelectedAssetId(id)}
+                onUpdateAsset={handleUpdateAsset}
+                onTogglePriority={handleToggleAssetPriority}
+                onToggleLockRotation={handleToggleLockRotation}
+                onRemoveAsset={handleRemoveAsset}
+                onManualCropAsset={(assetId) => setCropAssetId(assetId)}
+                onTrimAsset={handleTrimAsset}
+                onSplitAsset={handleSplitAsset}
+                onInspectSpotWhite={(assetId, initialLayer) => {
+                  setSelectedAssetId(assetId);
+                  setSpotInitialLayerMode(initialLayer || 'overlay_magenta');
+                  setActiveTab('spot_white');
+                }}
+                onDownloadAssetPng={(assetId) => {
+                  const target = assets.find((a) => a.id === assetId);
+                  if (!target) return;
+                  return handleDownloadSingleAssetPng(target);
+                }}
+                onResetWorkspace={handleResetWorkspace}
+                onClearError={() => setParseError(null)}
+              />
+            )}
 
             <GangSheetCanvas
               assets={assets}
@@ -4470,6 +4855,7 @@ export default function App() {
               onMirrorItems={handleMirrorItems}
               onAlignItems={handleAlignItems}
               onSetItemsCutMark={handleSetItemsCutMark}
+              onSetItemsCutMarkLabel={handleSetItemsCutMarkLabel}
               onTogglePanelContourCut={handleTogglePanelContourCut}
               onDuplicateItems={handleDuplicateItems}
               onDeleteItems={handleDeleteItems}
@@ -4489,6 +4875,12 @@ export default function App() {
               onLockedEditAttempt={handleLockedEditAttempt}
               onAutoNest={handleAutoNestAction}
               onSmartFill={handleSmartFill}
+              onCompactPanels={handleCompactPanels}
+              isLeftSidebarCollapsed={isLeftSidebarCollapsed}
+              isRightSidebarCollapsed={isRightSidebarCollapsed}
+              onToggleLeftSidebar={() => setIsLeftSidebarCollapsed((v) => !v)}
+              onToggleRightSidebar={() => setIsRightSidebarCollapsed((v) => !v)}
+              onToggleFocusCanvas={handleToggleFocusCanvas}
               onSubstrateChange={setSubstrateMode}
               onToggleSpotOverlay={() => setShowSpotOverlayOnCanvas((v) => !v)}
               onLoadSamples={handleLoadSamples}
@@ -4502,37 +4894,55 @@ export default function App() {
               onCloseLockedSheets={handleCloseLockedSheets}
             />
 
-            <InspectorSidebar
-              roll={roll}
-              spotConfig={spotConfig}
-              exportDpi={exportSettings.dpi}
-              includeColorBar={exportSettings.includeColorBar}
-              colorCalibration={exportSettings.colorCalibration}
-              metrics={metrics}
-              activeSheetIndex={activeSheetIndex}
-              isActiveSheetLocked={lockedSheetIndices.includes(activeSheetIndex)}
-              hasCustomActivePanelDimensions={Boolean(panelDimensionsCm[activeSheetIndex])}
-              machineProfiles={machineProfiles}
-              activeMachineProfileId={shopProfile.activeMachineProfileId}
-              shopName={shopProfile.shopName}
-              onboardingCompleted={shopProfile.onboardingCompleted}
-              onSelectMachineProfile={handleApplyMachineProfile}
-              onOpenShopProfiles={() => setIsShopProfilesModalOpen(true)}
-              onOpenOnboarding={() => setIsOnboardingModalOpen(true)}
-              onUpdateRoll={handleUpdateRoll}
-              onFitActivePanelToObjects={handleFitActivePanelToObjects}
-              onSetActivePanelLength={(len) => handleSetActivePanelLength(len)}
-              onResetActivePanelDimensions={handleResetActivePanelDimensions}
-              onUpdateSpot={handleUpdateSpot}
-              onToggleColorBar={(enabled) =>
-                handleUpdateExportSettings({ includeColorBar: enabled })
-              }
-              onOpenSpotTab={() => {
-                setSpotInitialLayerMode('overlay_magenta');
-                setActiveTab('spot_white');
-              }}
-              onOpenColorCalibration={() => setIsColorModalOpen(true)}
-            />
+            {isRightSidebarCollapsed ? (
+              <div className="w-9 shrink-0 bg-[#1C1E22] border-l border-[#34373D] flex flex-col items-center py-2.5 gap-2">
+                <button
+                  type="button"
+                  data-testid="expand-right-sidebar-rail-btn"
+                  onClick={() => setIsRightSidebarCollapsed(false)}
+                  title="Buka Panel Pengaturan Kanan"
+                  aria-label="Buka Panel Pengaturan Kanan"
+                  className="p-1.5 rounded bg-[#24272D] border border-[#34373D] text-slate-300 hover:text-sky-300 hover:border-sky-500/50 transition-colors"
+                >
+                  <PanelRightOpen className="w-4 h-4" />
+                </button>
+                <span className="text-[10px] font-medium text-slate-500 [writing-mode:vertical-rl] tracking-wider uppercase select-none">
+                  Roll &amp; Biaya
+                </span>
+              </div>
+            ) : (
+              <InspectorSidebar
+                roll={roll}
+                spotConfig={spotConfig}
+                exportDpi={exportSettings.dpi}
+                includeColorBar={exportSettings.includeColorBar}
+                colorCalibration={exportSettings.colorCalibration}
+                metrics={metrics}
+                activeSheetIndex={activeSheetIndex}
+                isActiveSheetLocked={lockedSheetIndices.includes(activeSheetIndex)}
+                hasCustomActivePanelDimensions={Boolean(panelDimensionsCm[activeSheetIndex])}
+                machineProfiles={machineProfiles}
+                activeMachineProfileId={shopProfile.activeMachineProfileId}
+                shopName={shopProfile.shopName}
+                onboardingCompleted={shopProfile.onboardingCompleted}
+                onSelectMachineProfile={handleApplyMachineProfile}
+                onOpenShopProfiles={() => setIsShopProfilesModalOpen(true)}
+                onOpenOnboarding={() => setIsOnboardingModalOpen(true)}
+                onUpdateRoll={handleUpdateRoll}
+                onFitActivePanelToObjects={handleFitActivePanelToObjects}
+                onSetActivePanelLength={(len) => handleSetActivePanelLength(len)}
+                onResetActivePanelDimensions={handleResetActivePanelDimensions}
+                onUpdateSpot={handleUpdateSpot}
+                onToggleColorBar={(enabled) =>
+                  handleUpdateExportSettings({ includeColorBar: enabled })
+                }
+                onOpenSpotTab={() => {
+                  setSpotInitialLayerMode('overlay_magenta');
+                  setActiveTab('spot_white');
+                }}
+                onOpenColorCalibration={() => setIsColorModalOpen(true)}
+              />
+            )}
           </>
         )}
 

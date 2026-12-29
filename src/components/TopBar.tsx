@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookOpen, FolderKanban, Info, Keyboard, Sliders } from 'lucide-react';
+import { BookOpen, Cloud, FolderKanban, Info, Keyboard, Sliders, Smartphone } from 'lucide-react';
 import type { WorkspaceTab } from '../types/dtf';
 import { BRANDING } from '../config/branding';
 import { BrandLogo } from './BrandLogo';
@@ -13,6 +13,8 @@ interface TopBarProps {
   onOpenManual: () => void;
   onOpenShortcuts: () => void;
   onOpenColorCalibration: () => void;
+  onToggleMobileMonitor?: () => void;
+  isCloudSignedIn?: boolean;
   isColorCalibrationActive?: boolean;
   hasPlacedItems: boolean;
   activeProjectName?: string;
@@ -27,6 +29,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenManual,
   onOpenShortcuts,
   onOpenColorCalibration,
+  onToggleMobileMonitor,
+  isCloudSignedIn = false,
   isColorCalibrationActive,
   hasPlacedItems,
   activeProjectName,
@@ -81,8 +85,34 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      {/* Zone 3: Color & ICC + Manual PDF + Shortcuts + About + Project Archive + Primary Export CTA */}
+      {/* Zone 3: Color & ICC + Manual PDF + Shortcuts + About + Mobile Monitor + Project Archive + Primary Export CTA */}
       <div className="flex items-center gap-2 shrink-0">
+        {onToggleMobileMonitor && (
+          <button
+            type="button"
+            data-testid="toggle-mobile-monitor-btn"
+            onClick={onToggleMobileMonitor}
+            title={
+              isCloudSignedIn
+                ? 'Mode Tampilan HP & Sinkron Cloud Aktif — klik untuk pratinjau monitor HP'
+                : 'Mode Tampilan HP (Monitor Antrean & Status Cetak dari HP via Cloud)'
+            }
+            aria-label="Mode Tampilan HP"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+              isCloudSignedIn
+                ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-200 hover:bg-emerald-500/25'
+                : 'bg-[#1A1B1E] border-[#34373D] text-slate-200 hover:bg-[#2C2F35] hover:border-slate-500 hover:text-white'
+            }`}
+          >
+            {isCloudSignedIn ? (
+              <Cloud className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            )}
+            <span className="hidden lg:inline">Mode HP</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenColorCalibration}
@@ -95,7 +125,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           }`}
         >
           <Sliders className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span>Warna &amp; ICC</span>
+          <span className="hidden xl:inline">Warna &amp; ICC</span>
         </button>
 
         <button

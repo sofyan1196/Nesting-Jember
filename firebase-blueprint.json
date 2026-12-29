@@ -1,0 +1,120 @@
+{
+  "entities": {
+    "WorkspaceMonitor": {
+      "title": "WorkspaceMonitor",
+      "description": "Ringkasan live produksi DTF untuk dipantau secara real-time antara komputer workshop dan tampilan mobile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik workshop dari Firebase Auth.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "description": "Nama workshop / percetakan.",
+          "maxLength": 120
+        },
+        "operatorName": {
+          "type": "string",
+          "description": "Nama operator atau catatan status singkat.",
+          "maxLength": 80
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Nama proyek DTF yang sedang aktif.",
+          "maxLength": 140
+        },
+        "machineName": {
+          "type": "string",
+          "description": "Nama profil mesin printer yang sedang digunakan.",
+          "maxLength": 120
+        },
+        "rollWidthCm": {
+          "type": "number",
+          "description": "Lebar roll film PET dalam cm."
+        },
+        "rollLengthCm": {
+          "type": "number",
+          "description": "Panjang default panel roll dalam cm."
+        },
+        "totalUsedMeters": {
+          "type": "number",
+          "description": "Total pemakaian panjang roll film dalam meter."
+        },
+        "efficiencyPercent": {
+          "type": "number",
+          "description": "Persentase efisiensi susunan bahan."
+        },
+        "estimatedCostIdr": {
+          "type": "number",
+          "description": "Estimasi biaya bahan film dalam Rupiah."
+        },
+        "placedCount": {
+          "type": "number",
+          "description": "Jumlah desain yang sudah tersusun di kanvas."
+        },
+        "requestedCount": {
+          "type": "number",
+          "description": "Total jumlah pesanan desain di antrean."
+        },
+        "sheetCount": {
+          "type": "number",
+          "description": "Jumlah master panel."
+        },
+        "totalPrintSheets": {
+          "type": "number",
+          "description": "Total lembar cetak termasuk pengulangan master panel."
+        },
+        "panels": {
+          "type": "array",
+          "description": "Daftar ringkasan panel beserta koordinat desain untuk pratinjau kanvas di HP (maksimal 30 panel)."
+        },
+        "assets": {
+          "type": "array",
+          "description": "Daftar ringkasan file desain dalam antrean (maksimal 50 file)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu dokumen dibuat (server timestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu sinkronisasi terakhir (server timestamp)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "shopName",
+        "operatorName",
+        "projectName",
+        "machineName",
+        "rollWidthCm",
+        "rollLengthCm",
+        "totalUsedMeters",
+        "efficiencyPercent",
+        "estimatedCostIdr",
+        "placedCount",
+        "requestedCount",
+        "sheetCount",
+        "totalPrintSheets",
+        "panels",
+        "assets",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceMonitor"
+      },
+      "description": "Dokumen live monitor produksi milik pengguna yang disinkronkan dari PC workshop ke HP."
+    }
+  }
+}

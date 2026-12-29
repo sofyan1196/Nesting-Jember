@@ -16,6 +16,7 @@ import {
   Zap,
   Download,
   Palette,
+  Compass,
 } from 'lucide-react';
 import type { DesignAsset, DtfPreflightReport, SpotWhiteConfig } from '../types/dtf';
 import type { RasterImportDpiMode } from '../utils/fileParsers';
@@ -40,6 +41,7 @@ interface AssetSidebarProps {
   onSelectAsset: (assetId: string) => void;
   onUpdateAsset: (assetId: string, patch: Partial<DesignAsset>) => void;
   onTogglePriority: (assetId: string) => void;
+  onToggleLockRotation: (assetId: string) => void;
   onRemoveAsset: (assetId: string) => void;
   onManualCropAsset: (assetId: string) => void;
   onTrimAsset: (assetId: string) => void;
@@ -65,6 +67,7 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
   onSelectAsset,
   onUpdateAsset,
   onTogglePriority,
+  onToggleLockRotation,
   onRemoveAsset,
   onManualCropAsset,
   onTrimAsset,
@@ -506,14 +509,34 @@ export const AssetSidebar: React.FC<AssetSidebarProps> = ({
                         ? 'Matikan prioritas Express untuk file ini'
                         : 'Prioritaskan file ini ke bagian bawah panel terbuka agar keluar cetak lebih dulu'
                     }
-                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                    className={`flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
                       asset.isPriority
                         ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
                         : 'border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-amber-300 hover:border-amber-500/40'
                     }`}
                   >
                     <Zap className={`w-3 h-3 shrink-0 ${asset.isPriority ? 'fill-amber-300/30' : ''}`} />
-                    <span>{asset.isPriority ? 'Express Aktif' : 'Express'}</span>
+                    <span>{asset.isPriority ? 'Express' : 'Express'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid={`asset-lock-rotation-${asset.id}`}
+                    onClick={() => onToggleLockRotation(asset.id)}
+                    aria-pressed={Boolean(asset.lockRotation)}
+                    title={
+                      asset.lockRotation
+                        ? 'Rotasi dikunci 0° — desain tidak akan diputar saat penyusunan otomatis'
+                        : 'Kunci arah rotasi 0° agar desain gradasi/teks tetap tegak lurus saat cetak'
+                    }
+                    className={`flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                      asset.lockRotation
+                        ? 'border-sky-400/70 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                        : 'border-[#34373D] bg-[#1A1B1E] text-slate-300 hover:text-sky-300 hover:border-sky-500/40'
+                    }`}
+                  >
+                    <Compass className="w-3 h-3 shrink-0" />
+                    <span>{asset.lockRotation ? 'Kunci 0°' : '0°'}</span>
                   </button>
                 </div>
 

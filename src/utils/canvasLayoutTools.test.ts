@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DesignAsset, PlacedItem } from '../types/dtf';
 import {
   alignOrDistributeItems,
+  computeLiveDragGapCallouts,
   computeSmartSnap,
   DEFAULT_CANVAS_SNAP_CONFIG,
   setItemsRotationAngle,
@@ -176,4 +177,43 @@ test('setItemsRotationAngle sets arbitrary degree and recalculates bounding box 
   });
   assert.equal(rotated[0].rotationDeg, 45);
   assert.ok(rotated[0].widthCm > 20 && rotated[0].heightCm > 20);
+});
+
+test('computeLiveDragGapCallouts reports nearest mm gap to neighbors and flags tight/overlapping gaps', () => {
+  const leftNeighbor = makeItem('left_n', 1, 5, 10, 10);
+  const bottomNeighbor = makeItem('bot_n', 11.25, 16, 10, 10);
+
+  // Dragged item at x=11.25, y=5, w=10, h=10 -> left gap is 11.25 - 11 = 0.25 cm (2.5 mm < 5 mm gapCm => isTooClose!),
+  // bottom gap is 16 - 15 = 1.0 cm (10.0 mm >= 5 mm => safe!)
+  const callouts = computeLiveDragGapCallouts({
+    xCm: 11.25,
+    yCm: 5,
+    widthCm: 10,
+    heightCm: 10,
+    panelWidthCm: 57,
+    panelHeightCm: 100,
+    marginCm: 1,
+    bottomReserveCm: 3,
+    gapCm: 0.5,
+    otherItems: [leftNeighbor, bottomNeighbor],
+  });
+
+  const leftCallout = callouts.find((c) => c.direction === 'left');
+  assert.ok(leftCallout);
+  assert.equal(leftCallout.targetKind, 'object');
+  assert.equal(leftCallout.gapMm, 2.5);
+  assert.equal(leftCallout.isTooClose, true);
+  assert.equal(leftCallout.isOverlap, false);
+
+  const bottomCallout = callouts.find((c) => c.direction === 'bottom');
+  assert.ok(bottomCallout);
+  assert.equal(bottomCallout.targetKind, 'object');
+  assert.equal(bottomCallout.gapMm, 10);
+  assert.equal(bottomCallout.isTooClose, false);
+
+  const topCallout = callouts.find((c) => c.direction === 'top');
+  assert.ok(topCallout);
+  assert.equal(topCallout.targetKind, 'margin');
+  assert.equal(topCallout.gapMm, 40);
+  assert.equal(topCallout.isTooClose, false);
 });

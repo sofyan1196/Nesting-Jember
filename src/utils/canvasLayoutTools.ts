@@ -409,3 +409,234 @@ export function setItemsRotationAngle(params: {
     };
   });
 }
+
+export interface LiveGapCallout {
+  direction: 'left' | 'right' | 'top' | 'bottom';
+  axis: 'x' | 'y';
+  x1Cm: number;
+  y1Cm: number;
+  x2Cm: number;
+  y2Cm: number;
+  gapCm: number;
+  gapMm: number;
+  isTooClose: boolean;
+  isOverlap: boolean;
+  targetKind: 'object' | 'margin';
+}
+
+export function computeLiveDragGapCallouts(params: {
+  xCm: number;
+  yCm: number;
+  widthCm: number;
+  heightCm: number;
+  panelWidthCm: number;
+  panelHeightCm: number;
+  marginCm: number;
+  bottomReserveCm: number;
+  gapCm: number;
+  otherItems: PlacedItem[];
+}): LiveGapCallout[] {
+  const {
+    xCm,
+    yCm,
+    widthCm,
+    heightCm,
+    panelWidthCm,
+    panelHeightCm,
+    marginCm,
+    bottomReserveCm,
+    gapCm,
+    otherItems,
+  } = params;
+
+  const right = xCm + widthCm;
+  const bottom = yCm + heightCm;
+  const midX = xCm + widthCm / 2;
+  const midY = yCm + heightCm / 2;
+
+  const safeLeft = Math.max(0, marginCm);
+  const safeRight = Math.max(safeLeft, panelWidthCm - marginCm);
+  const safeTop = Math.max(0, marginCm);
+  const safeBottom = Math.max(safeTop, panelHeightCm - bottomReserveCm);
+
+  const minReqGap = Math.max(0, gapCm);
+  const callouts: LiveGapCallout[] = [];
+
+  // 1. Left & Right clearances (against objects overlapping vertically, or roll margins)
+  let bestLeftGap = xCm - safeLeft;
+  let leftTargetX = safeLeft;
+  let leftKind: 'object' | 'margin' = 'margin';
+  let leftSpanMidY = midY;
+
+  let bestRightGap = safeRight - right;
+  let rightTargetX = safeRight;
+  let rightKind: 'object' | 'margin' = 'margin';
+  let rightSpanMidY = midY;
+
+  // 2. Top & Bottom clearances (against objects overlapping horizontally, or roll margins)
+  let bestTopGap = yCm - safeTop;
+  let topTargetY = safeTop;
+  let topKind: 'object' | 'margin' = 'margin';
+  let topSpanMidX = midX;
+
+  let bestBottomGap = safeBottom - bottom;
+  let bottomTargetY = safeBottom;
+  let bottomKind: 'object' | 'margin' = 'margin';
+  let bottomSpanMidX = midX;
+
+  for (const o of otherItems) {
+    const oRight = o.xCm + o.widthCm;
+    const oBottom = o.yCm + o.heightCm;
+
+    // Vertical band overlap check for horizontal neighbors
+    const overlapYMin = Math.max(yCm, o.yCm);
+    const overlapYMax = Math.min(bottom, oBottom);
+    const hasYOverlap = overlapYMax - overlapYMin > 0.02;
+
+    if (hasYOverlap) {
+      const spanMidY = (overlapYMin + overlapYMax) / 2;
+      const oCenterX = o.xCm + o.widthCm / 2;
+      if (oRight <= xCm + 0.01) {
+        const g = xCm - oRight;
+        if (g < bestLeftGap) {
+          bestLeftGap = g;
+          leftTargetX = oRight;
+          leftKind = 'object';
+          leftSpanMidY = spanMidY;
+        }
+      } else if (o.xCm >= right - 0.01) {
+        const g = o.xCm - right;
+        if (g < bestRightGap) {
+          bestRightGap = g;
+          rightTargetX = o.xCm;
+          rightKind = 'object';
+          rightSpanMidY = spanMidY;
+        }
+      } else {
+        // Overlapping another item horizontally & vertically
+        const overlapX = Math.min(right, oRight) - Math.max(xCm, o.xCm);
+        const overlapY = overlapYMax - overlapYMin;
+        if (overlapX > 0.02 && overlapY > 0.02) {
+          if (oCenterX <= midX && -overlapX < bestLeftGap) {
+            bestLeftGap = -overlapX;
+            leftTargetX = oRight;
+            leftKind = 'object';
+            leftSpanMidY = spanMidY;
+          } else if (oCenterX > midX && -overlapX < bestRightGap) {
+            bestRightGap = -overlapX;
+            rightTargetX = o.xCm;
+            rightKind = 'object';
+            rightSpanMidY = spanMidY;
+          }
+        }
+      }
+    }
+
+    // Horizontal band overlap check for vertical neighbors
+    const overlapXMin = Math.max(xCm, o.xCm);
+    const overlapXMax = Math.min(right, oRight);
+    const hasXOverlap = overlapXMax - overlapXMin > 0.02;
+
+    if (hasXOverlap) {
+      const spanMidX = (overlapXMin + overlapXMax) / 2;
+      const oCenterY = o.yCm + o.heightCm / 2;
+      if (oBottom <= yCm + 0.01) {
+        const g = yCm - oBottom;
+        if (g < bestTopGap) {
+          bestTopGap = g;
+          topTargetY = oBottom;
+          topKind = 'object';
+          topSpanMidX = spanMidX;
+        }
+      } else if (o.yCm >= bottom - 0.01) {
+        const g = o.yCm - bottom;
+        if (g < bestBottomGap) {
+          bestBottomGap = g;
+          bottomTargetY = o.yCm;
+          bottomKind = 'object';
+          bottomSpanMidX = spanMidX;
+        }
+      } else {
+        const overlapY = Math.min(bottom, oBottom) - Math.max(yCm, o.yCm);
+        if (overlapY > 0.02) {
+          if (oCenterY <= midY && -overlapY < bestTopGap) {
+            bestTopGap = -overlapY;
+            topTargetY = oBottom;
+            topKind = 'object';
+            topSpanMidX = spanMidX;
+          } else if (oCenterY > midY && -overlapY < bestBottomGap) {
+            bestBottomGap = -overlapY;
+            bottomTargetY = o.yCm;
+            bottomKind = 'object';
+            bottomSpanMidX = spanMidX;
+          }
+        }
+      }
+    }
+  }
+
+  const pushHorizontal = (
+    direction: 'left' | 'right',
+    gapVal: number,
+    fromX: number,
+    toX: number,
+    yPos: number,
+    targetKind: 'object' | 'margin'
+  ) => {
+    const req = targetKind === 'object' ? minReqGap : 0;
+    const isOverlap = gapVal < -0.02;
+    const isTooClose = isOverlap || (targetKind === 'object' ? gapVal < req - 0.04 : gapVal < -0.02);
+    // Skip super-far margin lines if an object line on same axis is way closer? No, always informative if <= 18cm or object or tooClose
+    if (!isTooClose && targetKind === 'margin' && gapVal > 18) return;
+    const roundedCm = Number(gapVal.toFixed(2));
+    callouts.push({
+      direction,
+      axis: 'x',
+      x1Cm: fromX,
+      y1Cm: yPos,
+      x2Cm: toX,
+      y2Cm: yPos,
+      gapCm: roundedCm,
+      gapMm: Number((gapVal * 10).toFixed(1)),
+      isTooClose,
+      isOverlap,
+      targetKind,
+    });
+  };
+
+  const pushVertical = (
+    direction: 'top' | 'bottom',
+    gapVal: number,
+    xPos: number,
+    fromY: number,
+    toY: number,
+    targetKind: 'object' | 'margin'
+  ) => {
+    const req = targetKind === 'object' ? minReqGap : 0;
+    const isOverlap = gapVal < -0.02;
+    const isTooClose = isOverlap || (targetKind === 'object' ? gapVal < req - 0.04 : gapVal < -0.02);
+    if (!isTooClose && targetKind === 'margin' && gapVal > 18) return;
+    const roundedCm = Number(gapVal.toFixed(2));
+    callouts.push({
+      direction,
+      axis: 'y',
+      x1Cm: xPos,
+      y1Cm: fromY,
+      x2Cm: xPos,
+      y2Cm: toY,
+      gapCm: roundedCm,
+      gapMm: Number((gapVal * 10).toFixed(1)),
+      isTooClose,
+      isOverlap,
+      targetKind,
+    });
+  };
+
+  pushHorizontal('left', bestLeftGap, leftTargetX, xCm, leftSpanMidY, leftKind);
+  pushHorizontal('right', bestRightGap, right, rightTargetX, rightSpanMidY, rightKind);
+  pushVertical('top', bestTopGap, topSpanMidX, topTargetY, yCm, topKind);
+  pushVertical('bottom', bestBottomGap, bottomSpanMidX, bottom, bottomTargetY, bottomKind);
+
+  return callouts;
+}
+

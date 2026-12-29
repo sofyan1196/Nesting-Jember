@@ -7,10 +7,14 @@ import {
   clampCutLinePosCm,
   computeCroppedAssetPhysicalSize,
   computeItemCutBoxCm,
+  computeItemCutLabelAnchorCm,
+  computeItemCutLabelPlacement,
   createDefaultTextLabel,
+  drawManualCutGuidesToContext,
   estimateTextLabelBoxCm,
   remapAnnotationsOnClosePanels,
 } from './canvasAnnotations';
+import type { ContourPoint } from './contourCutPath';
 
 test('clampCropRectPx & computeCroppedAssetPhysicalSize enforce bounds and scale cm accurately', () => {
   const clamped = clampCropRectPx(
@@ -94,6 +98,237 @@ test('computeItemCutBoxCm & clampCutLinePosCm calculate bleed-safe cut bounds', 
   assert.equal(clampCutLinePosCm(-2, 'horizontal', 57, 100), 0.2);
   assert.equal(clampCutLinePosCm(120, 'horizontal', 57, 100), 99.8);
   assert.equal(clampCutLinePosCm(28.5, 'vertical', 57, 100), 28.5);
+});
+
+test('computeItemCutLabelAnchorCm follows contour peak, handles 90deg rotation, and clamps top edge', () => {
+  const diamondLoop: ContourPoint[] = [
+    { xNorm: 0.25, yNorm: 0.1 },
+    { xNorm: 0.9, yNorm: 0.5 },
+    { xNorm: 0.5, yNorm: 0.95 },
+    { xNorm: 0.1, yNorm: 0.5 },
+  ];
+
+  const item0: PlacedItem = {
+    id: 'c1',
+    assetId: 'a1',
+    sheetIndex: 0,
+    xCm: 10,
+    yCm: 10,
+    widthCm: 10,
+    heightCm: 10,
+    rotationDeg: 0,
+    cutMarkMode: 'contour',
+    cutMarkOffsetMm: 2,
+    cutMarkLabel: 'BUDI · XL',
+    cutMarkLabelPos: 'top',
+  };
+
+  const topAnchor = computeItemCutLabelAnchorCm({
+    item: item0,
+    asset: { widthCm: 10, heightCm: 10 },
+    contourLoops: [diamondLoop],
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(Math.abs(topAnchor.xCm - 12.5) < 0.05);
+  assert.ok(Math.abs(topAnchor.yCm - 10.85) < 0.02);
+  assert.equal(topAnchor.baseline, 'bottom');
+
+  const botAnchor = computeItemCutLabelAnchorCm({
+    item: { ...item0, cutMarkLabelPos: 'bottom' },
+    asset: { widthCm: 10, heightCm: 10 },
+    contourLoops: [diamondLoop],
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(Math.abs(botAnchor.xCm - 15) < 0.05);
+  assert.ok(Math.abs(botAnchor.yCm - 19.65) < 0.02);
+  assert.equal(botAnchor.baseline, 'top');
+
+  const rotAnchor = computeItemCutLabelAnchorCm({
+    item: { ...item0, rotationDeg: 90 },
+    asset: { widthCm: 10, heightCm: 10 },
+    contourLoops: [diamondLoop],
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(Math.abs(rotAnchor.xCm - 15) < 0.05);
+  assert.ok(Math.abs(rotAnchor.yCm - 10.85) < 0.02);
+
+  const nearTop = computeItemCutLabelAnchorCm({
+    item: { ...item0, yCm: 0, cutMarkMode: 'corner_marks' },
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(nearTop.yCm >= 0.05);
+  assert.equal(nearTop.baseline, 'top');
+});
+
+test('computeItemCutLabelPlacement curves along circular contour and dodges blocked neighbors automatically', () => {
+  // 32-vertex circle contour centered at (0.5, 0.5) with radius 0.45
+  const circleLoop: ContourPoint[] = Array.from({ length: 32 }, (_, i) => {
+    const a = (i / 32) * Math.PI * 2;
+    return {
+      xNorm: 0.5 + Math.cos(a) * 0.45,
+      yNorm: 0.5 + Math.sin(a) * 0.45,
+    };
+  });
+
+  const circleItem: PlacedItem = {
+    id: 'emblem1',
+    assetId: 'a_circle',
+    sheetIndex: 0,
+    xCm: 20,
+    yCm: 20,
+    widthCm: 10,
+    heightCm: 10,
+    rotationDeg: 0,
+    cutMarkMode: 'contour',
+    cutMarkOffsetMm: 2,
+    cutMarkLabel: 'BUDI · XL · SABLON',
+    cutMarkLabelPos: 'auto',
+  };
+
+  // Free circle: curves smoothly along top arc and reads left-to-right upright
+  const freePlacement = computeItemCutLabelPlacement({
+    item: circleItem,
+    asset: { widthCm: 10, heightCm: 10 },
+    contourLoops: [circleLoop],
+    otherItems: [circleItem],
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(freePlacement);
+  assert.equal(freePlacement.glyphs.length, 'BUDI · XL · SABLON'.length);
+  assert.equal(freePlacement.isCurved, true);
+  assert.equal(freePlacement.hasCollision, false);
+  assert.ok(
+    freePlacement.glyphs[0].xCm < freePlacement.glyphs[freePlacement.glyphs.length - 1].xCm,
+    'Expected left-to-right glyph progression'
+  );
+  // First and last glyphs on curved circle have noticeably different angles
+  assert.ok(
+    Math.abs(
+      freePlacement.glyphs[freePlacement.glyphs.length - 1].angleDeg -
+        freePlacement.glyphs[0].angleDeg
+    ) > 10
+  );
+
+  // Now block TOP, RIGHT, and BOTTOM with tight neighbor items so only LEFT gap is free
+  const blockers: PlacedItem[] = [
+    circleItem,
+    {
+      id: 'blk_top',
+      assetId: 'b1',
+      sheetIndex: 0,
+      xCm: 18,
+      yCm: 15,
+      widthCm: 14,
+      heightCm: 5.2,
+      rotationDeg: 0,
+    },
+    {
+      id: 'blk_right',
+      assetId: 'b2',
+      sheetIndex: 0,
+      xCm: 29.5,
+      yCm: 18,
+      widthCm: 6,
+      heightCm: 14,
+      rotationDeg: 0,
+    },
+    {
+      id: 'blk_bottom',
+      assetId: 'b3',
+      sheetIndex: 0,
+      xCm: 18,
+      yCm: 29.5,
+      widthCm: 14,
+      heightCm: 6,
+      rotationDeg: 0,
+    },
+  ];
+
+  const dodged = computeItemCutLabelPlacement({
+    item: circleItem,
+    asset: { widthCm: 10, heightCm: 10 },
+    contourLoops: [circleLoop],
+    otherItems: blockers,
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+  });
+  assert.ok(dodged);
+  assert.equal(dodged.hasCollision, false);
+  // Placed cleanly on the open left half (< 23.5 cm vs circle center 25 cm)
+  assert.ok(
+    dodged.centerXCm < 23.5,
+    `Expected marker to move to open left arc (<23.5 cm), got centerX=${dodged.centerXCm}`
+  );
+});
+
+test('drawManualCutGuidesToContext draws curved glyphs only in cmyk pass and never in white_mask', () => {
+  const drawnTexts: string[] = [];
+  const fakeCtx = {
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: () => {},
+    rotate: () => {},
+    setLineDash: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    closePath: () => {},
+    stroke: () => {},
+    strokeRect: () => {},
+    fillText: (text: string) => {
+      drawnTexts.push(text);
+    },
+    strokeStyle: '',
+    fillStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'center',
+    textBaseline: 'bottom',
+  } as unknown as CanvasRenderingContext2D;
+
+  const item: PlacedItem = {
+    id: 'm1',
+    assetId: 'a1',
+    sheetIndex: 0,
+    xCm: 5,
+    yCm: 5,
+    widthCm: 10,
+    heightCm: 10,
+    rotationDeg: 0,
+    cutMarkMode: 'none',
+    cutMarkLabel: 'SINTA',
+    cutMarkLabelPos: 'auto',
+  };
+
+  drawManualCutGuidesToContext({
+    ctx: fakeCtx,
+    sheetItems: [item],
+    manualCutLines: [],
+    pxPerCm: 10,
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+    mirrorHorizontal: false,
+    pass: 'white_mask',
+  });
+  assert.equal(drawnTexts.length, 0);
+
+  drawManualCutGuidesToContext({
+    ctx: fakeCtx,
+    sheetItems: [item],
+    manualCutLines: [],
+    pxPerCm: 10,
+    sheetWidthCm: 57,
+    sheetHeightCm: 100,
+    mirrorHorizontal: true,
+    pass: 'cmyk',
+  });
+  assert.equal(drawnTexts.join(''), 'SINTA');
 });
 
 test('remapAnnotationsOnClosePanels removes closed-sheet annotations and shifts surviving indices', () => {

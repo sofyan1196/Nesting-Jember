@@ -37,6 +37,7 @@ interface SerializedAssetMeta {
   fileSizeBytes?: number;
   isPriority?: boolean;
   priorityOrder?: number;
+  lockRotation?: boolean;
   pngBlob?: Blob; // Optional legacy inline blob (v1/v2 records)
 }
 
@@ -60,6 +61,7 @@ interface PortableSerializedAsset {
   fileSizeBytes?: number;
   isPriority?: boolean;
   priorityOrder?: number;
+  lockRotation?: boolean;
   pngDataUrl: string;
 }
 
@@ -396,6 +398,7 @@ async function serializeAssetsToBlobs(assets: DesignAsset[]): Promise<Serialized
         fileSizeBytes: a.fileSizeBytes,
         isPriority: a.isPriority ? true : undefined,
         priorityOrder: typeof a.priorityOrder === 'number' ? a.priorityOrder : undefined,
+        lockRotation: a.lockRotation ? true : undefined,
         pngBlob,
       };
     })
@@ -425,6 +428,7 @@ async function deserializeBlobAssets(serialized: SerializedAsset[]): Promise<Des
         fileSizeBytes: sa.fileSizeBytes,
         isPriority: sa.isPriority ? true : undefined,
         priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
+        lockRotation: sa.lockRotation ? true : undefined,
       };
     })
   );
@@ -485,6 +489,7 @@ export async function saveWorkspaceState(params: {
     fileSizeBytes: a.fileSizeBytes,
     isPriority: a.isPriority ? true : undefined,
     priorityOrder: typeof a.priorityOrder === 'number' ? a.priorityOrder : undefined,
+    lockRotation: a.lockRotation ? true : undefined,
   }));
 
   const payload: PersistedWorkspaceData = {
@@ -855,6 +860,7 @@ export async function serializeProjectToFileContent(params: {
         fileSizeBytes: sa.fileSizeBytes,
         isPriority: sa.isPriority ? true : undefined,
         priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
+        lockRotation: sa.lockRotation ? true : undefined,
         pngDataUrl,
       };
     })
@@ -931,6 +937,7 @@ export async function serializeSavedProjectIdToFileContent(
       fileSizeBytes: sa.fileSizeBytes,
       isPriority: sa.isPriority ? true : undefined,
       priorityOrder: typeof sa.priorityOrder === 'number' ? sa.priorityOrder : undefined,
+      lockRotation: sa.lockRotation ? true : undefined,
       pngDataUrl: await blobToDataUrl(sa.pngBlob),
     }))
   );
@@ -1022,6 +1029,7 @@ export async function parseProjectContent(
         fileSizeBytes: pa.fileSizeBytes,
         isPriority: pa.isPriority ? true : undefined,
         priorityOrder: typeof pa.priorityOrder === 'number' ? pa.priorityOrder : undefined,
+        lockRotation: pa.lockRotation ? true : undefined,
       };
     })
   );

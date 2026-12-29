@@ -49,6 +49,7 @@ export interface DesignAsset {
   fileSizeBytes?: number;
   isPriority?: boolean;
   priorityOrder?: number;
+  lockRotation?: boolean;
   originalCanvas?: HTMLCanvasElement;
 }
 
@@ -70,6 +71,8 @@ export interface PlacedItem {
   mirrored?: boolean;
   cutMarkMode?: ItemCutMarkMode;
   cutMarkOffsetMm?: number;
+  cutMarkLabel?: string;
+  cutMarkLabelPos?: 'auto' | 'top' | 'bottom';
 }
 
 export type CanvasAlignMode =

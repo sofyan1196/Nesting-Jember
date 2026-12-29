@@ -30,6 +30,12 @@ import {
   AlignVerticalSpaceAround,
   Type,
   Scissors,
+  Shrink,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Maximize,
 } from 'lucide-react';
 import type {
   CanvasAlignMode,
@@ -61,10 +67,15 @@ import {
   getVisiblePanelIndices,
   type PanelViewMode,
 } from '../utils/panelFocus';
-import { computeSmartSnap } from '../utils/canvasLayoutTools';
+import {
+  computeLiveDragGapCallouts,
+  computeSmartSnap,
+  type LiveGapCallout,
+} from '../utils/canvasLayoutTools';
 import {
   clampCutLinePosCm,
   computeItemCutBoxCm,
+  computeItemCutLabelPlacement,
   estimateTextLabelBoxCm,
 } from '../utils/canvasAnnotations';
 import { getAssetContourCutLoops } from '../utils/contourCutPath';
@@ -106,6 +117,7 @@ interface GangSheetCanvasProps {
   onMirrorItems: (itemIds: string[]) => void;
   onAlignItems: (itemIds: string[], mode: CanvasAlignMode) => void;
   onSetItemsCutMark?: (itemIds: string[], mode: ItemCutMarkMode, offsetMm?: number) => void;
+  onSetItemsCutMarkLabel?: (itemIds: string[], label: string, pos?: 'auto' | 'top' | 'bottom') => void;
   onTogglePanelContourCut?: (sheetIndex: number) => void;
   onDuplicateItems: (itemIds: string[]) => void;
   onDeleteItems: (itemIds: string[]) => void;
@@ -123,6 +135,12 @@ interface GangSheetCanvasProps {
   onLockedEditAttempt: (sheetIndex: number) => void;
   onAutoNest: () => void;
   onSmartFill: () => void;
+  onCompactPanels?: () => void;
+  isLeftSidebarCollapsed?: boolean;
+  isRightSidebarCollapsed?: boolean;
+  onToggleLeftSidebar?: () => void;
+  onToggleRightSidebar?: () => void;
+  onToggleFocusCanvas?: () => void;
   onSubstrateChange: (mode: SubstratePreviewMode) => void;
   onToggleSpotOverlay: () => void;
   onLoadSamples: () => void;
@@ -277,7 +295,7 @@ const PlacedItemNode = React.memo<PlacedItemNodeProps>(
           height,
           willChange: isDragging ? 'transform' : undefined,
         }}
-        className={`absolute top-0 left-0 group z-10 ${
+        className={`absolute top-0 left-0 group ${isSelected ? 'z-20' : 'z-10'} ${
           isLockedPanel ? 'cursor-default' : 'cursor-move'
         } ${
           isSelected
@@ -450,6 +468,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   onMirrorItems,
   onAlignItems,
   onSetItemsCutMark,
+  onSetItemsCutMarkLabel,
   onTogglePanelContourCut,
   onDuplicateItems,
   onDeleteItems,
@@ -467,6 +486,12 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
   onLockedEditAttempt,
   onAutoNest,
   onSmartFill,
+  onCompactPanels,
+  isLeftSidebarCollapsed = false,
+  isRightSidebarCollapsed = false,
+  onToggleLeftSidebar,
+  onToggleRightSidebar,
+  onToggleFocusCanvas,
   onSubstrateChange,
   onToggleSpotOverlay,
   onLoadSamples,
@@ -514,11 +539,13 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
     sheetIndex: number;
     positions: Record<string, { xCm: number; yCm: number }>;
     guides: SnapGuideLine[];
+    callouts: LiveGapCallout[];
   } | null>(null);
   const dragPreviewRef = useRef<{
     sheetIndex: number;
     positions: Record<string, { xCm: number; yCm: number }>;
     guides: SnapGuideLine[];
+    callouts: LiveGapCallout[];
   } | null>(null);
   const dragRafRef = useRef<number | null>(null);
 
@@ -818,10 +845,24 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         };
       }
 
+      const callouts = computeLiveDragGapCallouts({
+        xCm: snapped.xCm,
+        yCm: snapped.yCm,
+        widthCm: leadOrig.widthCm,
+        heightCm: leadOrig.heightCm,
+        panelWidthCm: currentPanelW,
+        panelHeightCm: dragLimitH,
+        marginCm: roll.marginCm,
+        bottomReserveCm: bottomReserve,
+        gapCm: roll.gapCm,
+        otherItems: dragState.otherItems,
+      });
+
       dragPreviewRef.current = {
         sheetIndex: dragState.sheetIndex,
         positions,
         guides: snapped.guides,
+        callouts,
       };
 
       if (dragRafRef.current === null) {
@@ -1153,6 +1194,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
         sheetIndex: item.sheetIndex,
         positions: initialPositions,
         guides: [],
+        callouts: [],
       };
       setDragState({
         leadItemId: item.id,
@@ -1269,6 +1311,27 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
       {/* Studio Action Toolbar */}
       <div className="min-h-[42px] shrink-0 bg-[#1E2024] border-b border-[#34373D] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          {onToggleLeftSidebar && (
+            <button
+              type="button"
+              data-testid="toggle-left-sidebar-btn"
+              onClick={onToggleLeftSidebar}
+              title={isLeftSidebarCollapsed ? 'Tampilkan Panel Desain Kiri' : 'Lipat Panel Desain Kiri'}
+              aria-label={isLeftSidebarCollapsed ? 'Tampilkan Panel Kiri' : 'Lipat Panel Kiri'}
+              className={`inline-flex items-center justify-center p-1.5 rounded border transition-colors shrink-0 ${
+                isLeftSidebarCollapsed
+                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                  : 'border-[#34373D] bg-[#232529] text-slate-400 hover:text-slate-100 hover:bg-[#2F333B]'
+              }`}
+            >
+              {isLeftSidebarCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onAutoNest}
@@ -1290,6 +1353,20 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
             <Sparkles className="w-3.5 h-3.5 text-sky-400" />
             <span>Isi Sisa Ruang</span>
           </button>
+
+          {onCompactPanels && (
+            <button
+              type="button"
+              data-testid="canvas-compact-panels-btn"
+              onClick={onCompactPanels}
+              disabled={assets.length === 0}
+              title="Auto-rapatkan panel terakhir yang tanggung (<38%) ke celah panel terbuka sebelumnya"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded border border-[#34373D] bg-[#282B31] text-slate-200 hover:bg-[#32363E] hover:border-sky-500/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            >
+              <Shrink className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Rapatkan Panel</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-1 pl-1.5 border-l border-[#34373D] shrink-0">
             <button
@@ -1485,85 +1562,131 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {(onToggleFocusCanvas || onToggleRightSidebar) && (
+            <div className="flex items-center gap-1 border-l border-[#34373D] pl-2 shrink-0">
+              {onToggleFocusCanvas && (
+                <button
+                  type="button"
+                  data-testid="toggle-focus-canvas-btn"
+                  onClick={onToggleFocusCanvas}
+                  title="Mode Fokus Kanvas (lipat sidebar kiri & kanan agar kanvas lebih lega)"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                    isLeftSidebarCollapsed && isRightSidebarCollapsed
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-[#34373D] bg-[#232529] text-slate-300 hover:text-white hover:bg-[#2F333B]'
+                  }`}
+                >
+                  <Maximize className="w-3 h-3" />
+                  <span>
+                    {isLeftSidebarCollapsed && isRightSidebarCollapsed ? 'Tampilkan Panel' : 'Fokus Kanvas'}
+                  </span>
+                </button>
+              )}
+              {onToggleRightSidebar && (
+                <button
+                  type="button"
+                  data-testid="toggle-right-sidebar-btn"
+                  onClick={onToggleRightSidebar}
+                  title={isRightSidebarCollapsed ? 'Tampilkan Panel Pengaturan Kanan' : 'Lipat Panel Pengaturan Kanan'}
+                  aria-label={isRightSidebarCollapsed ? 'Tampilkan Panel Kanan' : 'Lipat Panel Kanan'}
+                  className={`inline-flex items-center justify-center p-1.5 rounded border transition-colors shrink-0 ${
+                    isRightSidebarCollapsed
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-[#34373D] bg-[#232529] text-slate-400 hover:text-slate-100 hover:bg-[#2F333B]'
+                  }`}
+                >
+                  {isRightSidebarCollapsed ? (
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelRightClose className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Dedicated Adjustable Panel Tabs Strip */}
-      {sheetCount > 1 && (
+      {/* Dedicated Adjustable Panel Mini-Map & Tab Strip */}
+      {assets.length > 0 && (
         <div
+          data-testid="panel-tab-strip"
           aria-label="Navigasi Tab Panel"
           className="shrink-0 bg-[#1A1C20] border-b border-[#34373D] px-4 py-1.5 flex flex-wrap items-center gap-2"
         >
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="flex items-center bg-[#141518] border border-[#34373D] rounded p-0.5">
-              <button
-                type="button"
-                onClick={() => setPanelViewMode('all')}
-                className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
-                  panelViewMode === 'all'
-                    ? 'bg-sky-600/20 text-sky-300 font-medium'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Semua ({sheetCount})
-              </button>
-              {lockedTabCount > 0 && unlockedTabCount > 0 && (
+          {sheetCount > 1 && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center bg-[#141518] border border-[#34373D] rounded p-0.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setPanelViewMode('unlocked');
-                    if (lockedSheetIndices.includes(activeSheetIndex)) {
-                      onSelectSheet(bestUnlockedIndex);
-                    }
-                  }}
+                  onClick={() => setPanelViewMode('all')}
                   className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
-                    panelViewMode === 'unlocked'
+                    panelViewMode === 'all'
                       ? 'bg-sky-600/20 text-sky-300 font-medium'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Terbuka ({unlockedTabCount})
+                  Semua ({sheetCount})
+                </button>
+                {lockedTabCount > 0 && unlockedTabCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPanelViewMode('unlocked');
+                      if (lockedSheetIndices.includes(activeSheetIndex)) {
+                        onSelectSheet(bestUnlockedIndex);
+                      }
+                    }}
+                    className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
+                      panelViewMode === 'unlocked'
+                        ? 'bg-sky-600/20 text-sky-300 font-medium'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Terbuka ({unlockedTabCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPanelViewMode('single')}
+                  className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
+                    panelViewMode === 'single'
+                      ? 'bg-sky-600/20 text-sky-300 font-medium'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  1 Panel
+                </button>
+              </div>
+
+              {lockedSheetIndices.includes(activeSheetIndex) && unlockedTabCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleQuickTabClick(bestUnlockedIndex)}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-sky-500/50 bg-sky-600/15 text-sky-300 hover:bg-sky-600/25 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Unlock className="w-3 h-3" />
+                  <span>Fokus P{bestUnlockedIndex + 1}</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setPanelViewMode('single')}
-                className={`px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap ${
-                  panelViewMode === 'single'
-                    ? 'bg-sky-600/20 text-sky-300 font-medium'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                1 Panel
-              </button>
+
+              {lockedTabCount > 0 && onCloseLockedSheets && (
+                <button
+                  type="button"
+                  data-testid="close-locked-panels-btn"
+                  onClick={onCloseLockedSheets}
+                  title={`Tutup ${lockedTabCount} panel terkunci (Sudah Print) sekaligus & geser panel sisa ke Panel 1 / DTF1`}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 hover:border-red-400/60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <X className="w-3 h-3 shrink-0" />
+                  <span>Tutup Terkunci ({lockedTabCount})</span>
+                </button>
+              )}
             </div>
+          )}
 
-            {lockedSheetIndices.includes(activeSheetIndex) && unlockedTabCount > 0 && (
-              <button
-                type="button"
-                onClick={() => handleQuickTabClick(bestUnlockedIndex)}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-sky-500/50 bg-sky-600/15 text-sky-300 hover:bg-sky-600/25 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Unlock className="w-3 h-3" />
-                <span>Fokus Panel {bestUnlockedIndex + 1}</span>
-              </button>
-            )}
-
-            {lockedTabCount > 0 && onCloseLockedSheets && (
-              <button
-                type="button"
-                data-testid="close-locked-panels-btn"
-                onClick={onCloseLockedSheets}
-                title={`Tutup ${lockedTabCount} panel terkunci (Sudah Print) sekaligus & geser panel sisa ke Panel 1 / DTF1`}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25 hover:border-red-400/60 transition-colors whitespace-nowrap shrink-0"
-              >
-                <X className="w-3 h-3 shrink-0" />
-                <span>Tutup Terkunci ({lockedTabCount})</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 max-h-[68px] overflow-y-auto">
+          <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 pb-0.5">
             {panelSummaries.map((p) => {
               const isActiveTab = p.sheetIndex === activeSheetIndex;
               const isLockedTab = lockedSheetIndices.includes(p.sheetIndex);
@@ -1594,6 +1717,7 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 <button
                   key={p.sheetIndex}
                   type="button"
+                  data-testid={`panel-tab-${p.sheetIndex}`}
                   onClick={() => {
                     if (isLockedTab && panelViewMode === 'unlocked') {
                       setPanelViewMode('all');
@@ -1602,8 +1726,8 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                   }}
                   title={
                     isLockedTab
-                      ? `Panel ${p.sheetIndex + 1} terkunci (Sudah Print) — klik untuk lihat`
-                      : `Panel ${p.sheetIndex + 1} terbuka — klik untuk fokus`
+                      ? `Panel ${p.sheetIndex + 1} terkunci (Sudah Print) · ${p.items.length} pcs · ${p.efficiency}% efisiensi — klik untuk lihat`
+                      : `Panel ${p.sheetIndex + 1} terbuka · ${p.items.length} pcs · ${p.efficiency}% efisiensi (${fillPct}% terisi) — klik untuk lompat`
                   }
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono-num rounded border transition-colors whitespace-nowrap shrink-0 ${
                     isActiveTab
@@ -1617,14 +1741,20 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                 >
                   {isLockedTab && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
                   <span>
-                    Panel {p.sheetIndex + 1} ({p.items.length}
-                    {tabRepeat > 1 ? ` · ${tabRepeat}×` : ''})
+                    P{p.sheetIndex + 1} ({p.items.length}
+                    {tabRepeat > 1 ? `·${tabRepeat}×` : ''})
                   </span>
-                  {isPartialTab && (
-                    <span className="text-[10px] text-slate-400 font-sans">
-                      {fillPct}%
-                    </span>
-                  )}
+                  <span
+                    className={`text-[10px] font-mono-num ${
+                      isLockedTab
+                        ? 'text-amber-300/80'
+                        : isPartialTab
+                          ? 'text-amber-300'
+                          : 'text-emerald-400/90'
+                    }`}
+                  >
+                    {p.efficiency}%
+                  </span>
                 </button>
               );
             })}
@@ -2046,6 +2176,92 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         );
                       })}
 
+                      {/* Per-Item Contour/Cut Curved & Collision-Free Marker Text Overlay */}
+                      {(() => {
+                        const labeledItems = panel.items.filter(
+                          (it) => (it.cutMarkLabel || '').trim().length > 0
+                        );
+                        if (labeledItems.length === 0) return null;
+                        const panelLiveItems = panel.items.map((it) => {
+                          const dp =
+                            dragPreview && dragPreview.sheetIndex === panel.sheetIndex
+                              ? dragPreview.positions[it.id]
+                              : undefined;
+                          return dp ? { ...it, xCm: dp.xCm, yCm: dp.yCm } : it;
+                        });
+                        const panelSheetLabels = textLabels.filter(
+                          (l) => l.sheetIndex === panel.sheetIndex
+                        );
+                        const cutStroke =
+                          substrateMode === 'light_fabric' ? '#0F172A' : '#E2E8F0';
+                        const haloStroke =
+                          substrateMode === 'light_fabric'
+                            ? 'rgba(255,255,255,0.92)'
+                            : 'rgba(15,23,42,0.92)';
+
+                        return (
+                          <svg
+                            aria-hidden="true"
+                            width={panelPxW}
+                            height={panelPxH}
+                            className="absolute inset-0 pointer-events-none overflow-visible z-30"
+                          >
+                            {labeledItems.map((rawItem) => {
+                              const liveItem =
+                                panelLiveItems.find((li) => li.id === rawItem.id) || rawItem;
+                              const cutLabelText = (liveItem.cutMarkLabel || '').trim();
+                              const asset = assetMap.get(liveItem.assetId);
+                              const placement = computeItemCutLabelPlacement({
+                                item: liveItem,
+                                asset,
+                                otherItems: panelLiveItems,
+                                assetById: assetMap,
+                                textLabels: panelSheetLabels,
+                                sheetWidthCm: panelWidthCm,
+                                sheetHeightCm: panelHeightCm,
+                              });
+                              if (!placement || placement.glyphs.length === 0) return null;
+                              const cutLabelFontPx = placement.fontSizeCm * pxPerCm;
+                              const cutHaloWidth = Math.max(0.4, cutLabelFontPx * 0.16);
+                              return (
+                                <g
+                                  key={`cut-lbl-${liveItem.id}`}
+                                  data-testid={`item-cut-mark-label-${liveItem.id}`}
+                                  data-curved={placement.isCurved ? 'true' : 'false'}
+                                  data-collision={placement.hasCollision ? 'true' : 'false'}
+                                  aria-label={cutLabelText}
+                                >
+                                  {placement.glyphs.map((g, idx) => {
+                                    const gx = g.xCm * pxPerCm;
+                                    const gy = g.yCm * pxPerCm;
+                                    return (
+                                      <text
+                                        key={idx}
+                                        x={gx}
+                                        y={gy}
+                                        transform={`rotate(${g.angleDeg.toFixed(2)} ${gx.toFixed(2)} ${gy.toFixed(2)})`}
+                                        textAnchor="middle"
+                                        dominantBaseline="central"
+                                        fontSize={cutLabelFontPx.toFixed(2)}
+                                        fontWeight={700}
+                                        fontFamily='"JetBrains Mono", monospace'
+                                        fill={cutStroke}
+                                        stroke={haloStroke}
+                                        strokeWidth={cutHaloWidth.toFixed(2)}
+                                        strokeLinejoin="round"
+                                        paintOrder="stroke"
+                                      >
+                                        {g.char}
+                                      </text>
+                                    );
+                                  })}
+                                </g>
+                              );
+                            })}
+                          </svg>
+                        );
+                      })()}
+
                       {/* Production Text Labels (Vector-rendered on export) */}
                       {textLabels
                         .filter((lbl) => lbl.sheetIndex === panel.sheetIndex)
@@ -2265,6 +2481,93 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                             </div>
                           );
                         })}
+
+                      {/* Live Gap Ruler (Nearest clearance in mm to neighbor object / safe margin during manual drag) */}
+                      {dragPreview &&
+                        dragPreview.sheetIndex === panel.sheetIndex &&
+                        dragPreview.callouts.length > 0 && (
+                          <svg
+                            data-testid="live-gap-ruler-svg"
+                            aria-hidden="true"
+                            width={panelPxW}
+                            height={panelPxH}
+                            className="absolute inset-0 pointer-events-none overflow-visible z-35"
+                          >
+                            {dragPreview.callouts.map((c, idx) => {
+                              const x1 = c.x1Cm * pxPerCm;
+                              const y1 = c.y1Cm * pxPerCm;
+                              const x2 = c.x2Cm * pxPerCm;
+                              const y2 = c.y2Cm * pxPerCm;
+                              const midX = (x1 + x2) / 2;
+                              const midY = (y1 + y2) / 2;
+                              const strokeColor = c.isTooClose
+                                ? '#F87171'
+                                : c.targetKind === 'object'
+                                  ? '#34D399'
+                                  : '#38BDF8';
+                              const labelBg = c.isTooClose
+                                ? '#7F1D1D'
+                                : '#0F172A';
+                              const labelText = c.isOverlap
+                                ? `Tabrak (${Math.abs(c.gapMm).toFixed(1)} mm)`
+                                : `${c.gapMm.toFixed(1)} mm`;
+                              const pillW = Math.max(38, labelText.length * 6.2 + 8);
+                              const tick = 3.5;
+
+                              return (
+                                <g
+                                  key={`gap_${c.direction}_${idx}`}
+                                  data-testid={`live-gap-callout-${c.direction}`}
+                                >
+                                  <line
+                                    x1={x1}
+                                    y1={y1}
+                                    x2={x2}
+                                    y2={y2}
+                                    stroke={strokeColor}
+                                    strokeWidth={1.3}
+                                    strokeDasharray={c.targetKind === 'margin' ? '3 2' : undefined}
+                                  />
+                                  {c.axis === 'x' ? (
+                                    <>
+                                      <line x1={x1} y1={y1 - tick} x2={x1} y2={y1 + tick} stroke={strokeColor} strokeWidth={1.3} />
+                                      <line x1={x2} y1={y2 - tick} x2={x2} y2={y2 + tick} stroke={strokeColor} strokeWidth={1.3} />
+                                    </>
+                                  ) : (
+                                    <>
+                                      <line x1={x1 - tick} y1={y1} x2={x1 + tick} y2={y1} stroke={strokeColor} strokeWidth={1.3} />
+                                      <line x1={x2 - tick} y1={y2} x2={x2 + tick} y2={y2} stroke={strokeColor} strokeWidth={1.3} />
+                                    </>
+                                  )}
+                                  <g transform={`translate(${midX}, ${midY})`}>
+                                    <rect
+                                      x={-pillW / 2}
+                                      y={-8}
+                                      width={pillW}
+                                      height={16}
+                                      rx={3}
+                                      fill={labelBg}
+                                      stroke={strokeColor}
+                                      strokeWidth={0.9}
+                                    />
+                                    <text
+                                      x={0}
+                                      y={0}
+                                      textAnchor="middle"
+                                      dominantBaseline="central"
+                                      fontSize={9.5}
+                                      fontWeight={700}
+                                      fontFamily='"JetBrains Mono", monospace'
+                                      fill={c.isTooClose ? '#FECACA' : '#E2E8F0'}
+                                    >
+                                      {labelText}
+                                    </text>
+                                  </g>
+                                </g>
+                              );
+                            })}
+                          </svg>
+                        )}
 
                       {/* Marquee Drag Selection Box */}
                       {marqueeState &&
@@ -2518,6 +2821,103 @@ export const GangSheetCanvas: React.FC<GangSheetCanvasProps> = ({
                         className="w-8 text-right font-mono-num text-[11px] bg-[#141518] border border-[#34373D] rounded px-1 text-slate-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
                       <span className="font-mono-num text-[10px] text-slate-400">mm</span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Per-Item Marker Text (CMYK-only print, 0% Spot White) */}
+              {onSetItemsCutMarkLabel && (
+                <div className="flex items-center bg-[#1A1B1E] border border-[#34373D] rounded px-1.5 py-0.5 gap-1">
+                  <Type className="w-3 h-3 text-sky-400 shrink-0" />
+                  <input
+                    type="text"
+                    maxLength={32}
+                    disabled={isItemLocked}
+                    aria-label="Penanda teks kontur objek"
+                    data-testid="item-cut-mark-label-input"
+                    placeholder="Penanda objek..."
+                    value={selectedItem.cutMarkLabel || ''}
+                    onChange={(e) =>
+                      onSetItemsCutMarkLabel(
+                        actionIds,
+                        e.target.value,
+                        selectedItem.cutMarkLabelPos ?? 'auto'
+                      )
+                    }
+                    className="w-28 text-[11px] bg-transparent text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-40"
+                  />
+                  {selectedAsset && !isMulti && (
+                    <button
+                      type="button"
+                      disabled={isItemLocked}
+                      data-testid="item-cut-mark-label-autofill-btn"
+                      onClick={() => {
+                        const cleanName = selectedAsset.name
+                          .replace(/\.[^/.]+$/, '')
+                          .slice(0, 28);
+                        onSetItemsCutMarkLabel(
+                          actionIds,
+                          cleanName,
+                          selectedItem.cutMarkLabelPos ?? 'auto'
+                        );
+                      }}
+                      title="Isi penanda otomatis dari nama file desain"
+                      className="px-1 py-0.5 rounded bg-[#232529] hover:bg-[#31343B] text-[10px] text-sky-300 transition-colors whitespace-nowrap disabled:opacity-40"
+                    >
+                      Nama File
+                    </button>
+                  )}
+                  {(selectedItem.cutMarkLabel || '').trim() !== '' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isItemLocked}
+                        data-testid="item-cut-mark-label-pos-btn"
+                        onClick={() => {
+                          const curPos = selectedItem.cutMarkLabelPos ?? 'auto';
+                          const nextPos: 'auto' | 'top' | 'bottom' =
+                            curPos === 'auto'
+                              ? 'top'
+                              : curPos === 'top'
+                                ? 'bottom'
+                                : 'auto';
+                          onSetItemsCutMarkLabel(
+                            actionIds,
+                            selectedItem.cutMarkLabel || '',
+                            nextPos
+                          );
+                        }}
+                        title="Mode posisi penanda: Auto (cari celah bebas tabrakan), Atas, atau Bawah"
+                        className={`px-1 py-0.5 rounded text-[10px] transition-colors whitespace-nowrap disabled:opacity-40 ${
+                          (selectedItem.cutMarkLabelPos ?? 'auto') === 'auto'
+                            ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                            : 'bg-[#232529] hover:bg-[#31343B] text-slate-200'
+                        }`}
+                      >
+                        {(selectedItem.cutMarkLabelPos ?? 'auto') === 'auto'
+                          ? 'Auto'
+                          : selectedItem.cutMarkLabelPos === 'top'
+                            ? 'Atas'
+                            : 'Bawah'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isItemLocked}
+                        data-testid="item-cut-mark-label-clear-btn"
+                        onClick={() =>
+                          onSetItemsCutMarkLabel(
+                            actionIds,
+                            '',
+                            selectedItem.cutMarkLabelPos ?? 'auto'
+                          )
+                        }
+                        title="Hapus penanda teks objek"
+                        aria-label="Hapus penanda objek"
+                        className="p-0.5 rounded text-slate-400 hover:text-red-300 hover:bg-[#232529] transition-colors disabled:opacity-40"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
                     </>
                   )}
                 </div>

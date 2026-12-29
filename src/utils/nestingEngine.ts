@@ -275,8 +275,10 @@ function getFastRasterSource(asset: DesignAsset): HTMLCanvasElement {
   if (cached) return cached;
 
   const src = asset.canvas;
-  const maxDim = Math.max(src.width, src.height);
-  if (maxDim <= 320 || src.width === 0 || src.height === 0) {
+  const srcW = typeof src?.width === 'number' ? src.width : 0;
+  const srcH = typeof src?.height === 'number' ? src.height : 0;
+  const maxDim = Math.max(srcW, srcH);
+  if (typeof document === 'undefined' || maxDim <= 320 || srcW === 0 || srcH === 0) {
     rasterProxyCache.set(asset.canvas, src);
     return src;
   }
@@ -315,39 +317,42 @@ function buildContourMaskForAngle(
   const ssW = wCells * 2;
   const ssH = hCells * 2;
 
-  const work = document.createElement('canvas');
-  work.width = ssW;
-  work.height = ssH;
-  const wCtx = work.getContext('2d', { willReadFrequently: true });
-
   let inkCellCount = 0;
-  if (wCtx && rasterSrc.width > 0 && rasterSrc.height > 0) {
-    const rad = (deg * Math.PI) / 180;
-    const drawW = (asset.widthCm / CONTOUR_CELL_CM) * 2;
-    const drawH = (asset.heightCm / CONTOUR_CELL_CM) * 2;
+  const rasterW = typeof rasterSrc?.width === 'number' ? rasterSrc.width : 0;
+  const rasterH = typeof rasterSrc?.height === 'number' ? rasterSrc.height : 0;
+  if (typeof document !== 'undefined' && rasterW > 0 && rasterH > 0) {
+    const work = document.createElement('canvas');
+    work.width = ssW;
+    work.height = ssH;
+    const wCtx = work.getContext('2d', { willReadFrequently: true });
+    if (wCtx) {
+      const rad = (deg * Math.PI) / 180;
+      const drawW = (asset.widthCm / CONTOUR_CELL_CM) * 2;
+      const drawH = (asset.heightCm / CONTOUR_CELL_CM) * 2;
 
-    wCtx.save();
-    wCtx.translate(wCells, hCells);
-    if (deg !== 0) {
-      wCtx.rotate(rad);
-    }
-    wCtx.imageSmoothingEnabled = true;
-    wCtx.drawImage(rasterSrc, -drawW / 2, -drawH / 2, drawW, drawH);
-    wCtx.restore();
+      wCtx.save();
+      wCtx.translate(wCells, hCells);
+      if (deg !== 0) {
+        wCtx.rotate(rad);
+      }
+      wCtx.imageSmoothingEnabled = true;
+      wCtx.drawImage(rasterSrc, -drawW / 2, -drawH / 2, drawW, drawH);
+      wCtx.restore();
 
-    const rgba = wCtx.getImageData(0, 0, ssW, ssH).data;
-    for (let y = 0; y < hCells; y++) {
-      const sy0 = y * 2 * ssW;
-      const sy1 = (y * 2 + 1) * ssW;
-      for (let x = 0; x < wCells; x++) {
-        const sx = x * 2;
-        const a00 = rgba[(sy0 + sx) * 4 + 3];
-        const a01 = rgba[(sy0 + sx + 1) * 4 + 3];
-        const a10 = rgba[(sy1 + sx) * 4 + 3];
-        const a11 = rgba[(sy1 + sx + 1) * 4 + 3];
-        if (a00 >= 8 || a01 >= 8 || a10 >= 8 || a11 >= 8) {
-          ink[y * wCells + x] = 1;
-          inkCellCount++;
+      const rgba = wCtx.getImageData(0, 0, ssW, ssH).data;
+      for (let y = 0; y < hCells; y++) {
+        const sy0 = y * 2 * ssW;
+        const sy1 = (y * 2 + 1) * ssW;
+        for (let x = 0; x < wCells; x++) {
+          const sx = x * 2;
+          const a00 = rgba[(sy0 + sx) * 4 + 3];
+          const a01 = rgba[(sy0 + sx + 1) * 4 + 3];
+          const a10 = rgba[(sy1 + sx) * 4 + 3];
+          const a11 = rgba[(sy1 + sx + 1) * 4 + 3];
+          if (a00 >= 8 || a01 >= 8 || a10 >= 8 || a11 >= 8) {
+            ink[y * wCells + x] = 1;
+            inkCellCount++;
+          }
         }
       }
     }
@@ -876,6 +881,13 @@ interface QueueItem {
   fillRatio: number;
 }
 
+export function canRotateAsset(
+  asset: Pick<DesignAsset, 'lockRotation'>,
+  roll: Pick<RollConfig, 'allowRotation'>
+): boolean {
+  return Boolean(roll.allowRotation && !asset.lockRotation);
+}
+
 export function compareAssetPriority(a: DesignAsset, b: DesignAsset): number {
   const pa = a.isPriority ? 1 : 0;
   const pb = b.isPriority ? 1 : 0;
@@ -1232,10 +1244,12 @@ function packSingleMasterSheet(
     return { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
   }
 
+  const allowAssetRotation = canRotateAsset(asset, roll);
+
   if (roll.packingMode !== 'fast_box') {
     let variants = variantCache.get(asset.id);
     if (!variants) {
-      variants = getAssetContourVariants(asset, roll.allowRotation, roll.packingMode);
+      variants = getAssetContourVariants(asset, allowAssetRotation, roll.packingMode);
       variantCache.set(asset.id, variants);
     }
 
@@ -1246,7 +1260,7 @@ function packSingleMasterSheet(
     }
 
     const passModes: ContourPassMode[] =
-      !roll.allowRotation || capLimit <= 1
+      !allowAssetRotation || capLimit <= 1
         ? ['standard']
         : ['standard', 'fill_row_4way', 'upright_pair', 'upright_seed'];
 
@@ -1299,13 +1313,13 @@ function packSingleMasterSheet(
   const boxW = w + gap;
   const boxH = h + gap;
   const fitsWidth = boxW <= usableW + gap && boxH <= usableH + gap;
-  const fitsRotated = roll.allowRotation && boxH <= usableW + gap && boxW <= usableH + gap;
+  const fitsRotated = allowAssetRotation && boxH <= usableW + gap && boxW <= usableH + gap;
   if (!fitsWidth && !fitsRotated) {
     return { slots: emptySlots, contourBin: null, maxRectsBin: null, maxUsedBottomBoxCm: 0 };
   }
 
   const fastStrategies: Array<{ heuristic: MaxRectsHeuristic; orientPref: MaxRectsOrientPref }> =
-    !roll.allowRotation || capLimit <= 1 || Math.abs(w - h) <= 1e-3
+    !allowAssetRotation || capLimit <= 1 || Math.abs(w - h) <= 1e-3
       ? [{ heuristic: 'bssf', orientPref: 'auto' }]
       : [
           { heuristic: 'bssf', orientPref: 'auto' },
@@ -1320,7 +1334,7 @@ function packSingleMasterSheet(
     const slots: MasterSlot[] = [];
     let maxUsedBottomBoxCm = 0;
     for (let i = 0; i < capLimit; i++) {
-      const fit = bin.insert(boxW, boxH, roll.allowRotation, undefined, strat.heuristic, strat.orientPref);
+      const fit = bin.insert(boxW, boxH, allowAssetRotation, undefined, strat.heuristic, strat.orientPref);
       if (!fit) break;
       const placedW = fit.rotated ? h : w;
       const placedH = fit.rotated ? w : h;
@@ -1406,7 +1420,7 @@ function fillMasterSheetHoles(params: {
 
       let variants = variantCache.get(cand.id);
       if (!variants) {
-        variants = getAssetContourVariants(cand, roll.allowRotation, roll.packingMode);
+        variants = getAssetContourVariants(cand, canRotateAsset(cand, roll), roll.packingMode);
         variantCache.set(cand.id, variants);
       }
       const canFitAtAll = variants.some(
@@ -1457,13 +1471,14 @@ function fillMasterSheetHoles(params: {
       const h = Math.max(0.5, cand.heightCm);
       const boxW = w + gap;
       const boxH = h + gap;
+      const allowCandRot = canRotateAsset(cand, roll);
       const fitsWidth = boxW <= maxUsableW && boxH <= maxUsableH;
-      const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxUsableH;
+      const fitsRotated = allowCandRot && boxH <= maxUsableW && boxW <= maxUsableH;
       if (!fitsWidth && !fitsRotated) continue;
 
       let placedCopies = 0;
       for (let i = 0; i < maxCopies; i++) {
-        const fit = bin.insert(boxW, boxH, roll.allowRotation, maxBottomCap);
+        const fit = bin.insert(boxW, boxH, allowCandRot, maxBottomCap);
         if (!fit) break;
         const placedW = fit.rotated ? h : w;
         const placedH = fit.rotated ? w : h;
@@ -1568,10 +1583,11 @@ function runFastBoxMixedPass(
 
   for (let i = 0; i < orderedQueue.length; i++) {
     const q = orderedQueue[i];
+    const allowQRot = canRotateAsset(q.asset, roll);
     const boxW = q.w + gap;
     const boxH = q.h + gap;
     const fitsWidth = boxW <= maxUsableW && boxH <= maxBoxFixedH;
-    const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxBoxFixedH;
+    const fitsRotated = allowQRot && boxH <= maxUsableW && boxW <= maxBoxFixedH;
     if (!fitsWidth && !fitsRotated) {
       unplacedCount++;
       continue;
@@ -1579,7 +1595,7 @@ function runFastBoxMixedPass(
 
     let placed = false;
     for (const entry of bins) {
-      const fit = entry.bin.insert(boxW, boxH, roll.allowRotation, undefined, heuristic, orientPref);
+      const fit = entry.bin.insert(boxW, boxH, allowQRot, undefined, heuristic, orientPref);
       if (fit) {
         const placedW = fit.rotated ? q.h : q.w;
         const placedH = fit.rotated ? q.w : q.h;
@@ -1608,7 +1624,7 @@ function runFastBoxMixedPass(
       );
       openSheetSet.add(nextSheetIdx);
       const newBin = new MaxRectsBin(maxUsableW, maxBoxFixedH);
-      const fit = newBin.insert(boxW, boxH, roll.allowRotation, undefined, heuristic, orientPref);
+      const fit = newBin.insert(boxW, boxH, allowQRot, undefined, heuristic, orientPref);
       if (fit) {
         const placedW = fit.rotated ? q.h : q.w;
         const placedH = fit.rotated ? q.w : q.h;
@@ -1756,7 +1772,7 @@ function packMixedAssetsQueue(
     for (const entry of mixedAssetsWithQty) {
       let variants = variantCache.get(entry.asset.id);
       if (!variants) {
-        variants = getAssetContourVariants(entry.asset, roll.allowRotation, roll.packingMode);
+        variants = getAssetContourVariants(entry.asset, canRotateAsset(entry.asset, roll), roll.packingMode);
         variantCache.set(entry.asset.id, variants);
       }
       const baseVariant = variants[0];
@@ -2454,6 +2470,8 @@ function orientPriorityPanelsBottomFirst(params: {
     return (meanPriCenter - meanRegCenter) * 10 + weightedPriCenter;
   };
 
+  const lockedRotAssetIds = new Set(assets.filter((a) => a.lockRotation).map((a) => a.id));
+
   for (const [, sheetItems] of itemsBySheet) {
     if (sheetItems.length <= 1) continue;
     const hasPriority = sheetItems.some((it) => priorityAssetIds.has(it.assetId));
@@ -2467,8 +2485,9 @@ function orientPriorityPanelsBottomFirst(params: {
     }
 
     const originalExitScore = computeBottomExitScore(sheetItems);
+    const sheetHasRotationLock = sheetItems.some((it) => lockedRotAssetIds.has(it.assetId));
     const useFull180Flip =
-      roll.packingMode !== 'fast_box' && Boolean(roll.allowRotation);
+      roll.packingMode !== 'fast_box' && Boolean(roll.allowRotation) && !sheetHasRotationLock;
 
     if (useFull180Flip) {
       const flipped180 = sheetItems.map((it) => {
@@ -2659,7 +2678,7 @@ export function runAutoNesting(
     for (const asset of assets) {
       variantCache.set(
         asset.id,
-        getAssetContourVariants(asset, roll.allowRotation, roll.packingMode)
+        getAssetContourVariants(asset, canRotateAsset(asset, roll), roll.packingMode)
       );
     }
 
@@ -2837,10 +2856,11 @@ export function runAutoNesting(
 
       for (let i = 0; i < fastQueue.length; i++) {
         const q = fastQueue[i];
+        const allowQRot = canRotateAsset(q.asset, roll);
         const boxW = q.w + gap;
         const boxH = q.h + gap;
         const fitsWidth = boxW <= maxUsableW && boxH <= maxRollH;
-        const fitsRotated = roll.allowRotation && boxH <= maxUsableW && boxW <= maxRollH;
+        const fitsRotated = allowQRot && boxH <= maxUsableW && boxW <= maxRollH;
         if (!fitsWidth && !fitsRotated) {
           unplacedCount++;
           continue;
@@ -2851,7 +2871,7 @@ export function runAutoNesting(
           const fit = entry.bin.insert(
             boxW,
             boxH,
-            roll.allowRotation,
+            allowQRot,
             undefined,
             strat.heuristic,
             strat.orientPref
@@ -2889,7 +2909,7 @@ export function runAutoNesting(
           const fit = newBin.insert(
             boxW,
             boxH,
-            roll.allowRotation,
+            allowQRot,
             undefined,
             strat.heuristic,
             strat.orientPref
@@ -3234,7 +3254,7 @@ export function reconcileIncrementalNesting(
     for (const asset of assets) {
       insertCache.set(
         asset.id,
-        getAssetContourVariants(asset, roll.allowRotation, roll.packingMode)
+        getAssetContourVariants(asset, canRotateAsset(asset, roll), roll.packingMode)
       );
     }
 
@@ -3350,14 +3370,15 @@ export function reconcileIncrementalNesting(
 
     for (let i = 0; i < newQueue.length; i++) {
       const q = newQueue[i];
+      const allowQRot = canRotateAsset(q.asset, roll);
       const boxW = q.w + gap;
       const boxH = q.h + gap;
       const fitsWidth = boxW <= maxUsableW && boxH <= maxUsableH;
-      const fitsRot = roll.allowRotation && boxH <= maxUsableW && boxW <= maxUsableH;
+      const fitsRot = allowQRot && boxH <= maxUsableW && boxW <= maxUsableH;
       const fitsAnyExisting = bins.some(
         (entry) =>
           (boxW <= entry.bin.width && boxH <= entry.bin.height) ||
-          (roll.allowRotation && boxH <= entry.bin.width && boxW <= entry.bin.height)
+          (allowQRot && boxH <= entry.bin.width && boxW <= entry.bin.height)
       );
       if (!fitsWidth && !fitsRot && !fitsAnyExisting) {
         unplacedCount++;
@@ -3366,7 +3387,7 @@ export function reconcileIncrementalNesting(
 
       let placed = false;
       for (const entry of bins) {
-        const fit = entry.bin.insert(boxW, boxH, roll.allowRotation);
+        const fit = entry.bin.insert(boxW, boxH, allowQRot);
         if (fit) {
           const placedW = fit.rotated ? q.h : q.w;
           const placedH = fit.rotated ? q.w : q.h;
@@ -3398,7 +3419,7 @@ export function reconcileIncrementalNesting(
         const nextMaxW = Math.max(0.5, nextBounds.widthCm - margin * 2) + gap;
         const nextMaxH = Math.max(0.25, nextBounds.heightCm - margin - bottomReserve) + gap;
         const newBin = new MaxRectsBin(nextMaxW, nextMaxH);
-        const fit = newBin.insert(boxW, boxH, roll.allowRotation);
+        const fit = newBin.insert(boxW, boxH, allowQRot);
         if (fit) {
           bins.push({ sheetIndex: nextIdx, bin: newBin });
           const placedW = fit.rotated ? q.h : q.w;
@@ -3477,7 +3498,7 @@ export function smartFillRemainingSpace(
 
     const candVariants = getAssetContourVariants(
       candidate,
-      roll.allowRotation,
+      canRotateAsset(candidate, roll),
       roll.packingMode
     );
     for (let guard = 0; guard < 150; guard++) {
@@ -3499,10 +3520,11 @@ export function smartFillRemainingSpace(
 
   const bin = createPrepopulatedMaxRectsBin(sheetItems, roll, usableW, usableH);
 
+  const allowCandRot = canRotateAsset(candidate, roll);
   const boxW = candidate.widthCm + gap;
   const boxH = candidate.heightCm + gap;
   for (let guard = 0; guard < 150; guard++) {
-    const fit = bin.insert(boxW, boxH, roll.allowRotation);
+    const fit = bin.insert(boxW, boxH, allowCandRot);
     if (!fit) break;
     const placedW = fit.rotated ? candidate.heightCm : candidate.widthCm;
     const placedH = fit.rotated ? candidate.widthCm : candidate.heightCm;
@@ -3519,6 +3541,393 @@ export function smartFillRemainingSpace(
   }
 
   return [...existingItems, ...added];
+}
+
+export interface CompactPartialPanelsResult {
+  placedItems: PlacedItem[];
+  assets: DesignAsset[];
+  panelRepeatCounts: Record<number, number>;
+  effectiveSheetLengthCm: number;
+  unplacedCount: number;
+  savedPanels: number;
+  microScaledAssets: Array<{ assetId: string; name: string; scalePercent: number }>;
+  summary: string;
+  changed: boolean;
+}
+
+/**
+ * Consolidates trailing under-filled unlocked panels into earlier open panels' free pockets,
+ * optionally applying a safe micro-scale (up to -5%) on unlocked trailing designs when lossless
+ * consolidation still leaves a low-fill trailing panel.
+ */
+export function compactPartialPanels(params: {
+  assets: DesignAsset[];
+  placedItems: PlacedItem[];
+  roll: RollConfig;
+  lockedSheetIndices: number[];
+  panelRepeatCounts: Record<number, number>;
+  panelDimensionsCm: PanelDimensionsMap;
+  includeColorBar: boolean;
+  effectiveSheetLengthCm: number;
+}): CompactPartialPanelsResult {
+  const {
+    assets,
+    placedItems,
+    roll,
+    lockedSheetIndices,
+    panelRepeatCounts,
+    panelDimensionsCm,
+    includeColorBar,
+    effectiveSheetLengthCm,
+  } = params;
+
+  const noChange = (summary: string): CompactPartialPanelsResult => ({
+    placedItems,
+    assets,
+    panelRepeatCounts,
+    effectiveSheetLengthCm,
+    unplacedCount: 0,
+    savedPanels: 0,
+    microScaledAssets: [],
+    summary,
+    changed: false,
+  });
+
+  if (placedItems.length === 0 || assets.length === 0) {
+    return noChange('Belum ada objek tersusun di kanvas.');
+  }
+
+  const lockedSet = new Set(lockedSheetIndices);
+  const repeatCountsNorm = normalizePanelRepeatCounts(panelRepeatCounts);
+  const repeatSheetSet = new Set<number>();
+  for (const [key, rep] of Object.entries(repeatCountsNorm)) {
+    if (rep > 1) repeatSheetSet.add(Number(key));
+  }
+  const fixedSheetSet = new Set<number>([...lockedSet, ...repeatSheetSet]);
+
+  const openItems = placedItems.filter((it) => !fixedSheetSet.has(it.sheetIndex));
+  if (openItems.length === 0) {
+    return noChange('Semua panel sedang terkunci atau berstatus master cetak berulang.');
+  }
+
+  const fixedItems = placedItems.filter((it) => fixedSheetSet.has(it.sheetIndex));
+  const openIndices = Array.from(new Set(openItems.map((it) => it.sheetIndex))).sort(
+    (a, b) => a - b
+  );
+
+  const margin = Math.max(0, roll.marginCm);
+  const bottomReserve = getBottomReserveCm(margin, includeColorBar);
+  const gap = Math.max(0, roll.gapCm);
+  const getOpenSheetBounds = (sheetIdx: number) => {
+    const dim = panelDimensionsCm[sheetIdx];
+    return {
+      widthCm: dim ? dim.widthCm : roll.widthCm,
+      lengthCm: dim ? dim.lengthCm : roll.lengthCm,
+    };
+  };
+
+  const measureItems = (items: PlacedItem[]) => {
+    const sheets = Array.from(new Set(items.map((it) => it.sheetIndex))).sort((a, b) => a - b);
+    let totalUsed = 0;
+    for (const s of sheets) {
+      let maxB = 0;
+      for (const it of items) {
+        if (it.sheetIndex === s) {
+          maxB = Math.max(maxB, it.yCm + it.heightCm + bottomReserve);
+        }
+      }
+      totalUsed += maxB;
+    }
+    return { sheetCount: sheets.length, totalUsed };
+  };
+
+  const baselineStats = measureItems(openItems);
+  const uidPrefix = `cmp_${Date.now().toString(36)}`;
+
+  const tryDirectAbsorbTrailing = (curAssets: DesignAsset[]): PlacedItem[] | null => {
+    if (openIndices.length < 2) return null;
+    const targetLastIdx = openIndices[openIndices.length - 1];
+    const earlierIndices = openIndices.slice(0, -1);
+    const trailingItems = openItems.filter((it) => it.sheetIndex === targetLastIdx);
+    const earlierItems = openItems.filter((it) => it.sheetIndex !== targetLastIdx);
+    const assetMap = new Map(curAssets.map((a) => [a.id, a]));
+
+    const sortedTrailing = [...trailingItems].sort(
+      (a, b) => b.widthCm * b.heightCm - a.widthCm * a.heightCm
+    );
+    const absorbed: PlacedItem[] = [];
+
+    if (roll.packingMode !== 'fast_box') {
+      const prepopCache = new Map<string, ContourMask[]>();
+      const insertCache = new Map<string, ContourMask[]>();
+      const bins = earlierIndices.map((sIdx) => {
+        const b = getOpenSheetBounds(sIdx);
+        return {
+          sheetIndex: sIdx,
+          bin: createPrepopulatedContourBin(
+            earlierItems.filter((it) => it.sheetIndex === sIdx),
+            assetMap,
+            prepopCache,
+            roll,
+            Math.max(0.5, b.widthCm - margin * 2),
+            Math.max(0.25, b.lengthCm - margin - bottomReserve)
+          ),
+        };
+      });
+
+      for (const it of sortedTrailing) {
+        const asset = assetMap.get(it.assetId);
+        if (!asset) return null;
+        let variants = insertCache.get(asset.id);
+        if (!variants) {
+          variants = getAssetContourVariants(
+            asset,
+            canRotateAsset(asset, roll),
+            roll.packingMode
+          );
+          insertCache.set(asset.id, variants);
+        }
+        let placed = false;
+        for (const entry of bins) {
+          const fit = entry.bin.insertBest(variants);
+          if (fit) {
+            absorbed.push({
+              ...it,
+              sheetIndex: entry.sheetIndex,
+              xCm: Number((margin + fit.xCells * CONTOUR_CELL_CM).toFixed(2)),
+              yCm: Number((margin + fit.yCells * CONTOUR_CELL_CM).toFixed(2)),
+              widthCm: fit.mask.widthCm,
+              heightCm: fit.mask.heightCm,
+              rotationDeg: fit.mask.deg,
+            });
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) return null;
+      }
+      return [...earlierItems, ...absorbed];
+    }
+
+    const bins = earlierIndices.map((sIdx) => {
+      const b = getOpenSheetBounds(sIdx);
+      return {
+        sheetIndex: sIdx,
+        bin: createPrepopulatedMaxRectsBin(
+          earlierItems.filter((it) => it.sheetIndex === sIdx),
+          roll,
+          Math.max(0.5, b.widthCm - margin * 2),
+          Math.max(0.25, b.lengthCm - margin - bottomReserve)
+        ),
+      };
+    });
+
+    for (const it of sortedTrailing) {
+      const asset = assetMap.get(it.assetId);
+      if (!asset) return null;
+      const allowRot = canRotateAsset(asset, roll);
+      const boxW = asset.widthCm + gap;
+      const boxH = asset.heightCm + gap;
+      let placed = false;
+      for (const entry of bins) {
+        const fit = entry.bin.insert(boxW, boxH, allowRot);
+        if (fit) {
+          absorbed.push({
+            ...it,
+            sheetIndex: entry.sheetIndex,
+            xCm: Number((margin + fit.x).toFixed(2)),
+            yCm: Number((margin + fit.y).toFixed(2)),
+            widthCm: Number((fit.rotated ? asset.heightCm : asset.widthCm).toFixed(2)),
+            heightCm: Number((fit.rotated ? asset.widthCm : asset.heightCm).toFixed(2)),
+            rotationDeg: fit.rotated ? 90 : 0,
+          });
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) return null;
+    }
+    return [...earlierItems, ...absorbed];
+  };
+
+  const tryFullRepackOpen = (curAssets: DesignAsset[]): PassOutcome | null => {
+    const assetMap = new Map(curAssets.map((a) => [a.id, a]));
+    const countMap = new Map<string, number>();
+    for (const it of openItems) {
+      countMap.set(it.assetId, (countMap.get(it.assetId) || 0) + 1);
+    }
+    const itemsWithQty: Array<{ asset: DesignAsset; qty: number }> = [];
+    for (const [assetId, qty] of countMap) {
+      const asset = assetMap.get(assetId);
+      if (asset && qty > 0) itemsWithQty.push({ asset, qty });
+    }
+    if (itemsWithQty.length === 0) return null;
+
+    const usableW = Math.max(0.5, roll.widthCm - margin * 2);
+    const maxFixedUsableH = roll.autoExtendLength
+      ? Math.max(0.25, 500 - margin - bottomReserve)
+      : Math.max(0.25, roll.lengthCm - margin - bottomReserve);
+
+    if (roll.packingMode !== 'fast_box') {
+      const variantCache = new Map<string, ContourMask[]>();
+      const res = packMixedAssetsQueue(
+        itemsWithQty,
+        roll,
+        fixedSheetSet,
+        usableW,
+        maxFixedUsableH,
+        uidPrefix,
+        includeColorBar,
+        variantCache
+      );
+      const stats = measureItems(res.placedItems);
+      return {
+        placedItems: res.placedItems,
+        unplacedCount: res.unplacedCount,
+        effectiveSheetLengthCm,
+        sheetCount: Math.max(1, stats.sheetCount),
+        totalUsedLengthCm: stats.totalUsed,
+      };
+    }
+
+    const fastQueue: Array<{ asset: DesignAsset; w: number; h: number }> = [];
+    for (const entry of itemsWithQty) {
+      const w = Math.max(0.5, entry.asset.widthCm);
+      const h = Math.max(0.5, entry.asset.heightCm);
+      for (let i = 0; i < entry.qty; i++) {
+        fastQueue.push({ asset: entry.asset, w, h });
+      }
+    }
+    return selectBestFastBoxMixedOutcome(
+      fastQueue,
+      roll,
+      [],
+      fixedSheetSet,
+      usableW,
+      maxFixedUsableH,
+      uidPrefix,
+      includeColorBar
+    );
+  };
+
+  // Pass 1: Lossless Consolidation (absorb trailing panel or full open re-pack)
+  const directAbsorbed = tryDirectAbsorbTrailing(assets);
+  const fullRepacked = tryFullRepackOpen(assets);
+
+  let bestOpenItems = openItems;
+  let bestStats = baselineStats;
+
+  if (directAbsorbed) {
+    const s = measureItems(directAbsorbed);
+    if (
+      s.sheetCount < bestStats.sheetCount ||
+      (s.sheetCount === bestStats.sheetCount && s.totalUsed < bestStats.totalUsed - 0.8)
+    ) {
+      bestOpenItems = directAbsorbed;
+      bestStats = s;
+    }
+  }
+  if (fullRepacked && fullRepacked.unplacedCount === 0) {
+    const s = measureItems(fullRepacked.placedItems);
+    if (
+      s.sheetCount < bestStats.sheetCount ||
+      (s.sheetCount === bestStats.sheetCount && s.totalUsed < bestStats.totalUsed - 0.8)
+    ) {
+      bestOpenItems = fullRepacked.placedItems;
+      bestStats = s;
+    }
+  }
+
+  const savedLossless = baselineStats.sheetCount - bestStats.sheetCount;
+  if (savedLossless > 0 || bestStats.totalUsed < baselineStats.totalUsed - 1.0) {
+    const combined = [...fixedItems, ...bestOpenItems];
+    const nextEffH = roll.fitToObjects
+      ? getPanelHeightCm(combined, 0, roll, roll.lengthCm, includeColorBar, panelDimensionsCm, lockedSheetIndices)
+      : effectiveSheetLengthCm;
+    return {
+      placedItems: combined,
+      assets,
+      panelRepeatCounts: repeatCountsNorm,
+      effectiveSheetLengthCm: nextEffH,
+      unplacedCount: 0,
+      savedPanels: Math.max(0, savedLossless),
+      microScaledAssets: [],
+      summary:
+        savedLossless > 0
+          ? `Panel tanggung dirapatkan: hemat ${savedLossless} panel tanpa ubah ukuran desain.`
+          : `Susunan panel dirapatkan lebih hemat (${(baselineStats.totalUsed - bestStats.totalUsed).toFixed(1)} cm lebih ringkas).`,
+      changed: true,
+    };
+  }
+
+  // Pass 2: Safe Micro-Resize (max -5%) if trailing open panel is still partial (< 38% fill)
+  if (openIndices.length >= 2) {
+    const lastOpenIdx = openIndices[openIndices.length - 1];
+    const lastItems = bestOpenItems.filter((it) => it.sheetIndex === lastOpenIdx);
+    const lastBounds = getOpenSheetBounds(lastOpenIdx);
+    const lastArea = Math.max(1, lastBounds.widthCm * lastBounds.lengthCm);
+    const lastUsedArea = lastItems.reduce((s, it) => s + it.widthCm * it.heightCm, 0);
+    const lastMaxBottom = lastItems.reduce((m, it) => Math.max(m, it.yCm + it.heightCm + bottomReserve), 0);
+    const isLowFillTrailing =
+      lastUsedArea / lastArea < 0.38 || lastMaxBottom / Math.max(1, lastBounds.lengthCm) < 0.38;
+
+    if (isLowFillTrailing && lastItems.length > 0) {
+      const fixedAssetIds = new Set(fixedItems.map((it) => it.assetId));
+      const trailingOnlyAssetIds = new Set(
+        lastItems.map((it) => it.assetId).filter((id) => !fixedAssetIds.has(id))
+      );
+
+      for (const scaleFactor of [0.97, 0.95]) {
+        const microScaled: Array<{ assetId: string; name: string; scalePercent: number }> = [];
+        const scaledAssets = assets.map((a) => {
+          if (!trailingOnlyAssetIds.has(a.id)) return a;
+          const nextW = Number(Math.max(0.5, a.widthCm * scaleFactor).toFixed(2));
+          const nextH = Number(Math.max(0.5, a.heightCm * scaleFactor).toFixed(2));
+          if (nextW === a.widthCm && nextH === a.heightCm) return a;
+          microScaled.push({
+            assetId: a.id,
+            name: a.name,
+            scalePercent: Math.round((scaleFactor - 1) * 100),
+          });
+          return { ...a, widthCm: nextW, heightCm: nextH };
+        });
+        if (microScaled.length === 0) continue;
+
+        const repackedScaled = tryFullRepackOpen(scaledAssets);
+        if (repackedScaled && repackedScaled.unplacedCount === 0) {
+          const scaledStats = measureItems(repackedScaled.placedItems);
+          const saved = baselineStats.sheetCount - scaledStats.sheetCount;
+          if (saved > 0) {
+            const combined = [...fixedItems, ...repackedScaled.placedItems];
+            const nextEffH = roll.fitToObjects
+              ? getPanelHeightCm(
+                  combined,
+                  0,
+                  roll,
+                  roll.lengthCm,
+                  includeColorBar,
+                  panelDimensionsCm,
+                  lockedSheetIndices
+                )
+              : effectiveSheetLengthCm;
+            return {
+              placedItems: combined,
+              assets: scaledAssets,
+              panelRepeatCounts: repeatCountsNorm,
+              effectiveSheetLengthCm: nextEffH,
+              unplacedCount: 0,
+              savedPanels: saved,
+              microScaledAssets: microScaled,
+              summary: `Panel tanggung dirapatkan (skala mikro ${microScaled[0].scalePercent}% pada ${microScaled.length} desain) — hemat ${saved} panel!`,
+              changed: true,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return noChange('Susunan panel sudah padat dan optimal tanpa menabrak jarak aman.');
 }
 
 export function getPanelHeightCm(

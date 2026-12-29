@@ -1,0 +1,139 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidWorkspaceMonitor(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'shopName',
+        'operatorName',
+        'projectName',
+        'machineName',
+        'rollWidthCm',
+        'rollLengthCm',
+        'totalUsedMeters',
+        'efficiencyPercent',
+        'estimatedCostIdr',
+        'placedCount',
+        'requestedCount',
+        'sheetCount',
+        'totalPrintSheets',
+        'panels',
+        'assets',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'shopName',
+        'operatorName',
+        'projectName',
+        'machineName',
+        'rollWidthCm',
+        'rollLengthCm',
+        'totalUsedMeters',
+        'efficiencyPercent',
+        'estimatedCostIdr',
+        'placedCount',
+        'requestedCount',
+        'sheetCount',
+        'totalPrintSheets',
+        'panels',
+        'assets',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.shopName is string && data.shopName.size() <= 120 &&
+      data.operatorName is string && data.operatorName.size() <= 80 &&
+      data.projectName is string && data.projectName.size() <= 140 &&
+      data.machineName is string && data.machineName.size() <= 120 &&
+      (data.rollWidthCm is int || data.rollWidthCm is float) && data.rollWidthCm >= 1 && data.rollWidthCm <= 500 &&
+      (data.rollLengthCm is int || data.rollLengthCm is float) && data.rollLengthCm >= 1 && data.rollLengthCm <= 1000 &&
+      (data.totalUsedMeters is int || data.totalUsedMeters is float) && data.totalUsedMeters >= 0 && data.totalUsedMeters <= 10000 &&
+      (data.efficiencyPercent is int || data.efficiencyPercent is float) && data.efficiencyPercent >= 0 && data.efficiencyPercent <= 100 &&
+      (data.estimatedCostIdr is int || data.estimatedCostIdr is float) && data.estimatedCostIdr >= 0 && data.estimatedCostIdr <= 1000000000 &&
+      (data.placedCount is int || data.placedCount is float) && data.placedCount >= 0 && data.placedCount <= 100000 &&
+      (data.requestedCount is int || data.requestedCount is float) && data.requestedCount >= 0 && data.requestedCount <= 100000 &&
+      (data.sheetCount is int || data.sheetCount is float) && data.sheetCount >= 0 && data.sheetCount <= 1000 &&
+      (data.totalPrintSheets is int || data.totalPrintSheets is float) && data.totalPrintSheets >= 0 && data.totalPrintSheets <= 100000 &&
+      data.panels is list && data.panels.size() <= 30 &&
+      (data.panels.size() == 0 || data.panels[0] is map) &&
+      data.assets is list && data.assets.size() <= 50 &&
+      (data.assets.size() == 0 || data.assets[0] is map) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/workspaces/{workspaceId} {
+      allow get: if isValidId(userId) && isValidId(workspaceId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(workspaceId) &&
+        isOwner(userId) &&
+        isValidWorkspaceMonitor(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidId(workspaceId) &&
+        isOwner(userId) &&
+        isValidWorkspaceMonitor(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'shopName',
+          'operatorName',
+          'projectName',
+          'machineName',
+          'rollWidthCm',
+          'rollLengthCm',
+          'totalUsedMeters',
+          'efficiencyPercent',
+          'estimatedCostIdr',
+          'placedCount',
+          'requestedCount',
+          'sheetCount',
+          'totalPrintSheets',
+          'panels',
+          'assets',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(workspaceId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}
